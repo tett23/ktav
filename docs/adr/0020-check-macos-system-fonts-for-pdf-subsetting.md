@@ -1,6 +1,6 @@
 # ADR 0020: macOS 同梱フォントの PDF サブセットを配布条件の判定に含める
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

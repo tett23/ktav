@@ -1,6 +1,6 @@
 # ADR 0021: 配布元メタデータ付きのローカルカタログを読み込む
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

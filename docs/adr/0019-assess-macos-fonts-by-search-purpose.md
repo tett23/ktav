@@ -1,6 +1,6 @@
 # ADR 0019: macOS 同梱フォントを検索時に用途別に判定する
 
-Status: accepted
+Status: superseded [{"part":"実装すること（PDF サブセット埋め込みの判定）","by":["docs/adr/0020-check-macos-system-fonts-for-pdf-subsetting.md"],"kind":"supplement"}]
 
 ## 文脈
 

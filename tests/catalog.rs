@@ -341,3 +341,192 @@ fn adr0005_i4_a2_a3_failed_updates_retain_catalog_and_unrelated_state() {
         .is_err()
     );
 }
+
+const UPSTREAM_METADATA: &[u8] = br#"{"provider":"fixture"}"#;
+
+struct CatalogWithUpstream {
+    index: serde_json::Value,
+    members: BTreeMap<String, Vec<u8>>,
+    font_id: String,
+}
+
+fn catalog_with_upstream(state: &std::path::Path) -> CatalogWithUpstream {
+    use std::io::Read;
+
+    let original = distribution(&font_fixture(), LICENSE);
+    let snapshot = build_with(
+        &inputs("1", "upstream-1", &original),
+        &state.join("original.zip"),
+        |_| Ok(original.clone()),
+    )
+    .unwrap();
+    let mut zip = ZipArchive::new(fs::File::open(snapshot.path).unwrap()).unwrap();
+    let mut index: serde_json::Value =
+        serde_json::from_reader(zip.by_name("index.json").unwrap()).unwrap();
+    index["upstream_sha256"] = serde_json::Value::from(sha256(UPSTREAM_METADATA));
+
+    let assets = std::mem::take(index["assets"].as_object_mut().unwrap());
+    let mut members = BTreeMap::new();
+    let mut paths = BTreeMap::new();
+    for (old_path, asset) in assets {
+        let p = &asset["provenance"];
+        let digest = asset["sha256"].as_str().unwrap();
+        let upstream_identity = serde_json::to_vec(&(
+            (
+                p["source"].as_str().unwrap(),
+                p["release"].as_str().unwrap(),
+                p["member"].as_str().unwrap(),
+                digest,
+            ),
+            p["url"].as_str().unwrap(),
+        ))
+        .unwrap();
+        let (directory, _) = old_path.split_once('/').unwrap();
+        let filename = old_path.rsplit('/').next().unwrap();
+        let key = sha256(&upstream_identity);
+        let new_path = format!("{directory}/{key}/{filename}");
+        let mut data = Vec::new();
+        zip.by_name(&old_path)
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        members.insert(new_path.clone(), data);
+        index["assets"][&new_path] = asset;
+        paths.insert(old_path, new_path);
+    }
+
+    let font = &mut index["fonts"][0];
+    font["path"] = serde_json::Value::from(paths[font["path"].as_str().unwrap()].clone());
+    let mut documents = Vec::new();
+    for entry in font["licenses"].as_array_mut().unwrap() {
+        let path = paths[entry["path"].as_str().unwrap()].clone();
+        entry["path"] = serde_json::Value::from(path.clone());
+        documents.push((
+            path,
+            entry["sha256"].as_str().unwrap().to_owned(),
+            entry["role"].as_str().unwrap().to_owned(),
+        ));
+    }
+    let identity = serde_json::to_vec(&(font["path"].as_str().unwrap(), documents, 0)).unwrap();
+    let font_id = format!("catalog:{}", sha256(&identity));
+    font["id"] = serde_json::Value::from(font_id.as_str());
+    CatalogWithUpstream {
+        index,
+        members,
+        font_id,
+    }
+}
+
+impl CatalogWithUpstream {
+    fn write(&self, state: &std::path::Path, extra: &[(&str, &[u8])]) {
+        let json = serde_json::to_vec(&self.index).unwrap();
+        let mut entries = vec![("index.json", json.as_slice())];
+        entries.extend(
+            self.members
+                .iter()
+                .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
+        );
+        entries.extend_from_slice(extra);
+        let directory = state.join("catalog");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("current.zip"), archive(&entries)).unwrap();
+    }
+}
+
+#[test]
+fn adr0021_i1_i2_reads_checked_upstream_metadata_and_preserves_font_identity() {
+    let state = tempfile::tempdir().unwrap();
+    let fixture = catalog_with_upstream(state.path());
+    fixture.write(state.path(), &[("upstream.json", UPSTREAM_METADATA)]);
+
+    let catalog = Catalog::open(state.path()).unwrap();
+    let font = &catalog.fonts()[0];
+    assert_eq!(font.id, fixture.font_id);
+    assert_eq!(catalog.bytes(&font.path).unwrap(), font_fixture());
+    assert_eq!(catalog.provenance(&font.path).unwrap().url, URL);
+    assert_eq!(catalog.bytes(&font.licenses[0].path).unwrap(), LICENSE);
+}
+
+#[test]
+fn adr0021_i1_i2_rejects_missing_altered_duplicate_and_unregistered_members() {
+    let state = tempfile::tempdir().unwrap();
+    let fixture = catalog_with_upstream(state.path());
+    for (extra, code, message) in [
+        (vec![], "invalid_catalog", "missing members"),
+        (
+            vec![("upstream.json", b"altered".as_slice())],
+            "hash_mismatch",
+            "upstream.json",
+        ),
+        (
+            vec![
+                ("upstream.json", UPSTREAM_METADATA),
+                ("upstream.json", UPSTREAM_METADATA),
+            ],
+            "invalid_catalog",
+            "Unexpected catalog member upstream.json",
+        ),
+        (
+            vec![
+                ("upstream.json", UPSTREAM_METADATA),
+                ("unregistered.json", b"{}".as_slice()),
+            ],
+            "invalid_catalog",
+            "Unexpected catalog member unregistered.json",
+        ),
+    ] {
+        fixture.write(state.path(), &extra);
+        let error = Catalog::open(state.path()).unwrap_err();
+        assert_eq!(error.code, code);
+        assert!(error.message.contains(message), "{error}");
+    }
+}
+
+#[test]
+fn adr0021_i2_rejects_upstream_metadata_not_declared_by_the_index() {
+    use std::io::Read;
+
+    let state = tempfile::tempdir().unwrap();
+    let original = distribution(&font_fixture(), LICENSE);
+    let snapshot = build_with(
+        &inputs("1", "upstream-1", &original),
+        &state.path().join("original.zip"),
+        |_| Ok(original.clone()),
+    )
+    .unwrap();
+    install(state.path(), "1", &snapshot.path, &snapshot.sha256).unwrap();
+    assert_eq!(Catalog::open(state.path()).unwrap().fonts().len(), 1);
+
+    let mut zip = ZipArchive::new(fs::File::open(snapshot.path).unwrap()).unwrap();
+    let mut entries = BTreeMap::new();
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        entries.insert(file.name().to_owned(), bytes);
+    }
+    let mut entries = entries
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect::<Vec<_>>();
+    entries.push(("upstream.json", UPSTREAM_METADATA));
+    fs::write(state.path().join("catalog/current.zip"), archive(&entries)).unwrap();
+    assert!(Catalog::open(state.path()).is_err());
+}
+
+#[test]
+fn adr0021_i2_rejects_asset_provenance_with_a_changed_url() {
+    let state = tempfile::tempdir().unwrap();
+    let mut fixture = catalog_with_upstream(state.path());
+    let path = fixture.index["fonts"][0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fixture.index["assets"][&path]["provenance"]["url"] =
+        serde_json::Value::from("https://test.invalid/changed.zip");
+    fixture.write(state.path(), &[("upstream.json", UPSTREAM_METADATA)]);
+
+    let error = Catalog::open(state.path()).unwrap_err();
+    assert_eq!(error.code, "invalid_catalog");
+    assert!(error.message.contains(&path), "{error}");
+}

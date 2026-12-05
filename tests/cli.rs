@@ -982,3 +982,77 @@ fn adr0019_i2_register_and_import_do_not_inherit_the_macos_basis() {
         assert_eq!(font["selection"]["status"], "disabled");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn adr0020_i1_i2_i3_a1_pdf_license_check_uses_macos_system_evidence() {
+    use ktav_fonts::license::{Format, Use};
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = directory.path();
+    let fonts = json(state, &["search", "--source", "system", "Helvetica"]);
+    let font = fonts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|font| font["path"] == "/System/Library/Fonts/Helvetica.ttc")
+        .unwrap();
+    let id = font["id"].as_str().unwrap();
+    let args = [
+        "license",
+        "check",
+        "--format",
+        "pdf",
+        "--font-use",
+        "embedded",
+    ];
+    let report = json(state, &[args.as_slice(), &[id]].concat());
+    assert_eq!(report["status"], "none");
+    assert_eq!(report["documents"], serde_json::json!([]));
+    assert_eq!(report["fonts"][0]["status"], "none");
+    assert_eq!(report["fonts"][0]["selection"]["status"], "enabled");
+    assert_eq!(report["fonts"][0]["selection_basis"], "macos_sla");
+    assert!(
+        report["fonts"][0]["references"][0]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://www.apple.com/legal/sla/")
+    );
+
+    let library = Library::open(state).unwrap();
+    let whole = library
+        .check_licenses_for(Format::Pdf, Use::Embedded, &[id.to_owned()], true)
+        .unwrap();
+    let whole_json = json(state, &[args.as_slice(), &["--whole-font", id]].concat());
+    assert_eq!(whole_json, serde_json::to_value(whole).unwrap());
+    assert_eq!(whole_json["status"], "review");
+    assert_eq!(
+        whole_json["fonts"][0]["selection"]["reason"],
+        "macos_pdf_subset_required"
+    );
+
+    let imported = json(state, &["import", "/System/Library/Fonts/Helvetica.ttc"]);
+    let import_id = imported[0]["id"].as_str().unwrap();
+    let mixed = library
+        .check_licenses(
+            Format::Pdf,
+            Use::Embedded,
+            &[id.to_owned(), import_id.to_owned()],
+        )
+        .unwrap();
+    let mixed = serde_json::to_value(mixed).unwrap();
+    assert_eq!(mixed["status"], "review");
+    assert_eq!(mixed["documents"], serde_json::json!([]));
+    assert_eq!(mixed["fonts"][0], report["fonts"][0]);
+    assert_eq!(
+        mixed["fonts"][1]["selection"]["reason"],
+        "embedded_license_missing"
+    );
+    assert!(mixed["fonts"][1].get("selection_basis").is_none());
+
+    let output = run(state, &[args.as_slice(), &[id]].concat());
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("Selection basis: macos_sla"));
+    assert!(stdout.contains("Section 2E"));
+}

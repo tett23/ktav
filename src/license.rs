@@ -1,6 +1,8 @@
 //! Report publication requirements for the exact font editions in an output.
 
-use crate::{DocumentRole, FontInfo, FontSelection, LicenseDocument, LicenseKind};
+use crate::{
+    DocumentRole, FontInfo, FontSelection, FontSelectionBasis, LicenseDocument, LicenseKind,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -64,6 +66,8 @@ pub struct FontReport {
     pub body_credit_required: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<FontSelection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_basis: Option<FontSelectionBasis>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -78,27 +82,20 @@ pub struct LicenseReport {
 const OFL_TEXT: &str = "https://openfontlicense.org/open-font-license-official-text/";
 const OFL_FAQ: &str = "https://openfontlicense.org/ofl-faq/";
 const IPA_TEXT: &str = "https://moji.or.jp/ipafont/license/";
+const MACOS_SLA: Reference = Reference {
+    rule: "macOS Software License Agreement Section 2E",
+    url: "https://www.apple.com/legal/sla/docs/macOSGoldenGate.pdf#page=3",
+};
 
 /// Uses the caller's verified font and document records. A record whose license
 /// could not be verified for that edition yields a review item.
 pub fn check(format: Format, usage: Use, fonts: &[FontInfo]) -> LicenseReport {
-    let supported = matches!(
-        (format, usage),
-        (Format::Pdf, Use::Embedded) | (Format::Html | Format::Epub, Use::Bundled | Use::Generic)
-    );
+    let supported = supported_use(format, usage);
     let fonts: Vec<_> = fonts
         .iter()
         .map(|font| assess(font, usage, supported))
         .collect();
-    let status = if supported {
-        fonts
-            .iter()
-            .map(|font| font.status)
-            .max()
-            .unwrap_or(Status::None)
-    } else {
-        Status::Review
-    };
+    let status = aggregate_status(&fonts, supported);
     let documents = group_documents(&fonts);
 
     LicenseReport {
@@ -107,6 +104,25 @@ pub fn check(format: Format, usage: Use, fonts: &[FontInfo]) -> LicenseReport {
         status,
         fonts,
         documents,
+    }
+}
+
+fn supported_use(format: Format, usage: Use) -> bool {
+    matches!(
+        (format, usage),
+        (Format::Pdf, Use::Embedded) | (Format::Html | Format::Epub, Use::Bundled | Use::Generic)
+    )
+}
+
+fn aggregate_status(fonts: &[FontReport], supported: bool) -> Status {
+    if supported {
+        fonts
+            .iter()
+            .map(|font| font.status)
+            .max()
+            .unwrap_or(Status::None)
+    } else {
+        Status::Review
     }
 }
 
@@ -126,6 +142,7 @@ fn assess(font: &FontInfo, usage: Use, supported: bool) -> FontReport {
         documents: Vec::new(),
         body_credit_required: None,
         selection: None,
+        selection_basis: None,
     };
     if !supported {
         return review(report, "Review how this output includes its font files.");
@@ -276,6 +293,7 @@ fn attachment(font: &FontInfo, document: &LicenseDocument, required: bool) -> Re
 
 pub(crate) struct OutputDecision {
     pub selection: Option<FontSelection>,
+    pub selection_basis: Option<FontSelectionBasis>,
     pub attachment: Option<(PathBuf, Vec<u8>)>,
 }
 
@@ -284,10 +302,18 @@ pub(crate) fn set_selections(report: &mut LicenseReport, decisions: Vec<OutputDe
         font,
         OutputDecision {
             selection,
+            selection_basis,
             attachment,
         },
     ) in report.fonts.iter_mut().zip(decisions)
     {
+        if selection_basis == Some(FontSelectionBasis::MacosSla) {
+            font.status = Status::None;
+            font.reason = None;
+            font.references = vec![MACOS_SLA];
+            font.documents.clear();
+            font.body_credit_required = Some(false);
+        }
         if let Some(FontSelection::Disabled(reason)) = &selection {
             font.status = Status::Review;
             font.reason
@@ -296,13 +322,14 @@ pub(crate) fn set_selections(report: &mut LicenseReport, decisions: Vec<OutputDe
             font.body_credit_required = None;
         }
         font.selection = selection;
+        font.selection_basis = selection_basis;
         if let Some((path, bytes)) = attachment
             && let Some(doc) = font.documents.iter_mut().find(|doc| doc.path == path)
         {
             doc.text = String::from_utf8(bytes).ok();
         }
-        report.status = report.status.max(font.status);
     }
+    report.status = aggregate_status(&report.fonts, supported_use(report.format, report.usage));
     report.documents = group_documents(&report.fonts);
 }
 

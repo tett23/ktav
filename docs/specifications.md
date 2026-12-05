@@ -8,6 +8,9 @@
 同名のフォントでも配布版と文書の組をフォント ID で区別する。
 [ADR 0005](adr/0005-build-and-update-catalog.md)
 
+配布元メタデータを含むカタログは、インデックスの `upstream_sha256` と `upstream.json` の内容を照合してから読み込む。
+この形式ではアセットの識別に配布元 URL も含める。[ADR 0021](adr/0021-read-catalogs-with-upstream-metadata.md)
+
 ## 検索、コピー、キャッシュ
 
 `ktav search` はカタログと手元のフォントを同じ一覧に出す。
@@ -49,6 +52,12 @@ OS フォントの ID も指定できる。
 埋め込み記録から添付文書を組み立てた場合は、JSON の `documents` に文書の本文を `text` として返す。
 [ADR 0006](adr/0006-report-font-license-requirements.md)、[ADR 0010](adr/0010-assess-additional-font-licenses.md)
 
+PDF の `embedded` モードでは、照合した macOS 同梱フォントのサブセット埋め込みを `fsType` から判定する。
+許可する場合は `selection.status` に `enabled`、`selection_basis` に `macos_sla` を返し、参照先に macOS の使用許諾契約第 2 条 E を示す。
+この判定では添付文書を求めない。
+`--whole-font` を指定した場合の無効理由は `macos_pdf_subset_required` である。
+[ADR 0020](adr/0020-check-macos-system-fonts-for-pdf-subsetting.md)
+
 検索結果は、ファイルの可用性と指定用途での選択可否を別々に返す。
 `search --for` の値は `project`、`print`、`pdf-embed`、`html-bundle`、`epub-bundle`、`compose` である。
 用途の既定値は、その端末で参照する `project` である。
@@ -78,7 +87,7 @@ CLI は `--state-dir` で同じ管理データの場所を指定できる。
 [ADR 0003](adr/0003-cli-commands.md)、[ADR 0008](adr/0008-aleph-font-integration.md)
 
 出力側は `Library::check_licenses_for` で出力の用途を確かめ、選んだ項目の ID、SHA-256、フェイス番号を保持する。
-`Library::search_details_for` は macOS の使用許諾契約を根拠にする検索結果も返すため、出力時は `Library::prepare_output_font` で改めて判定する。
+`Library::search_details_for` と `Library::check_licenses_for` は、macOS の使用許諾契約を根拠にする結果も返す。
 `Library::prepare_output_font` は、出力直前にその版を読み直し、SHA-256 とフェイス番号が選択時の値と一致することを確認する。
 版が変わった場合は `font_changed` を返す。
 用途の判定を通った場合は、検査したフォントのバイト列と、用途に使える添付文書を返す。

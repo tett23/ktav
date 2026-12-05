@@ -17,6 +17,7 @@ use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::FileOptions
 
 const SCHEMA: u32 = 1;
 const INDEX: &str = "index.json";
+const UPSTREAM: &str = "upstream.json";
 const RELEASES: &str = "https://github.com/tett23/ktav/releases/download";
 
 /// Pinned sources and the per-font document associations reviewed by the maintainer.
@@ -96,6 +97,8 @@ struct Index {
     version: String,
     fonts: Vec<FontInfo>,
     assets: BTreeMap<PathBuf, Asset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upstream_sha256: Option<String>,
 }
 
 /// An open handle retains a coherent snapshot while another process updates it.
@@ -324,6 +327,7 @@ pub fn build_with(
         version: inputs.version.clone(),
         fonts: fonts.into_values().collect(),
         assets,
+        upstream_sha256: None,
     };
     writer.start_file(INDEX, opts).map_err(zip_error)?;
     serde_json::to_writer(&mut writer, &index).map_err(|error| catalog_error(error.to_string()))?;
@@ -367,7 +371,7 @@ fn collect_asset(
         .ok_or_else(|| catalog_error(format!("Missing archive {}", input.archive)))?;
     let bytes = distribution.read(&input.path)?;
     let digest = sha256(&bytes);
-    let identity = asset_identity(source, &input.path, &digest)?;
+    let identity = asset_identity(&provenance, &digest, false)?;
     let path = PathBuf::from(format!("{directory}/{identity}/{basename}"));
     let asset = Asset {
         sha256: digest.clone(),
@@ -470,20 +474,30 @@ fn load_index(archive: &mut ZipArchive<impl Read + Seek>) -> Result<Index> {
         )));
     }
 
+    let upstream = index.upstream_sha256.as_deref();
+    if let Some(digest) = upstream {
+        check_digest(digest)?;
+    }
+
     let mut names = BTreeSet::new();
     for i in 0..archive.len() {
         let file = archive.by_index(i).map_err(zip_error)?;
         let name = file.name();
         check_member_name(name)?;
-        if !file.is_file()
-            || !names.insert(name.to_owned())
-            || (name != INDEX && !index.assets.contains_key(Path::new(name)))
-        {
+        let expected = match name {
+            INDEX => true,
+            UPSTREAM => upstream.is_some(),
+            name => index.assets.contains_key(Path::new(name)),
+        };
+        if !file.is_file() || !names.insert(name.to_owned()) || !expected {
             return Err(catalog_error(format!("Unexpected catalog member {name}")));
         }
     }
-    if names.len() != index.assets.len() + 1 {
+    if names.len() != index.assets.len() + 1 + usize::from(upstream.is_some()) {
         return Err(catalog_error("The catalog is missing members"));
+    }
+    if let Some(digest) = upstream {
+        check_hash(&member_bytes(archive, UPSTREAM)?, digest, UPSTREAM)?;
     }
 
     let mut ids = BTreeSet::new();
@@ -541,12 +555,7 @@ fn check_asset<'a>(
     check_digest(&p.archive_sha256)?;
     check_url(&p.url)?;
     let basename = check_member_name(&p.member)?;
-    let key = identity(&(
-        p.source.as_str(),
-        p.release.as_str(),
-        p.member.as_str(),
-        digest,
-    ))?;
+    let key = asset_identity(p, digest, index.upstream_sha256.is_some())?;
     let expected = Path::new(directory).join(key).join(basename);
     if path != expected
         || asset.sha256 != digest
@@ -561,13 +570,18 @@ fn check_asset<'a>(
     Ok(asset)
 }
 
-fn asset_identity(source: &InputArchive, path: &str, digest: &str) -> Result<String> {
-    identity(&(
+fn asset_identity(source: &Provenance, digest: &str, include_url: bool) -> Result<String> {
+    let base = (
         source.source.as_str(),
         source.release.as_str(),
-        path,
+        source.member.as_str(),
         digest,
-    ))
+    );
+    if include_url {
+        identity(&(base, &source.url))
+    } else {
+        identity(&base)
+    }
 }
 
 fn font_identity(path: &Path, documents: &[LicenseDocument], face: u32) -> Result<String> {
