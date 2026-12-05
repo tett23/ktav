@@ -1,6 +1,6 @@
 # ADR 0011: InDesign に沿った合成設定からフォントファイルを生成する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

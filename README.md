@@ -28,10 +28,14 @@ Use `ktav local register PATH` to index a font file or directory in place.
 Run `ktav help` for the command list and `ktav help local register` for a command's arguments.
 Use `--json` for scripts and `--state-dir DIR` to choose a library directory.
 
-The Rust library can validate a composite font recipe before export.
-Use `compose::Recipe` to specify typefaces by character class and override individual characters.
-Use `compose::preflight` to check the source editions, license documents, and proposed output name.
-On macOS and Linux, `compose_ttf::export` can combine simple, unhinted TrueType glyphs for explicitly classified characters and save the required license documents alongside the font.
+## Compose fonts
+
+On macOS and Linux, `ktav compose recipe.toml --to ./composite` combines static TrueType and CFF fonts from verified editions and saves the required license documents alongside the result.
+To try it with catalog version 1, run `ktav search --source catalog Andika` and use the returned ID for all six classes in `recipe.toml`. Choose a new `family` name such as `Example Composite` and start with the default adjustments. Use `[[special]]` entries to override individual characters. See the [recipe format and example](docs/adr/0011-compose-font-files.md#合成設定).
+
+The command creates a new directory containing `font.ttf` or `font.otf`, `composition.json`, and `notices/`.
+It reports the affected source or character if a license, character assignment, or layout feature cannot be preserved.
+Rust clients can call `Library::compose_preflight` for the license report and `Library::compose` for the same export as the CLI.
 
 ## Contributing
 

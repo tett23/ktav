@@ -4,6 +4,7 @@ use ktav_fonts::{
         ArchiveFormat, InputArchive, InputDocument, InputFile, InputFont, Inputs, build_with,
         install,
     },
+    compose::Recipe,
     sha256,
 };
 use serde_json::Value;
@@ -65,6 +66,7 @@ fn adr0003_i5_a4_help_reports_the_same_content_from_both_forms() {
     let commands: &[(&[&str], &[&str])] = &[
         (&["help"], &["--help"]),
         (&["help", "copy"], &["copy", "--help"]),
+        (&["help", "compose"], &["compose", "--help"]),
         (
             &["help", "local", "register"],
             &["local", "register", "--help"],
@@ -162,8 +164,20 @@ fn adr0003_a2_a3_register_rescan_and_remove_use_the_same_state_as_the_library() 
 }
 
 fn install_fixture(state: &Path, font: &[u8], license: &[u8]) {
+    install_edition(state, font, license, LicenseKind::Mit);
+}
+
+fn install_edition(state: &Path, font: &[u8], license: &[u8], license_kind: LicenseKind) {
+    install_editions(state, &[("Sample.ttf", font, license_kind)], license);
+}
+
+fn install_editions(state: &Path, fonts: &[(&str, &[u8], LicenseKind)], license: &[u8]) {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    for (path, bytes) in [("Sample.ttf", font), ("LICENSE.txt", license)] {
+    for (path, bytes) in fonts
+        .iter()
+        .map(|&(path, bytes, _)| (path, bytes))
+        .chain([("LICENSE.txt", license)])
+    {
         zip.start_file(path, FileOptions::default()).unwrap();
         zip.write_all(bytes).unwrap();
     }
@@ -184,18 +198,328 @@ fn install_fixture(state: &Path, font: &[u8], license: &[u8]) {
                 format: ArchiveFormat::Zip,
             },
         )]),
-        fonts: vec![InputFont {
-            file: input_file("Sample.ttf"),
-            license_kind: LicenseKind::Mit,
-            documents: vec![InputDocument {
-                file: input_file("LICENSE.txt"),
-                role: DocumentRole::License,
-            }],
-        }],
+        fonts: fonts
+            .iter()
+            .map(|&(path, _, license_kind)| InputFont {
+                file: input_file(path),
+                license_kind,
+                documents: vec![InputDocument {
+                    file: input_file("LICENSE.txt"),
+                    role: DocumentRole::License,
+                }],
+            })
+            .collect(),
     };
     let snapshot_path = state.join("snapshot.zip");
     let snapshot = build_with(&inputs, &snapshot_path, |_| Ok(archive.clone())).unwrap();
     install(state, "1", &snapshot.path, &snapshot.sha256).unwrap();
+}
+
+fn composition_recipe(font: &str) -> String {
+    format!(
+        "family = \"Fixture Composite\"\n\
+        kanji = {{ font = \"{font}\" }}\n\
+        kana = {{ font = \"{font}\" }}\n\
+        fullwidth-punctuation = {{ font = \"{font}\" }}\n\
+        fullwidth-symbols = {{ font = \"{font}\" }}\n\
+        halfwidth-latin = {{ font = \"{font}\" }}\n\
+        halfwidth-digits = {{ font = \"{font}\" }}\n"
+    )
+}
+
+fn composition_fixture(directory: &Path) -> Vec<u8> {
+    composition_face(directory, "Compositable", b'A', 400)
+}
+
+fn composition_face(directory: &Path, family: &str, character: u8, advance: u16) -> Vec<u8> {
+    fn words(values: &[u16]) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_be_bytes())
+            .collect()
+    }
+    let font = fs::read(write_font(directory, "source.ttf", family)).unwrap();
+    let codepoint = u16::from(character);
+    let mut os2 = vec![0; 78];
+    os2[4..8].copy_from_slice(&words(&[400, 5]));
+    os2[62..78].copy_from_slice(&words(&[
+        0x40, codepoint, codepoint, 800, 0xFF38, 0, 800, 200,
+    ]));
+    let mut cmap = words(&[0, 1, 3, 10, 0, 12, 12, 0, 0, 28, 0, 0, 0, 1]);
+    cmap.extend(words(&[0, codepoint, 0, codepoint, 0, 1]));
+    let mut glyf = words(&[1, 0, 0, 120, 200, 2, 0]);
+    glyf.extend([0x31, 0x21, 1]);
+    glyf.extend(words(&[120, -120i16 as u16, 200]));
+    let tables = [
+        (*b"OS/2", os2),
+        (*b"cmap", cmap),
+        (*b"glyf", glyf.clone()),
+        (
+            *b"head",
+            words(&[
+                1, 0, 1, 0, 0, 0, 0x5F0F, 0x3CF5, 1, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120, 200,
+                0, 8, 2, 1, 0,
+            ]),
+        ),
+        (
+            *b"hhea",
+            words(&[
+                1,
+                0,
+                800,
+                0xFF38,
+                0,
+                advance,
+                0,
+                advance - 120,
+                120,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                2,
+            ]),
+        ),
+        (*b"hmtx", words(&[400, 0, advance, 0])),
+        (*b"loca", words(&[0, 0, 0, 0, 0, glyf.len() as u16])),
+        (
+            *b"maxp",
+            words(&[1, 0, 2, 3, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+        ),
+        (*b"name", font[28..].to_vec()),
+        (
+            *b"post",
+            words(&[3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        ),
+    ];
+    let mut result = words(&[1, 0, 10, 128, 3, 32]);
+    let mut offset = 12 + 16 * tables.len();
+    for (tag, data) in &tables {
+        result.extend(tag);
+        result.extend(0u32.to_be_bytes());
+        result.extend((offset as u32).to_be_bytes());
+        result.extend((data.len() as u32).to_be_bytes());
+        offset += data.len().next_multiple_of(4);
+    }
+    for (_, data) in tables {
+        result.extend(data);
+        result.resize(result.len().next_multiple_of(4), 0);
+    }
+    result
+}
+
+#[test]
+fn adr0011_i1_a1_compose_cli_selects_distinct_faces_by_character_class() {
+    use read_fonts::{FontRef, TableProvider};
+
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let latin = composition_face(temp.path(), "Fixture Letters", b'A', 400);
+    let digits = composition_face(temp.path(), "Fixture Digits", b'0', 700);
+    install_editions(
+        &state,
+        &[
+            ("Letters.ttf", &latin, LicenseKind::Mit),
+            ("Digits.ttf", &digits, LicenseKind::Mit),
+        ],
+        b"Copyright Fixture Press. MIT permission notice.",
+    );
+    let library = Library::open(&state).unwrap();
+    let letters = library
+        .search(Some("Fixture Letters"), Some(Origin::Catalog))
+        .unwrap()
+        .remove(0);
+    let digits = library
+        .search(Some("Fixture Digits"), Some(Origin::Catalog))
+        .unwrap()
+        .remove(0);
+    let recipe = composition_recipe(&letters.id).replace(
+        &format!("halfwidth-digits = {{ font = \"{}\" }}", letters.id),
+        &format!("halfwidth-digits = {{ font = \"{}\" }}", digits.id),
+    );
+    let settings = temp.path().join("recipe.toml");
+    fs::write(&settings, recipe).unwrap();
+    let to = temp.path().join("composite");
+    json(
+        &state,
+        &[
+            "compose",
+            settings.to_str().unwrap(),
+            "--to",
+            to.to_str().unwrap(),
+        ],
+    );
+    let bytes = fs::read(to.join("font.ttf")).unwrap();
+    let font = FontRef::new(&bytes).unwrap();
+    let cmap = font.cmap().unwrap();
+    let metrics = font.hmtx().unwrap();
+    assert_eq!(
+        metrics.advance(cmap.map_codepoint(u32::from('A')).unwrap()),
+        Some(400)
+    );
+    assert_eq!(
+        metrics.advance(cmap.map_codepoint(u32::from('0')).unwrap()),
+        Some(700)
+    );
+}
+
+#[test]
+fn adr0011_a1_compose_cli_uses_catalog_and_verified_import_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let bytes = composition_fixture(temp.path());
+    let license = b"Copyright Fixture Press. MIT permission notice.";
+    install_fixture(&state, &bytes, license);
+    let font_path = temp.path().join("copied.ttf");
+    let public_license = temp.path().join("MIT.txt");
+    fs::write(&font_path, &bytes).unwrap();
+    fs::write(&public_license, license).unwrap();
+    let library = Library::open(&state).unwrap();
+    let imported = library
+        .imports()
+        .import(&font_path, &[], &[public_license])
+        .unwrap();
+    fs::remove_file(font_path).unwrap();
+    let catalog = library.search(None, Some(Origin::Catalog)).unwrap();
+
+    for (index, id) in [&catalog[0].id, &imported[0].id].into_iter().enumerate() {
+        let settings = composition_recipe(id);
+        let report = library
+            .compose_preflight(&Recipe::parse(&settings).unwrap())
+            .unwrap();
+        assert!(report.allowed);
+        assert_eq!(report.fonts[0].version.as_deref(), Some("v1"));
+        assert_eq!(report.fonts[0].sha256, sha256(&bytes));
+        let recipe = temp.path().join("composition.toml");
+        fs::write(&recipe, settings).unwrap();
+        let destination = temp.path().join(format!("output-{index}"));
+        let output = json(
+            &state,
+            &[
+                "compose",
+                recipe.to_str().unwrap(),
+                "--to",
+                destination.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(output["license"], "MIT");
+        assert!(destination.join("font.ttf").is_file());
+        assert_eq!(
+            fs::read(
+                destination
+                    .join("notices")
+                    .join(format!("{}.txt", sha256(license)))
+            )
+            .unwrap(),
+            license
+        );
+    }
+}
+
+#[test]
+fn adr0011_i1_compose_cli_reports_a_missing_special_glyph_without_publishing() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let bytes = composition_fixture(temp.path());
+    install_fixture(
+        &state,
+        &bytes,
+        b"Copyright Fixture Press. MIT permission notice.",
+    );
+    let library = Library::open(&state).unwrap();
+    let font = library
+        .search(None, Some(Origin::Catalog))
+        .unwrap()
+        .remove(0);
+    let settings = format!(
+        "{}\n[[special]]\ncharacters = \"あ\"\nfont = \"{}\"\n",
+        composition_recipe(&font.id),
+        font.id
+    );
+    let recipe = temp.path().join("composition.toml");
+    fs::write(&recipe, settings).unwrap();
+    let to = temp.path().join("composite");
+    let output = run(
+        &state,
+        &[
+            "--json",
+            "compose",
+            recipe.to_str().unwrap(),
+            "--to",
+            to.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let error: ktav_fonts::Error = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error.code, "composite_glyph_missing");
+    assert_eq!(error.font_id.as_deref(), Some(font.id.as_str()));
+    assert!(error.message.contains("U+3042"));
+    assert!(!to.exists());
+}
+
+#[test]
+fn adr0011_i3_a2_compose_reports_the_edition_and_refuses_unverified_rfn_or_private_documents() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let bytes = composition_fixture(temp.path());
+    let license = b"Copyright Fixture Press. With Reserved Font Name Fixture.";
+    install_edition(&state, &bytes, license, LicenseKind::Ofl11);
+    let library = Library::open(&state).unwrap();
+    let catalog = library.search(None, Some(Origin::Catalog)).unwrap();
+    let saved = temp.path().join("import.ttf");
+    let private = temp.path().join("private-agreement.txt");
+    fs::write(&saved, &bytes).unwrap();
+    fs::write(&private, license).unwrap();
+    let imported = library.imports().import(&saved, &[private], &[]).unwrap();
+    let recipe_path = temp.path().join("recipe.toml");
+    let destination = temp.path().join("output");
+
+    for (font, code, edition) in [
+        (&catalog[0], "rfn_unverified", "v1"),
+        (
+            &imported[0],
+            "font_license_unverified",
+            "private license terms",
+        ),
+    ] {
+        let recipe = composition_recipe(&font.id);
+        let report = library
+            .compose_preflight(&Recipe::parse(&recipe).unwrap())
+            .unwrap();
+        assert!(!report.allowed);
+        assert!(report.issues.iter().any(|issue| issue.code == code));
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("private-agreement")
+        );
+        fs::write(&recipe_path, &recipe).unwrap();
+        let output = run(
+            &state,
+            &[
+                "--json",
+                "compose",
+                recipe_path.to_str().unwrap(),
+                "--to",
+                destination.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let error: ktav_fonts::Error = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error.font_id.as_deref(), Some(font.id.as_str()));
+        assert_eq!(error.code, code);
+        assert!(error.message.contains(edition), "{}", error.message);
+        assert!(!destination.exists());
+    }
 }
 
 #[test]

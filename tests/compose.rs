@@ -108,7 +108,18 @@ fn adr0011_i1_a3_classifies_measured_indesign_characters() {
             );
         }
     }
-    assert_eq!(CharacterClass::from_indesign_2027('字'), None);
+    assert_eq!(
+        CharacterClass::from_indesign_2027('9'),
+        Some(HalfwidthDigits)
+    );
+    assert_eq!(CharacterClass::from_indesign_2027('ｿ'), Some(Kanji));
+    assert_eq!(
+        CharacterClass::from_indesign_2027('・'),
+        Some(FullwidthPunctuation)
+    );
+    assert_eq!(CharacterClass::from_indesign_2027('字'), Some(Kanji));
+    assert_eq!(CharacterClass::from_indesign_2027('𠮟'), Some(Kanji));
+    assert_eq!(CharacterClass::from_indesign_2027('\u{10ffff}'), None);
 }
 
 #[test]
