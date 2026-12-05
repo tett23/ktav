@@ -1,0 +1,441 @@
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
+use ktav_fonts::{
+    CopyResult, Error, FontInfo, Library, LicenseKind, Origin, Result, catalog, default_state_dir,
+    license::{Format, LicenseReport, Use},
+    local::Registration,
+};
+use serde::Serialize;
+use std::{
+    fmt::Write as _,
+    io::{self, Write as _},
+    path::PathBuf,
+    process::ExitCode,
+};
+
+#[derive(Parser)]
+#[command(name = "ktav", version, about = "Find and manage project fonts")]
+struct Cli {
+    /// Use this directory for the catalog and font index.
+    #[arg(long, global = true, value_name = "DIR")]
+    state_dir: Option<PathBuf>,
+    /// Write operation results or errors as JSON.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Search the catalog and registered fonts.
+    Search {
+        query: Option<String>,
+        #[arg(long, value_enum)]
+        source: Option<Source>,
+    },
+    /// Show details and license documents for a font.
+    Show {
+        #[arg(value_name = "FONT_ID")]
+        font: String,
+    },
+    /// Copy a font and its license documents into a project or shared library.
+    Copy {
+        #[arg(value_name = "FONT_ID")]
+        font: String,
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+        /// Copy only the font from an import for local project use.
+        #[arg(long)]
+        local_use: bool,
+    },
+    /// Store a local font and its documents in the private ktav library.
+    Import {
+        #[arg(value_name = "FONT_FILE")]
+        font: PathBuf,
+        /// Keep a license or private agreement with the import.
+        #[arg(long, value_name = "FILE")]
+        license: Vec<PathBuf>,
+        /// Mark a document to include when the font is copied for distribution.
+        #[arg(long, value_name = "FILE")]
+        notice: Vec<PathBuf>,
+    },
+    /// Extract a verified catalog font and its documents into the cache.
+    Fetch {
+        #[arg(value_name = "FONT_ID")]
+        font: String,
+    },
+    /// Manage files extracted from the catalog.
+    #[command(subcommand)]
+    Cache(CacheCommand),
+    /// Manage fonts at their existing local paths.
+    #[command(subcommand)]
+    Local(LocalCommand),
+    /// Build and select font catalog snapshots.
+    #[command(subcommand)]
+    Catalog(CatalogCommand),
+    /// Report font license requirements for a deliverable.
+    #[command(subcommand)]
+    License(LicenseCommand),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Source {
+    Catalog,
+    Local,
+}
+
+impl From<Source> for Origin {
+    fn from(source: Source) -> Self {
+        match source {
+            Source::Catalog => Self::Catalog,
+            Source::Local => Self::Local,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum LocalCommand {
+    /// Register and scan a font file or directory.
+    Register { path: PathBuf },
+    /// List paths registered with ktav.
+    List,
+    /// Refresh one registration or all registrations.
+    Rescan {
+        #[arg(value_name = "REGISTRATION_ID")]
+        id: Option<String>,
+    },
+    /// Remove a registration from the index.
+    Unregister {
+        #[arg(value_name = "REGISTRATION_ID")]
+        id: String,
+    },
+    /// Associate a license document with a local font file.
+    SetLicense {
+        #[arg(value_name = "FONT_ID")]
+        font: String,
+        path: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum CatalogCommand {
+    /// Build a snapshot and checksum from a pinned TOML definition.
+    Build {
+        #[arg(value_name = "DEFINITION")]
+        definition: PathBuf,
+        #[arg(long, value_name = "FILE")]
+        to: PathBuf,
+    },
+    /// Select a published snapshot from the ktav repository.
+    Update {
+        #[arg(value_name = "CATALOG_VERSION")]
+        version: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum CacheCommand {
+    /// Clear extracted files while preserving the active catalog and imported fonts.
+    Clear,
+}
+
+#[derive(Subcommand)]
+enum LicenseCommand {
+    /// Report required documents and review items.
+    Check {
+        #[arg(long, value_enum)]
+        format: OutputFormat,
+        #[arg(long, value_enum)]
+        font_use: FontUse,
+        #[arg(value_name = "FONT_ID")]
+        fonts: Vec<String>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OutputFormat {
+    Pdf,
+    Html,
+    Epub,
+}
+
+impl From<OutputFormat> for Format {
+    fn from(format: OutputFormat) -> Self {
+        match format {
+            OutputFormat::Pdf => Self::Pdf,
+            OutputFormat::Html => Self::Html,
+            OutputFormat::Epub => Self::Epub,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum FontUse {
+    Embedded,
+    Bundled,
+    Generic,
+}
+
+impl From<FontUse> for Use {
+    fn from(font_use: FontUse) -> Self {
+        match font_use {
+            FontUse::Embedded => Self::Embedded,
+            FontUse::Bundled => Self::Bundled,
+            FontUse::Generic => Self::Generic,
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    if let Command::License(LicenseCommand::Check {
+        font_use, fonts, ..
+    }) = &cli.command
+        && !matches!(font_use, FontUse::Generic)
+        && fonts.is_empty()
+    {
+        Cli::command()
+            .error(
+                ErrorKind::MissingRequiredArgument,
+                "Specify a FONT_ID for embedded or bundled fonts.",
+            )
+            .exit();
+    }
+    let json = cli.json;
+    match execute(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            if json {
+                let error = serde_json::to_string(&error)
+                    .expect("an error containing strings can be serialized");
+                eprintln!("{error}");
+            } else {
+                eprintln!("error: {error}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn execute(cli: Cli) -> Result<()> {
+    let state_dir = match cli.state_dir {
+        Some(directory) => directory,
+        None => default_state_dir()?,
+    };
+    let library = Library::open(&state_dir)?;
+    let json = cli.json;
+
+    match cli.command {
+        Command::Search { query, source } => {
+            let fonts = library.search(query.as_deref(), source.map(Origin::from))?;
+            emit(json, &fonts, |fonts| display_fonts(fonts))
+        }
+        Command::Show { font } => emit(json, &library.font(&font)?, display_font),
+        Command::Copy {
+            font,
+            to,
+            local_use,
+        } => emit(json, &library.copy_to(&font, &to, local_use)?, |install| {
+            display_copy(&install.files)
+        }),
+        Command::Import {
+            font,
+            license,
+            notice,
+        } => {
+            let fonts = library.imports().import(&font, &license, &notice)?;
+            emit(json, &fonts, |fonts| display_fonts(fonts))
+        }
+        Command::Fetch { font } => emit(json, &library.fetch(&font)?, |result| {
+            if result.reused {
+                format!("Reused {}", result.id)
+            } else {
+                format!("Cached {}", result.id)
+            }
+        }),
+        Command::Cache(CacheCommand::Clear) => emit(json, &library.clear_cache()?, |count| {
+            format!("Removed {count} cached bundles.")
+        }),
+        Command::Local(command) => execute_local(&library, command, json),
+        Command::Catalog(CatalogCommand::Build { definition, to }) => {
+            emit(json, &catalog::build_from(&definition, &to)?, |snapshot| {
+                format!(
+                    "Catalog {}: {} ({})",
+                    snapshot.version,
+                    snapshot.path.display(),
+                    snapshot.sha256
+                )
+            })
+        }
+        Command::Catalog(CatalogCommand::Update { version }) => {
+            emit(json, &catalog::update(&state_dir, &version)?, |version| {
+                format!("Catalog {version} selected.")
+            })
+        }
+        Command::License(LicenseCommand::Check {
+            format,
+            font_use,
+            fonts,
+        }) => emit(
+            json,
+            &library.check_licenses(format.into(), font_use.into(), &fonts)?,
+            display_license_report,
+        ),
+    }
+}
+
+fn execute_local(library: &Library, command: LocalCommand, json: bool) -> Result<()> {
+    let local = library.local();
+    match command {
+        LocalCommand::Register { path } => {
+            emit(json, &local.register(&path)?, display_registration)
+        }
+        LocalCommand::List => emit(json, &local.registrations()?, |paths| {
+            display_registrations(paths)
+        }),
+        LocalCommand::Rescan { id } => emit(json, &local.rescan(id.as_deref())?, |paths| {
+            display_registrations(paths)
+        }),
+        LocalCommand::Unregister { id } => emit(json, &local.unregister(&id)?, |path| {
+            format!("Removed {}", display_registration(path))
+        }),
+        LocalCommand::SetLicense { font, path } => {
+            emit(json, &library.set_license(&font, &path)?, display_font)
+        }
+    }
+}
+
+fn emit<T: Serialize>(
+    json: bool,
+    value: &T,
+    human_output: impl FnOnce(&T) -> String,
+) -> Result<()> {
+    let output = if json {
+        serde_json::to_string(value)
+            .map_err(|error| Error::new("output_error", error.to_string()))?
+    } else {
+        human_output(value)
+    };
+    writeln!(io::stdout().lock(), "{output}")?;
+    Ok(())
+}
+
+fn display_fonts(fonts: &[FontInfo]) -> String {
+    if fonts.is_empty() {
+        return "No matching fonts.".into();
+    }
+    fonts
+        .iter()
+        .map(|font| {
+            format!(
+                "{}\t{}\t{}\t{}",
+                font.id,
+                font.family,
+                font.style,
+                origin_name(font.origin)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn display_font(font: &FontInfo) -> String {
+    let origin = origin_name(font.origin);
+    let mut lines = vec![
+        format!("{} {}", font.family, font.style),
+        format!("ID: {}", font.id),
+        format!("Origin: {origin}"),
+    ];
+    if let Some(source) = &font.source {
+        lines.push(format!("Source: {source}"));
+    }
+    if let Some(version) = &font.version {
+        lines.push(format!("Version: {version}"));
+    }
+    if font.origin != Origin::Catalog {
+        lines.push(format!("Path: {}", font.path.display()));
+        let availability = if font.available {
+            "available"
+        } else {
+            "unavailable"
+        };
+        lines.push(format!("Status: {availability}"));
+    }
+    let license = match (font.license_unconfirmed, font.license_kind) {
+        (true, _) | (false, None) => "unconfirmed",
+        (false, Some(LicenseKind::Ofl11)) => "SIL Open Font License 1.1",
+        (false, Some(LicenseKind::Mit)) => "MIT",
+        (false, Some(LicenseKind::Apache20)) => "Apache 2.0",
+        (false, Some(LicenseKind::Ipa10)) => "IPA Font License 1.0",
+        (false, Some(LicenseKind::Other)) => "other",
+    };
+    lines.push(format!("License: {license}"));
+    lines.extend(
+        font.licenses
+            .iter()
+            .map(|license| format!("License document: {}", license.path.display())),
+    );
+    lines.join("\n")
+}
+
+fn origin_name(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Catalog => "catalog",
+        Origin::Local => "local",
+        Origin::Import => "import",
+    }
+}
+
+fn display_copy(copy: &CopyResult) -> String {
+    let mut output = String::new();
+    for (verb, paths) in [("Saved", &copy.saved), ("Reused", &copy.reused)] {
+        for path in paths {
+            let _ = writeln!(output, "{verb}: {}", path.display());
+        }
+    }
+    output.trim_end_matches('\n').to_owned()
+}
+
+fn display_registration(path: &Registration) -> String {
+    format!("{}\t{}", path.id, path.path.display())
+}
+
+fn display_registrations(paths: &[Registration]) -> String {
+    if paths.is_empty() {
+        return "No registered paths.".into();
+    }
+    paths
+        .iter()
+        .map(display_registration)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn display_license_report(report: &LicenseReport) -> String {
+    let mut lines = vec![format!(
+        "{:?} / {:?}: {:?}",
+        report.format, report.usage, report.status
+    )];
+    for font in &report.fonts {
+        lines.push(format!("{}: {:?} ({})", font.family, font.status, font.id));
+        if let Some(reason) = &font.reason {
+            lines.push(format!("  {reason}"));
+        }
+        for reference in &font.references {
+            lines.push(format!("  {} — {}", reference.rule, reference.url));
+        }
+    }
+    for document in &report.documents {
+        let label = if document.required {
+            "Attach"
+        } else {
+            "Preserve if supplied"
+        };
+        lines.push(format!(
+            "{label}: {} ({})",
+            document.path.display(),
+            document.sha256
+        ));
+    }
+    lines.join("\n")
+}

@@ -3,12 +3,14 @@
 pub mod cache;
 pub mod catalog;
 pub mod imports;
+mod library;
 pub mod license;
 pub mod local;
 pub mod matching;
 mod model;
 mod sfnt;
 
+pub use library::{InstallResult, Library, default_state_dir};
 pub use model::{DocumentRole, Error, FontInfo, LicenseDocument, LicenseKind, Origin, Result};
 pub use sfnt::{FaceMetadata, read_faces};
 
@@ -158,5 +160,7 @@ fn publish(tempfile: tempfile::NamedTempFile, path: &Path, bytes: &[u8]) -> Resu
 }
 
 fn conflict(path: &Path) -> Error {
-    Error::new("conflict", format!("File conflict at {}", path.display()))
+    let mut error = Error::new("conflict", format!("File conflict at {}", path.display()));
+    error.path = Some(path.to_path_buf());
+    error
 }
