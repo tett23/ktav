@@ -57,6 +57,7 @@ pub enum Origin {
     Catalog,
     Local,
     Import,
+    System,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

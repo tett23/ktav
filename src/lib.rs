@@ -9,6 +9,7 @@ mod compose_cff;
 mod compose_identity;
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub mod compose_ttf;
+mod embedded_license;
 pub mod imports;
 mod library;
 pub mod license;
@@ -16,8 +17,14 @@ pub mod local;
 pub mod matching;
 mod model;
 mod sfnt;
+mod system;
 
-pub use library::{InstallResult, Library, default_state_dir};
+pub use embedded_license::{
+    EmbeddedLicense, EmbeddedName, EmbeddedText, EmbeddingFlags, LicenseStatus,
+};
+pub use library::{
+    FontSearchEntry, FontSearchResult, FontSelection, InstallResult, Library, default_state_dir,
+};
 pub use model::{DocumentRole, Error, FontInfo, LicenseDocument, LicenseKind, Origin, Result};
 pub use sfnt::{FaceMetadata, read_faces};
 
