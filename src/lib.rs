@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod catalog;
+pub mod compose;
 pub mod imports;
 mod library;
 pub mod license;
