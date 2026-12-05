@@ -54,13 +54,17 @@ CLI は `--state-dir` で同じ管理データの場所を指定できる。
 ### 合成フォントの事前判定
 
 `compose::Recipe` は、六つの文字種の設定と、個々の Unicode 文字を指定する特例文字セットを TOML から読み込む。
-文字とその分類を渡すと、特例文字に含まれる文字には特例文字セットの設定を返す。
+文字とその分類を渡すと、該当する最後の特例文字セットの設定を返す。
+`CharacterClass::from_indesign_2027` は、実機で照合した 28 文字の分類を返す。
+[InDesign の調査](research/2026-12-05-indesign-composite-fonts.md)
+
 `compose::preflight` は、構成フォントとライセンス原文の SHA-256、ライセンスの組み合わせ、出力名、埋め込み制限を確認する。
 判定結果には、構成フォントの版、適用したライセンス、添える文書、確認事項が含まれる。
 [ADR 0011](adr/0011-compose-font-files.md)
 
 macOS と Linux では、Rust の `compose_ttf::export` が呼び出し側で分類した文字を受け取り、特例文字の指定を反映して TrueType フォントを生成する。
-対象は、同じ units per em を持つ静的 TrueType の単純グリフで、ヒント命令や OpenType レイアウトを含まない構成に限る。
+対象は、静的 TrueType の単純グリフで、ヒント命令や OpenType レイアウトを含まない構成に限る。
+字形、送り幅、サイドベアリングは漢字書体の units per em にそろえる。
 各文字の調整値には既定値を使う。
 出力ディレクトリには `font.ttf`、構成と入力のハッシュを記録する `composition.json`、ライセンス文書を置く `notices/` が入る。
 事前判定に通り、すべての文字のグリフを出力できた時点で新しいディレクトリを公開する。

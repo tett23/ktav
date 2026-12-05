@@ -27,9 +27,45 @@ fn words(values: &[u16]) -> Vec<u8> {
 }
 
 fn fixture(character: char, advance: u16, width: u16, extra: Option<[u8; 4]>) -> Vec<u8> {
+    build_fixture(character, advance, width, 1000, 0, extra)
+}
+
+fn build_fixture(
+    character: char,
+    advance: u16,
+    width: u16,
+    units_per_em: u16,
+    side_bearing: i16,
+    extra: Option<[u8; 4]>,
+) -> Vec<u8> {
     let mut head = words(&[
-        1, 0, 1, 0, 0, 0, 0x5F0F, 0x3CF5, 3, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, width, 200, 0, 8,
-        2, 1, 0,
+        1,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0x5F0F,
+        0x3CF5,
+        1,
+        units_per_em,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        width,
+        200,
+        0,
+        8,
+        2,
+        1,
+        0,
     ]);
     head[20..28].copy_from_slice(&2_084_000_000u64.to_be_bytes());
     let hhea = words(&[
@@ -40,7 +76,7 @@ fn fixture(character: char, advance: u16, width: u16, extra: Option<[u8; 4]>) ->
         0,
         advance,
         0,
-        advance - width,
+        advance.wrapping_sub(width),
         width,
         1,
         0,
@@ -53,7 +89,7 @@ fn fixture(character: char, advance: u16, width: u16, extra: Option<[u8; 4]>) ->
         2,
     ]);
     let mut glyph = words(&[1, 0, 0, width, 200, 2, 0]);
-    glyph.extend([0x31, 0x21, 1]);
+    glyph.extend([0x31, 0x20, 1]);
     glyph.extend(words(&[width, 0u16.wrapping_sub(width), 200]));
     let mut cmap = words(&[0, 1, 3, 10, 0, 12, 12, 0, 0, 28, 0, 0, 0, 1]);
     cmap.extend((character as u32).to_be_bytes().repeat(2));
@@ -80,7 +116,7 @@ fn fixture(character: char, advance: u16, width: u16, extra: Option<[u8; 4]>) ->
         (*b"glyf", glyph.clone()),
         (*b"head", head),
         (*b"hhea", hhea),
-        (*b"hmtx", words(&[400, 0, advance, 0])),
+        (*b"hmtx", words(&[400, 0, advance, side_bearing as u16])),
         (*b"loca", words(&[0, 0, 0, 0, 0, glyph.len() as u16])),
         (
             *b"maxp",
@@ -140,10 +176,16 @@ fn metadata(id: &str, bytes: &[u8], license: &[u8]) -> FontInfo {
 }
 
 fn with_sources(second_table: Option<[u8; 4]>, check: impl FnOnce(&[Source<'_>; 2], &[&[u8]; 2])) {
-    let bytes = [
-        fixture('A', 400, 120, None),
-        fixture('B', 600, 240, second_table),
-    ];
+    with_font_bytes(
+        [
+            fixture('A', 400, 120, None),
+            fixture('B', 600, 240, second_table),
+        ],
+        check,
+    );
+}
+
+fn with_font_bytes(bytes: [Vec<u8>; 2], check: impl FnOnce(&[Source<'_>; 2], &[&[u8]; 2])) {
     let notices: [&[u8]; 2] = [
         b"Copyright First Authors. MIT permission notice.",
         b"Copyright Second Authors. MIT permission notice.",
@@ -165,6 +207,85 @@ fn with_sources(second_table: Option<[u8; 4]>, check: impl FnOnce(&[Source<'_>; 
         reserved_font_names: None,
     });
     check(&sources, &notices);
+}
+
+#[test]
+fn adr0011_i4_normalizes_outline_and_metrics_to_the_kanji_face_em() {
+    with_font_bytes(
+        [
+            fixture('A', 400, 120, None),
+            build_fixture('B', 601, 241, 2000, -3, None),
+        ],
+        |sources, _| {
+            let temp = tempfile::tempdir().unwrap();
+            let output = temp.path().join("font");
+            export(
+                &Recipe::parse(RECIPE).unwrap(),
+                sources,
+                ALLOCATIONS,
+                &output,
+            )
+            .unwrap();
+            let bytes = std::fs::read(output.join("font.ttf")).unwrap();
+            let font = FontRef::new(&bytes).unwrap();
+            assert_eq!(font.head().unwrap().units_per_em(), 1000);
+            let id = font.cmap().unwrap().map_codepoint(u32::from('B')).unwrap();
+            let glyf = font.glyf().unwrap();
+            let loca = font.loca(None).unwrap();
+            let Some(Glyph::Simple(glyph)) = loca.get_glyf(id, &glyf).unwrap() else {
+                panic!("expected a simple glyph");
+            };
+            assert_eq!(
+                glyph
+                    .end_pts_of_contours()
+                    .iter()
+                    .map(|end| end.get())
+                    .collect::<Vec<_>>(),
+                [2]
+            );
+            assert_eq!(
+                glyph
+                    .points()
+                    .map(|point| (point.x, point.y, point.on_curve))
+                    .collect::<Vec<_>>(),
+                [(0, 0, true), (121, 0, false), (0, 100, true)]
+            );
+            assert_eq!(glyph.x_max(), 121);
+            let metrics = font.hmtx().unwrap();
+            assert_eq!(metrics.advance(id), Some(301));
+            assert_eq!(metrics.side_bearing(id), Some(-2));
+        },
+    );
+}
+
+#[test]
+fn adr0011_i4_refuses_em_conversion_overflow_without_creating_output() {
+    for (advance, width, side_bearing, expected) in [
+        (2000, 240, 0, "advance"),
+        (400, 600, 0, "coordinates"),
+        (400, 240, -600, "side bearings"),
+    ] {
+        with_font_bytes(
+            [
+                fixture('A', 400, 120, None),
+                build_fixture('B', advance, width, 16, side_bearing, None),
+            ],
+            |sources, _| {
+                let temp = tempfile::tempdir().unwrap();
+                let output = temp.path().join("font");
+                let err = export(
+                    &Recipe::parse(RECIPE).unwrap(),
+                    sources,
+                    ALLOCATIONS,
+                    &output,
+                )
+                .unwrap_err();
+                assert_eq!(err.code, "unsupported_composite_font");
+                assert!(err.message.contains(expected), "{}", err.message);
+                assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
+            },
+        );
+    }
 }
 
 const ALLOCATIONS: &[Allocation] = &[

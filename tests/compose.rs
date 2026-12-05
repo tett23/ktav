@@ -71,11 +71,48 @@ fn adr0011_i1_i2_special_characters_override_their_verified_class() {
 }
 
 #[test]
-fn adr0011_i1_i2_rejects_ambiguous_specials_and_inconsistent_center_scaling() {
+fn adr0011_i1_a3_last_special_controls_overlapping_characters() {
     let recipe = format!("{RECIPE}\n[[special]]\ncharacters = \"」\"\nfont = \"ja\"");
-    let error = Recipe::parse(&recipe).unwrap_err();
-    assert_eq!(error.code, "ambiguous_special_character");
-    assert!(error.message.contains("U+300D"));
+    let recipe = Recipe::parse(&recipe).unwrap();
+    assert_eq!(
+        recipe
+            .for_character('「', CharacterClass::FullwidthPunctuation)
+            .unwrap()
+            .font,
+        "en"
+    );
+    assert_eq!(
+        recipe
+            .for_character('」', CharacterClass::FullwidthPunctuation)
+            .unwrap()
+            .font,
+        "ja"
+    );
+}
+
+#[test]
+fn adr0011_i1_a3_classifies_measured_indesign_characters() {
+    use CharacterClass::*;
+    for (group, expected) in [
+        ("漢々ｧ\u{ff9e}\u{3099}一", Kanji),
+        ("あアー", Kana),
+        ("「」、。！—", FullwidthPunctuation),
+        ("Ａ０＃＄゛α−", FullwidthSymbols),
+        ("A!$%é", HalfwidthLatin),
+        ("0", HalfwidthDigits),
+    ] {
+        for character in group.chars() {
+            assert_eq!(
+                CharacterClass::from_indesign_2027(character),
+                Some(expected)
+            );
+        }
+    }
+    assert_eq!(CharacterClass::from_indesign_2027('字'), None);
+}
+
+#[test]
+fn adr0011_i2_rejects_inconsistent_center_scaling() {
     assert_eq!(
         Recipe::parse(&RECIPE.replace("size = 95", "size = 95, baseline = 3"))
             .unwrap_err()
