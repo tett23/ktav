@@ -69,6 +69,7 @@ pub struct LicenseReport {
 
 const OFL_TEXT: &str = "https://openfontlicense.org/open-font-license-official-text/";
 const OFL_FAQ: &str = "https://openfontlicense.org/ofl-faq/";
+const IPA_TEXT: &str = "https://moji.or.jp/ipafont/license/";
 
 /// Uses the caller's verified font and document records. A record whose license
 /// could not be verified for that edition yields a review item.
@@ -137,6 +138,29 @@ fn assess(font: &FontInfo, usage: Use, supported: bool) -> FontReport {
     }
     match font.license_kind {
         Some(LicenseKind::Ofl11) => ofl(font, usage, report),
+        Some(LicenseKind::Ipa10) => ipa(font, usage, report),
+        Some(LicenseKind::Mit) => permissive(
+            font,
+            usage,
+            report,
+            Reference {
+                rule: "MIT License: copyright and permission notice",
+                url: "https://opensource.org/license/mit",
+            },
+            Notices::Required,
+            "Review which portions of the font are embedded and how the MIT notice applies.",
+        ),
+        Some(LicenseKind::Apache20) => permissive(
+            font,
+            usage,
+            report,
+            Reference {
+                rule: "Apache License 2.0 Section 4",
+                url: "https://www.apache.org/licenses/LICENSE-2.0",
+            },
+            Notices::Recommended,
+            "Review how the Apache redistribution conditions apply to this embedding.",
+        ),
         Some(_) => review(report, "Review the terms of this unsupported license."),
         None => review(report, "The license of this font edition is unconfirmed."),
     }
@@ -161,14 +185,64 @@ fn ofl(font: &FontInfo, usage: Use, mut report: FontReport) -> FontReport {
                 url: OFL_FAQ,
             },
         ];
-        report.documents = font
-            .licenses
-            .iter()
-            .filter(|document| document.role != DocumentRole::Private)
-            .map(|document| attachment(font, document, true))
-            .collect();
+        report.documents = bundle_documents(font, Notices::Required);
     }
     report
+}
+
+fn ipa(font: &FontInfo, usage: Use, mut report: FontReport) -> FontReport {
+    report.body_credit_required = Some(false);
+    let rule = if usage == Use::Embedded {
+        "IPA Font License Agreement 1.0 Article 2(5)"
+    } else {
+        report.status = Status::Required;
+        report.documents = bundle_documents(font, Notices::None);
+        "IPA Font License Agreement 1.0 Articles 2(6) and 3(2)"
+    };
+    report.references.push(Reference {
+        rule,
+        url: IPA_TEXT,
+    });
+    report
+}
+
+fn permissive(
+    font: &FontInfo,
+    usage: Use,
+    mut report: FontReport,
+    reference: Reference,
+    notices: Notices,
+    embedding_review: &str,
+) -> FontReport {
+    report.references.push(reference);
+    if usage == Use::Embedded {
+        return review(report, embedding_review);
+    }
+    report.status = Status::Required;
+    report.body_credit_required = Some(false);
+    report.documents = bundle_documents(font, notices);
+    report
+}
+
+#[derive(Clone, Copy)]
+enum Notices {
+    None,
+    Required,
+    Recommended,
+}
+
+fn bundle_documents(font: &FontInfo, notices: Notices) -> Vec<RequiredDocument> {
+    font.licenses
+        .iter()
+        .filter_map(|document| {
+            let required = match (document.role, notices) {
+                (DocumentRole::License, _) | (DocumentRole::Notice, Notices::Required) => true,
+                (DocumentRole::Notice, Notices::Recommended) => false,
+                _ => return None,
+            };
+            Some(attachment(font, document, required))
+        })
+        .collect()
 }
 
 fn review(mut report: FontReport, reason: &str) -> FontReport {
