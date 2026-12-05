@@ -1,6 +1,6 @@
 # ADR 0020: macOS 同梱フォントの PDF サブセットを配布条件の判定に含める
 
-Status: accepted
+Status: superseded [{"part":"実装しないこと（macOS 同梱フォントの PDF 出力準備）","by":["docs/adr/0023-prepare-macos-fonts-for-pdf-subsetting.md"],"kind":"replace"}]
 
 ## 文脈
 

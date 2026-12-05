@@ -91,6 +91,9 @@ CLI は `--state-dir` で同じ管理データの場所を指定できる。
 `Library::prepare_output_font` は、出力直前にその版を読み直し、SHA-256 とフェイス番号が選択時の値と一致することを確認する。
 版が変わった場合は `font_changed` を返す。
 用途の判定を通った場合は、検査したフォントのバイト列と、用途に使える添付文書を返す。
+macOS 同梱フォントの PDF 埋め込みでは、`check_licenses_for` と同じ規則で判定する。
+サブセットが許可された場合は、`PreparedFont::selection_basis()` に `MacosSla` を返し、対象フェイスのデータを用意する。
+出力側は `font().face` を使い、取得したバイト列から対象フェイスのサブセットを生成する。[ADR 0023](adr/0023-prepare-macos-fonts-for-pdf-subsetting.md)
 出力側は、返されたバイト列の対象フェイスを使って成果物を作る。[ADR 0018](adr/0018-read-embedded-licenses-for-system-and-imported-fonts.md)
 
 ## 合成フォント

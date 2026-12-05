@@ -473,19 +473,12 @@ impl Library {
                 };
                 let embedded = matches!(font.origin, Origin::System | Origin::Import)
                     .then(|| EmbeddedLicense::from_bytes(&bytes, font.face, true));
-                if matches!(purpose, FontPurpose::PdfEmbed { .. })
-                    && font.origin == Origin::System
-                    && let Some(embedded) = &embedded
-                    && crate::system::is_macos_bundled(&font.path)
-                    && let Some(selection) =
-                        crate::purpose::macos_search_selection(purpose, embedded.fs_type)
+                let (eligibility, basis) =
+                    reviewed_output_selection(&catalog, &font, embedded.as_ref(), &bytes, purpose);
+                selection_basis = basis;
+                if basis.is_none()
+                    && let Some(embedded) = embedded
                 {
-                    selection_basis = Some(FontSelectionBasis::MacosSla);
-                    return selection;
-                }
-                let eligibility =
-                    reviewed_selection(&catalog, &font, embedded.as_ref(), &bytes, purpose);
-                if let Some(embedded) = embedded {
                     let source = embedded_source(font.clone(), bytes, &embedded);
                     font = source.font;
                     contents = source.documents.into_iter().next();
@@ -529,13 +522,22 @@ impl Library {
         } else {
             font
         };
-        if let FontSelection::Disabled(reason) =
-            reviewed_selection(&catalog, &font, embedded.as_ref(), &bytes, purpose)
-        {
+        let (selection, selection_basis) =
+            reviewed_output_selection(&catalog, &font, embedded.as_ref(), &bytes, purpose);
+        if let FontSelection::Disabled(reason) = selection {
             return Err(edition_error(
                 &font,
                 Error::new(reason, "The selected font is not enabled for this use."),
             ));
+        }
+        if selection_basis == Some(FontSelectionBasis::MacosSla) {
+            return Ok(PreparedFont {
+                font,
+                bytes,
+                documents: Vec::new(),
+                reserved_font_names: None,
+                selection_basis,
+            });
         }
         if let Some(embedded) = embedded {
             Ok(embedded_source(font, bytes, &embedded))
@@ -554,6 +556,7 @@ impl Library {
                 bytes,
                 documents,
                 reserved_font_names,
+                selection_basis: None,
             })
         }
     }
@@ -589,6 +592,7 @@ pub struct PreparedFont {
     bytes: Vec<u8>,
     documents: Vec<(PathBuf, Vec<u8>)>,
     reserved_font_names: Option<Vec<String>>,
+    selection_basis: Option<FontSelectionBasis>,
 }
 
 impl PreparedFont {
@@ -598,6 +602,11 @@ impl PreparedFont {
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The permission basis, when a specific basis was used for this output purpose.
+    pub fn selection_basis(&self) -> Option<FontSelectionBasis> {
+        self.selection_basis
     }
 
     pub fn documents(&self) -> impl Iterator<Item = SourceDocument<'_>> {
@@ -627,6 +636,27 @@ fn search_entry(
         };
     }
     entry
+}
+
+fn reviewed_output_selection(
+    catalog: &Catalog,
+    font: &FontInfo,
+    embedded: Option<&EmbeddedLicense>,
+    bytes: &[u8],
+    purpose: FontPurpose,
+) -> (FontSelection, Option<FontSelectionBasis>) {
+    if matches!(purpose, FontPurpose::PdfEmbed { .. })
+        && font.origin == Origin::System
+        && let Some(embedded) = embedded
+        && crate::system::is_macos_bundled(&font.path)
+        && let Some(selection) = crate::purpose::macos_search_selection(purpose, embedded.fs_type)
+    {
+        return (selection, Some(FontSelectionBasis::MacosSla));
+    }
+    (
+        reviewed_selection(catalog, font, embedded, bytes, purpose),
+        None,
+    )
 }
 
 fn reviewed_selection(
@@ -769,6 +799,7 @@ fn embedded_source(mut font: FontInfo, bytes: Vec<u8>, embedded: &EmbeddedLicens
         bytes,
         documents,
         reserved_font_names,
+        selection_basis: None,
     }
 }
 
@@ -801,6 +832,7 @@ fn catalog_source(catalog: &Catalog, font: &FontInfo) -> Result<PreparedFont> {
         bytes,
         documents,
         reserved_font_names,
+        selection_basis: None,
     })
 }
 
