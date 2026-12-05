@@ -1,0 +1,182 @@
+//! Selection rules for a specific use of a font edition.
+
+use crate::{DocumentRole, EmbeddedLicense, EmbeddingFlags, FontInfo, LicenseKind, Origin};
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FontPurpose {
+    /// Reference the font in a project on this device.
+    #[default]
+    Project,
+    /// Embed into a PDF, using the whole font only when explicitly selected.
+    PdfEmbed { whole_font: bool },
+    /// Include the unmodified font with an HTML output.
+    HtmlBundle,
+    /// Include the unmodified font with an EPUB output.
+    EpubBundle,
+    /// Use the font as a source for a derived composite font.
+    Compose,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[serde(tag = "status", content = "reason")]
+pub enum FontSelection {
+    Enabled,
+    Disabled(String),
+}
+
+pub(crate) fn select(
+    font: &FontInfo,
+    embedded: Option<&EmbeddedLicense>,
+    metrics: Option<(u16, u16)>,
+    purpose: FontPurpose,
+) -> FontSelection {
+    let disabled = |reason: &str| FontSelection::Disabled(reason.to_owned());
+    if !font.available {
+        return disabled("font_unavailable");
+    }
+    let kind = if let Some(embedded) = embedded {
+        let Some(kind) = embedded.kind else {
+            return disabled(&format!("embedded_license_{}", embedded.status.name()));
+        };
+        kind
+    } else {
+        let Some(kind) = font.license_kind.filter(|_| !font.license_unconfirmed) else {
+            return disabled("license_unconfirmed");
+        };
+        kind
+    };
+    if purpose == FontPurpose::Project {
+        return FontSelection::Enabled;
+    }
+    if purpose == FontPurpose::Compose {
+        if font.origin == Origin::Local {
+            return disabled("composition_source_unsupported");
+        }
+        if font
+            .licenses
+            .iter()
+            .any(|doc| doc.role == DocumentRole::Private)
+        {
+            return disabled("font_license_unverified");
+        }
+        if !matches!(kind, LicenseKind::Mit | LicenseKind::Ofl11) {
+            return disabled("composition_license_unverified");
+        }
+        if embedded.is_some_and(|license| !license.reserved_names_known) {
+            return disabled("reserved_font_names_unverified");
+        }
+        if font.version.as_deref().is_none_or(str::is_empty)
+            || font.source.as_deref().is_none_or(str::is_empty)
+        {
+            return disabled("font_edition_unverified");
+        }
+    } else if matches!(purpose, FontPurpose::PdfEmbed { .. })
+        && !matches!(kind, LicenseKind::Ofl11 | LicenseKind::Ipa10)
+        || !matches!(
+            kind,
+            LicenseKind::Ofl11 | LicenseKind::Ipa10 | LicenseKind::Mit | LicenseKind::Apache20
+        )
+    {
+        return disabled("license_review_required");
+    }
+    let flags = match embedded {
+        Some(license) => match (license.fs_type, license.os2_version) {
+            (EmbeddingFlags::Value(flags), Some(version)) => Some((version, flags)),
+            _ => None,
+        },
+        None => metrics,
+    };
+    let Some((version, flags)) = flags else {
+        return disabled("embedding_unverified");
+    };
+    if let Some(reason) = embedding_restriction(version, flags, purpose) {
+        return disabled(reason);
+    }
+    if is_bundle(purpose) && embedded.is_some_and(|license| license.multiple_faces) {
+        return disabled("collection_bundling_unverified");
+    }
+    FontSelection::Enabled
+}
+
+pub(crate) fn is_bundle(purpose: FontPurpose) -> bool {
+    matches!(purpose, FontPurpose::HtmlBundle | FontPurpose::EpubBundle)
+}
+
+pub(crate) fn embedding_restriction(
+    version: u16,
+    flags: u16,
+    purpose: FontPurpose,
+) -> Option<&'static str> {
+    let usage = flags & 0x000e;
+    // The two high flags did not exist in OS/2 versions 0 and 1.
+    let limits = if version >= 2 { flags & 0x0300 } else { 0 };
+    if flags & 1 != 0
+        || (version >= 2 && flags & !0x030e != 0)
+        || (version >= 3 && usage.count_ones() > 1)
+    {
+        return Some("embedding_unverified");
+    }
+    // OS/2 versions 0 through 2 permit the least restrictive set bit.
+    let permission = [8, 4, 2].into_iter().find(|bit| usage & bit != 0);
+    if permission == Some(2) {
+        return Some("embedding_restricted");
+    }
+    if limits & 0x0200 != 0 {
+        return Some("embedding_bitmaps_only");
+    }
+    match purpose {
+        FontPurpose::PdfEmbed { whole_font: false } if limits & 0x0100 != 0 => {
+            Some("embedding_no_subsetting")
+        }
+        FontPurpose::HtmlBundle | FontPurpose::EpubBundle if permission.is_some() => {
+            Some("embedding_restricted")
+        }
+        FontPurpose::Compose if permission.is_some() || limits != 0 => {
+            Some("embedding_restriction")
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn metrics(bytes: &[u8], face: u32) -> Option<(u16, u16)> {
+    use read_fonts::{FontRef, TableProvider};
+
+    let table = FontRef::from_index(bytes, face).ok()?.os2().ok()?;
+    (table.version() != u16::MAX).then(|| (table.version(), table.fs_type()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0018_i3_embedding_bits_account_for_the_os2_version() {
+        let subset = FontPurpose::PdfEmbed { whole_font: false };
+        let whole = FontPurpose::PdfEmbed { whole_font: true };
+        assert_eq!(embedding_restriction(1, 0x8100, subset), None);
+        assert_eq!(
+            embedding_restriction(1, 0x0001, subset),
+            Some("embedding_unverified")
+        );
+        assert_eq!(embedding_restriction(2, 0x000a, subset), None);
+        assert_eq!(
+            embedding_restriction(3, 0x000a, subset),
+            Some("embedding_unverified")
+        );
+        assert_eq!(
+            embedding_restriction(3, 0x0100, subset),
+            Some("embedding_no_subsetting")
+        );
+        assert_eq!(embedding_restriction(3, 0x0100, whole), None);
+        assert_eq!(
+            embedding_restriction(3, 0x0200, whole),
+            Some("embedding_bitmaps_only")
+        );
+        assert_eq!(
+            embedding_restriction(3, 0x0004, FontPurpose::HtmlBundle),
+            Some("embedding_restricted")
+        );
+    }
+}

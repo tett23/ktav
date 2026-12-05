@@ -25,7 +25,7 @@
 
 OS フォントの検索は [ADR 0018](adr/0018-read-embedded-licenses-for-system-and-imported-fonts.md) に従う。`ktav search` はカタログ、登録、import、OS の四つの出所を検索する。`--source system` は macOS の Core Text と Linux の Fontconfig が返したフォントを読み取る。`--source import` は import のみに絞り、`--source local` は登録と import を含む。OS の列挙に失敗した場合、全出所の検索は取得できた一覧を返し、標準エラーに診断を出す。
 
-検索結果にはファイルの可用性とプロジェクトでの選択可否を示す。OS と import では、sofel で各フェイスの埋め込みライセンスを読み取って状態と URL を返す。`--license-text` を指定するとライセンス本文と著作権表示も返す。`show` では OS と import の個別の根拠を確認できる。
+検索結果にはファイルの可用性と指定用途での選択可否を示す。OS と import では、sofel で各フェイスの埋め込みライセンスを読み取って状態と URL を返す。`--license-text` を指定するとライセンス本文と著作権表示も返す。`show` では OS と import の個別の根拠を確認できる。
 
 ## 手元のフォント
 
@@ -45,7 +45,21 @@ OS フォントの検索は [ADR 0018](adr/0018-read-embedded-licenses-for-syste
 確認済み OFL 1.1 と IPA フォントライセンス 1.0 のフォントは、PDF の文書内だけに埋め込む場合と、HTML または EPUB に未改変で同梱する場合を区別する。
 MIT と Apache-2.0 は、未改変で同梱する場合の文書を返し、PDF への埋め込みは確認事項とする。
 ライセンスの根拠が確認できない組も確認事項とする。
+OS フォントの ID も指定できる。
+埋め込み記録から添付文書を組み立てた場合は、JSON の `documents` に文書の本文を `text` として返す。
 [ADR 0006](adr/0006-report-font-license-requirements.md)、[ADR 0010](adr/0010-assess-additional-font-licenses.md)
+
+検索結果は、ファイルの可用性と指定用途での選択可否を別々に返す。
+`search --for` の値は `project`、`pdf-embed`、`html-bundle`、`epub-bundle`、`compose` である。
+用途の既定値は、その端末で参照する `project` である。
+`disabled` には理由コードが付く。
+OS フォントと import は、該当フェイスで確認した埋め込みライセンスを自動判定の根拠にする。
+登録した参照先は、従来どおりフォントと文書を照合する。[ADR 0018](adr/0018-read-embedded-licenses-for-system-and-imported-fonts.md)
+
+PDF でフォント全体を埋め込むときは、`search --for pdf-embed` または `license check --format pdf --font-use embedded` に `--whole-font` を指定する。
+サブセット化禁止のフラグがあるフェイスは、全体埋め込みを指定した場合にだけ PDF の候補になる。
+埋め込みライセンスの確認と、用途に適用される `fsType` の確認を両方行う。[OpenType の fsType](https://learn.microsoft.com/en-us/typography/opentype/spec/os2#fstype)
+HTML・EPUB の未改変ファイル同梱では、複数フェイスのコレクションは `collection_bundling_unverified` を返す。一件を選択しても、元ファイルを同梱すると他のフェイスも配布に含まれるためである。
 
 ## Rust ライブラリと Aleph
 
@@ -54,6 +68,12 @@ MIT と Apache-2.0 は、未改変で同梱する場合の文書を返し、PDF 
 `resolve` はフォントと文書の SHA-256 で候補を特定し、異なる版の候補が複数なら一覧で返す。
 CLI は `--state-dir` で同じ管理データの場所を指定できる。
 [ADR 0003](adr/0003-cli-commands.md)、[ADR 0008](adr/0008-aleph-font-integration.md)
+
+出力側は `Library::search_details_for` または `Library::check_licenses_for` で用途を指定し、選んだ項目の ID、SHA-256、フェイス番号を保持する。
+`Library::prepare_output_font` は、出力直前にその版を読み直し、SHA-256 とフェイス番号が選択時の値と一致することを確認する。
+版が変わった場合は `font_changed` を返す。
+用途の判定を通った場合は、検査したフォントのバイト列と、用途に使える添付文書を返す。
+出力側は、返されたバイト列の対象フェイスを使って成果物を作る。[ADR 0018](adr/0018-read-embedded-licenses-for-system-and-imported-fonts.md)
 
 ## 合成フォント
 
@@ -66,7 +86,7 @@ CLI は `--state-dir` で同じ管理データの場所を指定できる。
 `Library::compose_preflight` は、構成フォントとライセンス原文の SHA-256、ライセンスの組み合わせ、出力名、埋め込み制限を確認する。
 判定結果には、構成フォントの版、適用したライセンス、添える文書、確認事項が含まれる。
 生成できる組み合わせは、確認済みの OFL 1.1 同士と、確認済みの MIT 同士である。OFL の予約名の宣言を確認できない場合や、生成名が予約名に抵触する場合は停止する。
-取り込んだフォントは、フォントと公開文書のハッシュが確認済みの単一の配布版と一致するときに使える。私用契約が付いた取り込みには確認事項を返す。
+OS フォントと取り込んだフォントでは、埋め込みライセンスを元のフェイスから確かめる。私用契約が付いた取り込みには確認事項を返す。元ファイルが選んだ版と一致するか、書き出し前に照合する。[ADR 0018](adr/0018-read-embedded-licenses-for-system-and-imported-fonts.md)
 [ADR 0011](adr/0011-compose-font-files.md)
 
 macOS と Linux の `ktav compose RECIPE --to DIR` は `Library::compose` を呼び、静的 TrueType だけを組み合わせた場合は TTF、CFF を含む場合は OTF を生成する。

@@ -1,4 +1,4 @@
-use ktav_fonts::{Library, Origin, sha256};
+use ktav_fonts::{FontPurpose, Library, Origin, sha256};
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -79,6 +79,203 @@ fn adr0018_i2_i4_a2_collection_license_records_match_the_library_and_cli() {
     assert_eq!(concise[0]["embedded_license"]["url"], verified["url"]);
 }
 
+#[test]
+fn adr0018_i3_a3_cli_checks_embedding_mode_for_each_face() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let path = temp.path().join("purposes.ttc");
+    fs::write(&path, purpose_collection()).unwrap();
+    let library = Library::open(&state).unwrap();
+    let fonts = library.imports().import(&path, &[], &[]).unwrap();
+    let evaluate = |purpose: &str, whole: bool| {
+        let mut options = vec!["search", "--source", "import", "--for", purpose];
+        if whole {
+            options.push("--whole-font");
+        }
+        let cli = ktav_json(&state, &options);
+        let requested = match purpose {
+            "project" => FontPurpose::Project,
+            "pdf-embed" => FontPurpose::PdfEmbed { whole_font: whole },
+            "html-bundle" => FontPurpose::HtmlBundle,
+            "epub-bundle" => FontPurpose::EpubBundle,
+            "compose" => FontPurpose::Compose,
+            _ => unreachable!(),
+        };
+        let api = library
+            .search_details_for(None, Some(Origin::Import), false, requested)
+            .unwrap();
+        assert_eq!(cli, serde_json::to_value(api.fonts).unwrap());
+        cli
+    };
+    let status = |rows: &Value| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["selection"]["status"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        status(&evaluate("project", false)),
+        ["enabled", "enabled", "enabled", "disabled"]
+    );
+    assert_eq!(
+        status(&evaluate("pdf-embed", false)),
+        ["enabled", "disabled", "disabled", "disabled"]
+    );
+    assert_eq!(
+        status(&evaluate("pdf-embed", true)),
+        ["enabled", "enabled", "disabled", "disabled"]
+    );
+    for purpose in ["html-bundle", "epub-bundle"] {
+        let rows = evaluate(purpose, false);
+        assert_eq!(
+            status(&rows),
+            ["disabled", "disabled", "disabled", "disabled"]
+        );
+        assert_eq!(
+            rows[0]["selection"]["reason"],
+            "collection_bundling_unverified"
+        );
+    }
+    assert_eq!(
+        status(&evaluate("compose", false)),
+        ["enabled", "disabled", "disabled", "disabled"]
+    );
+
+    let check = |whole: bool| {
+        let mut options = vec![
+            "license",
+            "check",
+            "--format",
+            "pdf",
+            "--font-use",
+            "embedded",
+        ];
+        if whole {
+            options.push("--whole-font");
+        }
+        options.push(&fonts[1].id);
+        ktav_json(&state, &options)
+    };
+    assert_eq!(check(false)["fonts"][0]["selection"]["status"], "disabled");
+    let approved = check(true);
+    let approved = &approved["fonts"][0];
+    assert_eq!(approved["selection"]["status"], "enabled");
+    assert_eq!(approved["sha256"], fonts[1].sha256);
+    assert_eq!(approved["face"], fonts[1].face);
+    assert_eq!(approved["available"], true);
+}
+
+#[test]
+fn adr0018_i3_a3_cli_compose_rejects_replaced_font_before_creating_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let path = temp.path().join("source.ttc");
+    let bytes = purpose_collection();
+    fs::write(&path, &bytes).unwrap();
+    let library = Library::open(&state).unwrap();
+    let fonts = library.imports().import(&path, &[], &[]).unwrap();
+    let font = &fonts[0];
+    let recipe = temp.path().join("recipe.toml");
+    let classes = [
+        "kanji",
+        "kana",
+        "fullwidth-punctuation",
+        "fullwidth-symbols",
+        "halfwidth-latin",
+        "halfwidth-digits",
+    ];
+    let mut settings = "family = \"Fixture Composite\"\n".to_owned();
+    for class in classes {
+        settings.push_str(&format!("{class} = {{ font = \"{}\" }}\n", font.id));
+    }
+    fs::write(&recipe, settings).unwrap();
+    let replacement = font.path.with_extension("replacement");
+    fs::write(&replacement, [&bytes[..], &[0]].concat()).unwrap();
+    fs::rename(replacement, &font.path).unwrap();
+    let destination = temp.path().join("output");
+    let output = Command::new(env!("CARGO_BIN_EXE_ktav"))
+        .arg("--state-dir")
+        .arg(&state)
+        .arg("--json")
+        .arg("compose")
+        .arg(&recipe)
+        .arg("--to")
+        .arg(&destination)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "font_changed");
+    assert!(!destination.exists());
+}
+
+#[test]
+fn adr0018_i3_a3_output_uses_the_selected_bytes_and_refuses_replacements() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("purpose.ttc");
+    let bytes = purpose_collection();
+    fs::write(&path, &bytes).unwrap();
+    let library = Library::open(&temp.path().join("state")).unwrap();
+    let fonts = library.imports().import(&path, &[], &[]).unwrap();
+    let first = &fonts[0];
+    let restricted = &fonts[1];
+    let approve = |font: &ktav_fonts::FontInfo, purpose| {
+        library.prepare_output_font(&font.id, &font.sha256, font.face, purpose)
+    };
+    assert_eq!(
+        approve(first, FontPurpose::HtmlBundle).unwrap_err().code,
+        "collection_bundling_unverified"
+    );
+    let delivered = approve(first, FontPurpose::PdfEmbed { whole_font: true }).unwrap();
+    assert_eq!(delivered.bytes(), bytes);
+    assert_eq!(delivered.font().face, first.face);
+    assert_eq!(delivered.font().sha256, first.sha256);
+    let standalone = temp.path().join("single.ttf");
+    fs::write(&standalone, standalone_purpose_font()).unwrap();
+    let standalone = library
+        .imports()
+        .import(&standalone, &[], &[])
+        .unwrap()
+        .remove(0);
+    let standalone = approve(&standalone, FontPurpose::HtmlBundle).unwrap();
+    let notice = standalone.documents().next().unwrap();
+    assert!(
+        std::str::from_utf8(notice.bytes)
+            .unwrap()
+            .starts_with("Copyright Fixture Author\n\n")
+    );
+    assert_eq!(sha256(notice.bytes), standalone.font().licenses[0].sha256);
+    assert_eq!(
+        approve(restricted, FontPurpose::PdfEmbed { whole_font: false })
+            .unwrap_err()
+            .code,
+        "embedding_no_subsetting"
+    );
+    assert!(approve(restricted, FontPurpose::PdfEmbed { whole_font: true }).is_ok());
+    assert_eq!(
+        library
+            .prepare_output_font(
+                &first.id,
+                &first.sha256,
+                restricted.face,
+                FontPurpose::HtmlBundle
+            )
+            .unwrap_err()
+            .code,
+        "font_changed"
+    );
+    let replacement = first.path.with_extension("replacement");
+    fs::write(&replacement, [&bytes[..], &[0]].concat()).unwrap();
+    fs::rename(replacement, &first.path).unwrap();
+    assert_eq!(
+        approve(first, FontPurpose::HtmlBundle).unwrap_err().code,
+        "font_changed"
+    );
+    // The original immutable snapshot remains the bytes cleared for this edition.
+    assert_eq!(delivered.bytes(), bytes);
+}
+
 fn ktav_json(state: &Path, args: &[&str]) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_ktav"))
         .arg("--state-dir")
@@ -96,8 +293,6 @@ fn ktav_json(state: &Path, args: &[&str]) -> Value {
 }
 
 fn collection() -> Vec<u8> {
-    let mut bytes = b"ttcf\0\x01\0\0\0\0\0\x03".to_vec();
-    bytes.resize(24, 0);
     let verified = [
         (0, 1, utf16("Copyright Fixture Author")),
         (1, 1, utf16("Fixture Verified")),
@@ -114,19 +309,60 @@ fn collection() -> Vec<u8> {
         (14, 4, URL.as_bytes().to_vec()),
     ];
     let missing = [(1, 1, utf16("Fixture Missing")), (2, 1, utf16("Regular"))];
-    for (index, (records, fs_type)) in [
-        (&verified[..], Some(0)),
-        (&unreadable[..], Some(2)),
-        (&missing[..], None),
+    build_collection(&[
+        (&verified, Some(0)),
+        (&unreadable, Some(2)),
+        (&missing, None),
+    ])
+}
+
+fn purpose_collection() -> Vec<u8> {
+    let verified = permission_records();
+    let missing = [(1, 1, utf16("Fixture Missing")), (2, 1, utf16("Regular"))];
+    build_collection(&[
+        (&verified, Some(0)),
+        (&verified, Some(0x0100)),
+        (&verified, Some(0x0002)),
+        (&missing, Some(0)),
+    ])
+}
+
+fn permission_records() -> [NameRecord; 5] {
+    [
+        (0, 1, utf16("Copyright Fixture Author")),
+        (1, 1, utf16("Fixture Permission")),
+        (2, 1, utf16("Regular")),
+        (5, 1, utf16("Version 1.0")),
+        (13, 1, utf16(OFL)),
     ]
-    .into_iter()
-    .enumerate()
-    {
+}
+
+fn standalone_purpose_font() -> Vec<u8> {
+    let collection = build_collection(&[(&permission_records(), Some(0))]);
+    let directory = 16;
+    let mut single = collection[directory..].to_vec();
+    let count = u16::from_be_bytes(single[4..6].try_into().unwrap()) as usize;
+    for index in 0..count {
+        let field = 12 + index * 16 + 8;
+        let offset = u32::from_be_bytes(single[field..field + 4].try_into().unwrap());
+        put_u32(&mut single, field, offset as usize - directory);
+    }
+    single
+}
+
+type NameRecord = (u16, u16, Vec<u8>);
+
+fn build_collection(faces: &[(&[NameRecord], Option<u16>)]) -> Vec<u8> {
+    let mut bytes = b"ttcf\0\x01\0\0".to_vec();
+    bytes.extend((faces.len() as u32).to_be_bytes());
+    bytes.resize(12 + faces.len() * 4, 0);
+    for (index, &(records, fs_type)) in faces.iter().enumerate() {
         let directory = bytes.len();
         put_u32(&mut bytes, 12 + index * 4, directory);
         let mut tables = Vec::new();
         if let Some(flags) = fs_type {
-            let mut os2 = vec![0; 78];
+            let mut os2 = vec![0; 96];
+            os2[0..2].copy_from_slice(&3u16.to_be_bytes());
             os2[8..10].copy_from_slice(&u16::to_be_bytes(flags));
             tables.push((b"OS/2", os2));
         }

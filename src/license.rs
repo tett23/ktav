@@ -1,6 +1,6 @@
 //! Report publication requirements for the exact font editions in an output.
 
-use crate::{DocumentRole, FontInfo, LicenseDocument, LicenseKind};
+use crate::{DocumentRole, FontInfo, FontSelection, LicenseDocument, LicenseKind};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -42,11 +42,17 @@ pub struct RequiredDocument {
     pub role: DocumentRole,
     pub font_ids: Vec<String>,
     pub required: bool,
+    /// Present for an attachment recovered from the font instead of a sidecar file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct FontReport {
     pub id: String,
+    pub sha256: String,
+    pub face: u32,
+    pub available: bool,
     pub family: String,
     pub source: Option<String>,
     pub version: Option<String>,
@@ -56,6 +62,8 @@ pub struct FontReport {
     pub references: Vec<Reference>,
     pub documents: Vec<RequiredDocument>,
     pub body_credit_required: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<FontSelection>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -105,6 +113,9 @@ pub fn check(format: Format, usage: Use, fonts: &[FontInfo]) -> LicenseReport {
 fn assess(font: &FontInfo, usage: Use, supported: bool) -> FontReport {
     let mut report = FontReport {
         id: font.id.clone(),
+        sha256: font.sha256.clone(),
+        face: font.face,
+        available: font.available,
         family: font.family.clone(),
         source: font.source.clone(),
         version: font.version.clone(),
@@ -114,6 +125,7 @@ fn assess(font: &FontInfo, usage: Use, supported: bool) -> FontReport {
         references: Vec::new(),
         documents: Vec::new(),
         body_credit_required: None,
+        selection: None,
     };
     if !supported {
         return review(report, "Review how this output includes its font files.");
@@ -258,7 +270,40 @@ fn attachment(font: &FontInfo, document: &LicenseDocument, required: bool) -> Re
         role: document.role,
         font_ids: vec![font.id.clone()],
         required,
+        text: None,
     }
+}
+
+pub(crate) struct OutputDecision {
+    pub selection: Option<FontSelection>,
+    pub attachment: Option<(PathBuf, Vec<u8>)>,
+}
+
+pub(crate) fn set_selections(report: &mut LicenseReport, decisions: Vec<OutputDecision>) {
+    for (
+        font,
+        OutputDecision {
+            selection,
+            attachment,
+        },
+    ) in report.fonts.iter_mut().zip(decisions)
+    {
+        if let Some(FontSelection::Disabled(reason)) = &selection {
+            font.status = Status::Review;
+            font.reason
+                .get_or_insert_with(|| format!("The font is not enabled for this use ({reason})."));
+            font.documents.clear();
+            font.body_credit_required = None;
+        }
+        font.selection = selection;
+        if let Some((path, bytes)) = attachment
+            && let Some(doc) = font.documents.iter_mut().find(|doc| doc.path == path)
+        {
+            doc.text = String::from_utf8(bytes).ok();
+        }
+        report.status = report.status.max(font.status);
+    }
+    report.documents = group_documents(&report.fonts);
 }
 
 fn group_documents(fonts: &[FontReport]) -> Vec<RequiredDocument> {
@@ -268,6 +313,9 @@ fn group_documents(fonts: &[FontReport]) -> Vec<RequiredDocument> {
             .entry(&document.sha256)
             .or_insert_with(|| document.clone());
         grouped.required |= document.required;
+        if grouped.text.is_none() {
+            grouped.text.clone_from(&document.text);
+        }
         for id in &document.font_ids {
             if !grouped.font_ids.contains(id) {
                 grouped.font_ids.push(id.clone());

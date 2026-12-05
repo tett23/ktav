@@ -38,16 +38,7 @@ fn json(state: &Path, arguments: &[&str]) -> Value {
 }
 
 fn write_font(directory: &Path, filename: &str, family: &str) -> PathBuf {
-    let mut name = vec![0, 0, 0, 2, 0, 30];
-    let mut storage = Vec::new();
-    for (id, value) in [(1u16, family), (2, "Regular")] {
-        let offset = storage.len() as u16;
-        storage.extend(value.encode_utf16().flat_map(u16::to_be_bytes));
-        for field in [3u16, 1, 0x0409, id, storage.len() as u16 - offset, offset] {
-            name.extend(field.to_be_bytes());
-        }
-    }
-    name.extend(storage);
+    let name = test_name_table(&[(1, family), (2, "Regular")]);
     let mut font = vec![0, 1, 0, 0, 0, 1, 0, 16, 0, 0, 0, 0];
     font.extend(b"name");
     for field in [0, 28, name.len() as u32] {
@@ -57,6 +48,23 @@ fn write_font(directory: &Path, filename: &str, family: &str) -> PathBuf {
     let path = directory.join(filename);
     fs::write(&path, font).unwrap();
     path
+}
+
+fn test_name_table(records: &[(u16, &str)]) -> Vec<u8> {
+    let mut name = [0, records.len() as u16, (6 + records.len() * 12) as u16]
+        .into_iter()
+        .flat_map(u16::to_be_bytes)
+        .collect::<Vec<_>>();
+    let mut storage = Vec::new();
+    for &(id, value) in records {
+        let offset = storage.len() as u16;
+        storage.extend(value.encode_utf16().flat_map(u16::to_be_bytes));
+        for field in [3u16, 1, 0x0409, id, storage.len() as u16 - offset, offset] {
+            name.extend(field.to_be_bytes());
+        }
+    }
+    name.extend(storage);
+    name
 }
 
 #[test]
@@ -231,14 +239,31 @@ fn composition_fixture(directory: &Path) -> Vec<u8> {
     composition_face(directory, "Compositable", b'A', 400)
 }
 
-fn composition_face(directory: &Path, family: &str, character: u8, advance: u16) -> Vec<u8> {
+fn composition_face(_directory: &Path, family: &str, character: u8, advance: u16) -> Vec<u8> {
+    composition_face_with_terms(family, character, advance, None)
+}
+
+fn composition_face_with_terms(
+    family: &str,
+    character: u8,
+    advance: u16,
+    embedded_terms: Option<&str>,
+) -> Vec<u8> {
     fn words(values: &[u16]) -> Vec<u8> {
         values
             .iter()
             .flat_map(|value| value.to_be_bytes())
             .collect()
     }
-    let font = fs::read(write_font(directory, "source.ttf", family)).unwrap();
+    let mut names = vec![(1, family), (2, "Regular")];
+    if let Some(license) = embedded_terms {
+        names.extend([
+            (0, "Copyright Fixture Author. All rights reserved."),
+            (5, "Version 1.0"),
+            (13, license),
+        ]);
+        names.sort_by_key(|(id, _)| *id);
+    }
     let codepoint = u16::from(character);
     let mut os2 = vec![0; 78];
     os2[4..8].copy_from_slice(&words(&[400, 5]));
@@ -290,7 +315,7 @@ fn composition_face(directory: &Path, family: &str, character: u8, advance: u16)
             *b"maxp",
             words(&[1, 0, 2, 3, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
         ),
-        (*b"name", font[28..].to_vec()),
+        (*b"name", test_name_table(&names)),
         (
             *b"post",
             words(&[3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
@@ -368,7 +393,7 @@ fn adr0011_i1_a1_compose_cli_selects_distinct_faces_by_character_class() {
 }
 
 #[test]
-fn adr0011_a1_compose_cli_uses_catalog_and_verified_import_bytes() {
+fn adr0018_i2_i3_compose_uses_catalog_and_requires_imported_embedded_terms() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
     let bytes = composition_fixture(temp.path());
@@ -386,38 +411,116 @@ fn adr0011_a1_compose_cli_uses_catalog_and_verified_import_bytes() {
     fs::remove_file(font_path).unwrap();
     let catalog = library.search(None, Some(Origin::Catalog)).unwrap();
 
-    for (index, id) in [&catalog[0].id, &imported[0].id].into_iter().enumerate() {
-        let settings = composition_recipe(id);
-        let report = library
-            .compose_preflight(&Recipe::parse(&settings).unwrap())
-            .unwrap();
-        assert!(report.allowed);
-        assert_eq!(report.fonts[0].version.as_deref(), Some("v1"));
-        assert_eq!(report.fonts[0].sha256, sha256(&bytes));
-        let recipe = temp.path().join("composition.toml");
-        fs::write(&recipe, settings).unwrap();
-        let destination = temp.path().join(format!("output-{index}"));
-        let output = json(
-            &state,
-            &[
-                "compose",
-                recipe.to_str().unwrap(),
-                "--to",
-                destination.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(output["license"], "MIT");
-        assert!(destination.join("font.ttf").is_file());
-        assert_eq!(
-            fs::read(
-                destination
-                    .join("notices")
-                    .join(format!("{}.txt", sha256(license)))
-            )
-            .unwrap(),
-            license
-        );
-    }
+    let id = &catalog[0].id;
+    let settings = composition_recipe(id);
+    let report = library
+        .compose_preflight(&Recipe::parse(&settings).unwrap())
+        .unwrap();
+    assert!(report.allowed);
+    assert_eq!(report.fonts[0].sha256, sha256(&bytes));
+    let recipe = temp.path().join("composition.toml");
+    fs::write(&recipe, settings).unwrap();
+    let destination = temp.path().join("output");
+    let output = json(
+        &state,
+        &[
+            "compose",
+            recipe.to_str().unwrap(),
+            "--to",
+            destination.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output["license"], "MIT");
+    assert!(destination.join("font.ttf").is_file());
+    assert_eq!(
+        fs::read(
+            destination
+                .join("notices")
+                .join(format!("{}.txt", sha256(license)))
+        )
+        .unwrap(),
+        license
+    );
+
+    let settings = composition_recipe(&imported[0].id);
+    let report = library
+        .compose_preflight(&Recipe::parse(&settings).unwrap())
+        .unwrap();
+    assert!(!report.allowed);
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == "font_license_unverified")
+    );
+    fs::write(&recipe, settings).unwrap();
+    let refused = temp.path().join("refused");
+    let result = run(
+        &state,
+        &[
+            "--json",
+            "compose",
+            recipe.to_str().unwrap(),
+            "--to",
+            refused.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(result.status.code(), Some(1));
+    assert!(!refused.exists());
+}
+
+#[test]
+fn adr0018_i3_a3_compose_with_verified_embedded_terms_checks_for_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let input = temp.path().join("embedded.ttf");
+    let bytes = composition_face_with_terms(
+        "Original Embedded Font",
+        b'A',
+        400,
+        Some(include_str!("../src/catalog/ofl-1.1.txt")),
+    );
+    fs::write(&input, &bytes).unwrap();
+    let library = Library::open(&state).unwrap();
+    let imported = library
+        .imports()
+        .import(&input, &[], &[])
+        .unwrap()
+        .remove(0);
+    let recipe = temp.path().join("recipe.toml");
+    fs::write(&recipe, composition_recipe(&imported.id)).unwrap();
+
+    let destination = temp.path().join("valid-output");
+    let output = json(
+        &state,
+        &[
+            "compose",
+            recipe.to_str().unwrap(),
+            "--to",
+            destination.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output["license"], "OFL-1.1");
+    assert!(destination.join("font.ttf").is_file());
+
+    let replacement = imported.path.with_extension("replacement");
+    fs::write(&replacement, [&bytes[..], &[0]].concat()).unwrap();
+    fs::rename(replacement, &imported.path).unwrap();
+    let destination = temp.path().join("refused");
+    let output = run(
+        &state,
+        &[
+            "--json",
+            "compose",
+            recipe.to_str().unwrap(),
+            "--to",
+            destination.to_str().unwrap(),
+        ],
+    );
+    let error: ktav_fonts::Error = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error.code, "font_changed");
+    assert!(!output.status.success());
+    assert!(!destination.exists());
 }
 
 #[test]
@@ -605,8 +708,8 @@ fn adr0007_a1_adr0008_a1_a2_imports_remain_private_and_resolve_after_copy() {
 fn adr0006_a1_a3_adr0010_a1_license_cli_reports_documents_and_checks() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
-    let file = write_font(temp.path(), "Sample.ttf", "Licensed Font");
-    install_fixture(&state, &fs::read(file).unwrap(), b"MIT fixture terms");
+    let licensed = composition_face(temp.path(), "Licensed Font", b'A', 400);
+    install_fixture(&state, &licensed, b"MIT fixture terms");
     let fonts = json(&state, &["search", "--source", "catalog"]);
     let id = fonts[0]["id"].as_str().unwrap();
     for format in ["html", "epub"] {
