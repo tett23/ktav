@@ -5,10 +5,15 @@ It provides a command-line tool and a Rust library for font workflows in [Aleph]
 
 ## Get started
 
-Install the CLI from a checkout of this repository.
+Download the archive for your platform and its `.sha256` file from [GitHub Releases](https://github.com/tett23/ktav/releases).
+In the download directory, run `shasum -a 256 -c ARCHIVE.tar.gz.sha256` and `tar -xzf ARCHIVE.tar.gz`, replacing `ARCHIVE` with the downloaded filename stem.
+Move `ktav` to a directory on your `PATH` and run `ktav --help`.
+
+To build from source instead, run `cargo install --path . --locked` from a checkout of this repository.
+
+Load the catalog and search for a font.
 
 ```sh
-cargo install --path . --locked
 ktav catalog update 1
 ktav search "Source Serif"
 ```
@@ -39,7 +44,7 @@ Rust clients can call `Library::compose_preflight` for the license report and `L
 
 ## Contributing
 
-Run `cargo test --workspace --locked --all-targets` to check the code.
+Run `cargo build --workspace --locked --all-targets` to build the CLI and library, and `cargo test --workspace --locked --all-targets` to run the tests.
 Install [adr-guard](https://github.com/tett23/adr-guard) and enable the repository's Git hooks after cloning.
 
 ```sh
@@ -47,6 +52,15 @@ git config core.hooksPath .githooks
 ```
 
 See the [specification](docs/specifications.md) for behavior and the [CI budget](docs/budgets.md) for the time limit.
+
+## Releases
+
+The Release workflow packages `ktav` for Linux x86-64, macOS Apple silicon, and macOS Intel.
+To check the packages before publishing, run the workflow manually and download the archives and SHA-256 files from Actions.
+
+For a release, set the version in `Cargo.toml` and update `Cargo.lock`, then push an annotated tag for that commit on `main`, such as `v0.1.0`.
+Write the English release notes in the tag annotation. A tag such as `v0.1.0-rc` publishes a prerelease when it matches the Cargo version.
+[CLI release workflow ADR](docs/adr/0012-build-and-publish-cli-releases.md)
 
 ## License
 

@@ -1,6 +1,6 @@
 # ADR 0012: GitHub Actions で CLI をビルドして配布する
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
