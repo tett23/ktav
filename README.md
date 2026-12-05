@@ -30,6 +30,7 @@ Use `--license-text` to include the available text or `ktav show FONT_ID` to ins
 On a Mac, `ktav search --source system --for print Helvetica` checks whether a font can be displayed or printed on that Mac.
 For fonts bundled with macOS, search allows local display and printing and checks the font’s embedding flags for print PDF subsets.
 When the search relies on the macOS agreement, it marks HTML and EPUB font bundling and whole-font PDF embedding as unavailable.
+For a print PDF, run `ktav license check --format pdf --font-use embedded FONT_ID` to check subset embedding and see the agreement used for the decision.
 
 Use a font ID from the search results to inspect the exact edition and copy the font with its license documents.
 

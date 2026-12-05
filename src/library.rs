@@ -455,6 +455,7 @@ impl Library {
         for id in ids {
             let mut font = self.font(id)?;
             let mut contents = None;
+            let mut selection_basis = None;
             let selection = purpose.map(|purpose| {
                 if font.origin == Origin::Local
                     && let Some(reviewed) = verified_license(&font, catalog.fonts())
@@ -472,6 +473,16 @@ impl Library {
                 };
                 let embedded = matches!(font.origin, Origin::System | Origin::Import)
                     .then(|| EmbeddedLicense::from_bytes(&bytes, font.face, true));
+                if matches!(purpose, FontPurpose::PdfEmbed { .. })
+                    && font.origin == Origin::System
+                    && let Some(embedded) = &embedded
+                    && crate::system::is_macos_bundled(&font.path)
+                    && let Some(selection) =
+                        crate::purpose::macos_search_selection(purpose, embedded.fs_type)
+                {
+                    selection_basis = Some(FontSelectionBasis::MacosSla);
+                    return selection;
+                }
                 let eligibility =
                     reviewed_selection(&catalog, &font, embedded.as_ref(), &bytes, purpose);
                 if let Some(embedded) = embedded {
@@ -483,6 +494,7 @@ impl Library {
             });
             decisions.push(license::OutputDecision {
                 selection,
+                selection_basis,
                 attachment: contents,
             });
             fonts.push(font);

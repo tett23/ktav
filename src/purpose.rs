@@ -133,7 +133,7 @@ pub(crate) fn select(
     FontSelection::Enabled
 }
 
-/// Applies the macOS search rules to a font already identified as bundled.
+/// Applies the macOS selection rules to a font already identified as bundled.
 pub(crate) fn macos_search_selection(
     purpose: FontPurpose,
     flags: EmbeddingFlags,

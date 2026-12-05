@@ -581,6 +581,9 @@ fn display_license_report(report: &LicenseReport) -> String {
         if let Some(selection) = &font.selection {
             lines.push(format!("  Selection: {}", selection_label(selection)));
         }
+        if font.selection_basis == Some(FontSelectionBasis::MacosSla) {
+            lines.push("  Selection basis: macos_sla".into());
+        }
         for reference in &font.references {
             lines.push(format!("  {} — {}", reference.rule, reference.url));
         }
