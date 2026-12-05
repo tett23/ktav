@@ -45,6 +45,8 @@ Rust clients can call `Library::compose_preflight` for the license report and `L
 ## Contributing
 
 Run `cargo build --workspace --locked --all-targets` to build the CLI and library, and `cargo test --workspace --locked --all-targets` to run the tests.
+GitHub Actions runs `adr` for every pull request. Changes limited to documentation need only that job. Changes to Rust code, CI configuration, and test inputs such as `LICENSE` also run `rust`.
+
 Install [adr-guard](https://github.com/tett23/adr-guard) and enable the repository's Git hooks after cloning.
 
 ```sh
