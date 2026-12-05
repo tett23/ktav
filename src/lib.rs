@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod catalog;
 pub mod imports;
+pub mod license;
 pub mod local;
 mod model;
 mod sfnt;
