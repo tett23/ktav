@@ -380,6 +380,7 @@ dependencies = [
  "clap",
  "dirs",
  "read-fonts",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

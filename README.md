@@ -31,6 +31,7 @@ Use `--json` for scripts and `--state-dir DIR` to choose a library directory.
 The Rust library can validate a composite font recipe before export.
 Use `compose::Recipe` to specify typefaces by character class and override individual characters.
 Use `compose::preflight` to check the source editions, license documents, and proposed output name.
+On macOS and Linux, `compose_ttf::export` can combine simple, unhinted TrueType glyphs for explicitly classified characters and save the required license documents alongside the font.
 
 ## Contributing
 
