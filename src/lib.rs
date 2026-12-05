@@ -3,6 +3,8 @@
 pub mod cache;
 pub mod catalog;
 pub mod compose;
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+pub mod compose_ttf;
 pub mod imports;
 mod library;
 pub mod license;
