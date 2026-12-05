@@ -888,3 +888,97 @@ fn adr0018_a1_a2_import_filter_retains_existing_local_search_and_embedded_status
         "embedded_license_missing"
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn adr0019_a1_macos_bundled_helvetica_selection_varies_by_purpose() {
+    let directory = tempfile::tempdir().unwrap();
+    let print = json(
+        directory.path(),
+        &[
+            "search",
+            "--source",
+            "system",
+            "--for",
+            "print",
+            "Helvetica",
+        ],
+    );
+    let library = Library::open(directory.path()).unwrap();
+    let api = library
+        .search_details_for(
+            Some("Helvetica"),
+            Some(Origin::System),
+            false,
+            ktav_fonts::FontPurpose::Print,
+        )
+        .unwrap();
+    assert_eq!(print, serde_json::to_value(api.fonts).unwrap());
+    let item = print
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|font| font["path"] == "/System/Library/Fonts/Helvetica.ttc")
+        .unwrap();
+    assert_eq!(item["purpose"], "print");
+    assert_eq!(item["selection"]["status"], "enabled");
+    assert_eq!(item["selection_basis"], "macos_sla");
+    assert_eq!(item["embedded_license"]["status"], "missing");
+    let prepare = library.prepare_output_font(
+        item["id"].as_str().unwrap(),
+        item["sha256"].as_str().unwrap(),
+        item["face"].as_u64().unwrap().try_into().unwrap(),
+        ktav_fonts::FontPurpose::PdfEmbed { whole_font: false },
+    );
+    assert_eq!(prepare.err().unwrap().code, "embedded_license_missing");
+    for (purpose, extra, reason) in [
+        ("pdf-embed", None, None),
+        (
+            "pdf-embed",
+            Some("--whole-font"),
+            Some("macos_pdf_subset_required"),
+        ),
+        ("html-bundle", None, Some("macos_font_bundling_restricted")),
+        ("epub-bundle", None, Some("macos_font_bundling_restricted")),
+    ] {
+        let mut args = vec!["search", "--source", "system", "--for", purpose];
+        args.extend(extra);
+        args.push("Helvetica");
+        let rows = json(directory.path(), &args);
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|font| font["id"] == item["id"])
+            .unwrap();
+        assert_eq!(row["purpose"], purpose);
+        assert_eq!(row["selection_basis"], "macos_sla");
+        assert_eq!(row["embedded_license"]["status"], "missing");
+        if let Some(reason) = reason {
+            assert_eq!(row["selection"]["status"], "disabled");
+            assert_eq!(row["selection"]["reason"], reason);
+        } else {
+            assert_eq!(row["selection"]["status"], "enabled");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn adr0019_i2_register_and_import_do_not_inherit_the_macos_basis() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = directory.path();
+    let font_path = "/System/Library/Fonts/Helvetica.ttc";
+    json(state, &["local", "register", font_path]);
+    json(state, &["import", font_path]);
+    let local = json(
+        state,
+        &["search", "--source", "local", "--for", "print", "Helvetica"],
+    );
+    let local = local.as_array().unwrap();
+    for origin in ["local", "import"] {
+        let font = local.iter().find(|row| row["origin"] == origin).unwrap();
+        assert!(font.get("selection_basis").is_none());
+        assert_eq!(font["selection"]["status"], "disabled");
+    }
+}

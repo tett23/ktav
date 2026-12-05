@@ -21,11 +21,15 @@ ktav search "Source Serif"
 Without `--source`, `ktav search` includes catalog, registered, imported, and system fonts. Use `--source system` to list fonts from Core Text on macOS or Fontconfig on Linux, and `--source import` to list only imports. `--source local` includes both registered fonts and imports.
 
 Search results report whether each font is available and whether ktav can verify permission for the selected use.
-Use `ktav search --for pdf-embed` to check a PDF candidate, or choose `project`, `html-bundle`, `epub-bundle`, or `compose`.
+Use `ktav search --for pdf-embed` to check a PDF candidate, or choose `project`, `print`, `html-bundle`, `epub-bundle`, or `compose`.
 Add `--whole-font` for a PDF export that embeds the entire font.
 For HTML and EPUB, ktav checks bundling for single-face font files.
 System and imported fonts report the license evidence from the exact font face.
 Use `--license-text` to include the available text or `ktav show FONT_ID` to inspect one edition.
+
+On a Mac, `ktav search --source system --for print Helvetica` checks whether a font can be displayed or printed on that Mac.
+For fonts bundled with macOS, search allows local display and printing and checks the font’s embedding flags for print PDF subsets.
+When the search relies on the macOS agreement, it marks HTML and EPUB font bundling and whole-font PDF embedding as unavailable.
 
 Use a font ID from the search results to inspect the exact edition and copy the font with its license documents.
 

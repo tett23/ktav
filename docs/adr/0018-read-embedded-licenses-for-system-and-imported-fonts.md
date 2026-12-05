@@ -1,6 +1,6 @@
 # ADR 0018: OS フォントと取り込んだフォントの埋め込みライセンスを読む
 
-Status: accepted
+Status: superseded [{"part":"フォントの選択と利用時に判定する（macOS 同梱フォントの検索時の判定）","by":["docs/adr/0019-assess-macos-fonts-by-search-purpose.md"]}]
 
 ## 文脈
 

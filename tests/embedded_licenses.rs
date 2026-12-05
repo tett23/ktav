@@ -29,7 +29,10 @@ fn adr0018_i2_i4_a2_collection_license_records_match_the_library_and_cli() {
         let detail = ktav_json(&state, &["show", &font.id]);
         let api_detail = library.font_details(&font.id).unwrap();
         assert_eq!(detail, serde_json::to_value(api_detail).unwrap());
-        assert_eq!(detail, cli[face]);
+        let mut search_row = cli[face].clone();
+        let purpose = search_row.as_object_mut().unwrap().remove("purpose");
+        assert_eq!(purpose, Some(json!("project")));
+        assert_eq!(detail, search_row);
         assert_eq!(fs::read(&font.path).unwrap(), data);
     }
 

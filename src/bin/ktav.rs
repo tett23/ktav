@@ -1,7 +1,7 @@
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use ktav_fonts::{
     CopyResult, EmbeddedText, Error, FontInfo, FontPurpose, FontSearchEntry, FontSelection,
-    Library, LicenseKind, Origin, Result, catalog,
+    FontSelectionBasis, Library, LicenseKind, Origin, Result, catalog,
     compose::Recipe,
     default_state_dir,
     license::{Format, LicenseReport, Use},
@@ -118,6 +118,7 @@ impl From<Source> for Origin {
 #[derive(Clone, Copy, ValueEnum)]
 enum Purpose {
     Project,
+    Print,
     PdfEmbed,
     HtmlBundle,
     EpubBundle,
@@ -134,6 +135,7 @@ impl Purpose {
         }
         Ok(match self {
             Self::Project => FontPurpose::Project,
+            Self::Print => FontPurpose::Print,
             Self::PdfEmbed => FontPurpose::PdfEmbed { whole_font },
             Self::HtmlBundle => FontPurpose::HtmlBundle,
             Self::EpubBundle => FontPurpose::EpubBundle,
@@ -435,6 +437,12 @@ fn display_search(entries: &[FontSearchEntry]) -> String {
                 origin_name(entry.font.origin),
                 selection_label(&entry.selection)
             );
+            if let Some(purpose) = entry.purpose {
+                let _ = write!(text, "\t{}", purpose.name());
+            }
+            if entry.selection_basis == Some(FontSelectionBasis::MacosSla) {
+                let _ = write!(text, "\tmacos_sla");
+            }
             append_license_details(&mut text, entry);
             text
         })
