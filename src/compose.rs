@@ -18,6 +18,21 @@ pub enum CharacterClass {
     HalfwidthDigits,
 }
 
+impl CharacterClass {
+    /// Looks up characters measured in InDesign 2027 (22.0.0.104).
+    pub fn from_indesign_2027(character: char) -> Option<Self> {
+        Some(match character {
+            '漢' | '々' | 'ｧ' | '\u{ff9e}' | '\u{3099}' | '一' => Self::Kanji,
+            'あ' | 'ア' | 'ー' => Self::Kana,
+            '「' | '」' | '、' | '。' | '！' | '—' => Self::FullwidthPunctuation,
+            'Ａ' | '０' | '＃' | '＄' | '゛' | 'α' | '−' => Self::FullwidthSymbols,
+            'A' | '!' | '$' | '%' | 'é' => Self::HalfwidthLatin,
+            '0' => Self::HalfwidthDigits,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Adjustment {
@@ -76,25 +91,13 @@ impl Recipe {
                 )));
             }
         }
-        let mut seen = BTreeSet::new();
         for adjustment in &self.special {
             validate_adjustment("special", adjustment, true)?;
-            let characters = adjustment
+            adjustment
                 .characters
                 .as_deref()
                 .filter(|characters| !characters.is_empty())
                 .ok_or_else(|| invalid_recipe("List characters in each special entry."))?;
-            for character in characters.chars() {
-                if !seen.insert(character) {
-                    return Err(Error::new(
-                        "ambiguous_special_character",
-                        format!(
-                            "More than one special rule selects U+{:04X}.",
-                            character as u32
-                        ),
-                    ));
-                }
-            }
         }
         Ok(())
     }
@@ -110,24 +113,14 @@ impl Recipe {
             .collect()
     }
 
-    /// Applies explicit character overrides to a class resolved by the caller.
+    /// Applies the last matching special entry before using the caller's class.
     pub fn for_character(&self, character: char, class: CharacterClass) -> Result<&Adjustment> {
-        let mut overrides = self.special.iter().filter(|adjustment| {
+        if let Some(selected) = self.special.iter().rev().find(|adjustment| {
             adjustment
                 .characters
                 .as_deref()
                 .is_some_and(|text| text.contains(character))
-        });
-        if let Some(selected) = overrides.next() {
-            if overrides.next().is_some() {
-                return Err(Error::new(
-                    "ambiguous_special_character",
-                    format!(
-                        "More than one special rule selects U+{:04X}.",
-                        character as u32
-                    ),
-                ));
-            }
+        }) {
             return Ok(selected);
         }
         Ok(match class {

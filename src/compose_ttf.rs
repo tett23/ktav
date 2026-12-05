@@ -5,10 +5,15 @@ use crate::compose::{CharacterClass, PreflightReport, Recipe, Source, preflight}
 use crate::{Error, LicenseKind, Result};
 use read_fonts::{
     FontRef, TableProvider,
-    tables::{cmap::CmapSubtable, glyf::Glyph, loca::LocaGlyph},
+    tables::{
+        cmap::CmapSubtable,
+        glyf::{Glyph, SimpleGlyph, SimpleGlyphFlags},
+        loca::LocaGlyph,
+    },
     types::{GlyphId, Tag},
 };
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,7 +37,8 @@ const TAGS: [[u8; 4]; 10] = [
 ];
 
 /// Exports `font.ttf`, provenance and verified source notices into a new directory.
-/// Currently accepts static, unhinted, simple glyf outlines in common units per em.
+/// Accepts static, unhinted, simple glyf outlines. Coordinates and horizontal
+/// metrics are rescaled to the kanji face's em, with ties rounded away from zero.
 /// Each listed character must have an outline or empty glyph in its recipe-selected face.
 pub fn export(
     recipe: &Recipe,
@@ -59,15 +65,7 @@ pub fn export(
         .collect::<Result<_>>()?;
     let primary = &faces[recipe.kanji.font.as_str()];
     let units = head_units(primary)?;
-    if !(16..=16384).contains(&units)
-        || faces
-            .values()
-            .any(|face| head_units(face).ok() != Some(units))
-    {
-        return Err(unsupported("All faces need the same valid units per em."));
-    }
-
-    let mut glyphs = vec![copy_glyph(primary, GlyphId::NOTDEF)?];
+    let mut glyphs = vec![copy_glyph(primary, GlyphId::NOTDEF, units)?];
     for allocation in &ordered {
         let adjustment = recipe.for_character(allocation.character, allocation.class)?;
         if adjustment.size != 100.0
@@ -95,7 +93,7 @@ pub fn export(
                     ),
                 )
             })?;
-        glyphs.push(copy_glyph(face, glyph)?);
+        glyphs.push(copy_glyph(face, glyph, units)?);
     }
 
     let font = build_font(recipe, primary, &ordered, &glyphs)?;
@@ -159,6 +157,7 @@ fn open_face<'a>(source: &Source<'a>) -> Result<FontRef<'a>> {
             "The TrueType backend requires post format 3.0.",
         ));
     }
+    head_units(&font)?;
     Ok(font)
 }
 
@@ -170,13 +169,13 @@ struct Outline {
 }
 
 struct CopiedGlyph<'a> {
-    data: &'a [u8],
+    data: Cow<'a, [u8]>,
     advance: u16,
     side_bearing: i16,
     outline: Option<Outline>,
 }
 
-fn copy_glyph<'a>(font: &FontRef<'a>, id: GlyphId) -> Result<CopiedGlyph<'a>> {
+fn copy_glyph<'a>(font: &FontRef<'a>, id: GlyphId, target_units: u16) -> Result<CopiedGlyph<'a>> {
     let missing = || {
         unsupported(format!(
             "Glyph {} has incomplete TrueType data.",
@@ -189,6 +188,19 @@ fn copy_glyph<'a>(font: &FontRef<'a>, id: GlyphId) -> Result<CopiedGlyph<'a>> {
     }
     let glyf = font.glyf().map_err(read_error)?;
     let hmtx = font.hmtx().map_err(read_error)?;
+    let source_units = head_units(font)?;
+    let scale = |value: i32| scale_font_units(value, source_units, target_units);
+    let advance = u16::try_from(scale(i32::from(hmtx.advance(id).ok_or_else(missing)?)))
+        .map_err(|_| unsupported("Normalized advance exceeds the TrueType range."))?;
+    let side_bearing = i16::try_from(scale(i32::from(hmtx.side_bearing(id).ok_or_else(missing)?)))
+        .map_err(|_| unsupported("Normalized side bearings exceed the TrueType range."))?;
+    let glyph_index = id.to_u32() as usize;
+    let start = loca.get_raw(glyph_index).ok_or_else(missing)? as usize;
+    let end = loca.get_raw(glyph_index + 1).ok_or_else(missing)? as usize;
+    let data = table_bytes(font, b"glyf")?
+        .get(start..end)
+        .ok_or_else(missing)?;
+    let mut data = Cow::Borrowed(data);
     let outline = match loca.get(id, &glyf).ok_or_else(missing)? {
         LocaGlyph::Empty => None,
         LocaGlyph::Glyph(Glyph::Composite(_)) => {
@@ -209,29 +221,89 @@ fn copy_glyph<'a>(font: &FontRef<'a>, id: GlyphId) -> Result<CopiedGlyph<'a>> {
             if glyph.points().count() != count as usize {
                 return Err(missing());
             }
-            Some(Outline {
+            let mut outline = Outline {
                 bounds: [glyph.x_min(), glyph.y_min(), glyph.x_max(), glyph.y_max()],
                 points: u16::try_from(count).map_err(|_| missing())?,
                 contours: glyph.number_of_contours() as u16,
-            })
+            };
+            if source_units != target_units {
+                let (converted, bounds) = normalize_outline(&glyph, scale)?;
+                data = Cow::Owned(converted);
+                outline.bounds = bounds;
+            }
+            Some(outline)
         }
     };
-    let glyph_index = id.to_u32() as usize;
-    let start = loca.get_raw(glyph_index).ok_or_else(missing)? as usize;
-    let end = loca.get_raw(glyph_index + 1).ok_or_else(missing)? as usize;
-    let data = table_bytes(font, b"glyf")?
-        .get(start..end)
-        .ok_or_else(missing)?;
     Ok(CopiedGlyph {
         data,
-        advance: hmtx.advance(id).ok_or_else(missing)?,
-        side_bearing: hmtx.side_bearing(id).ok_or_else(missing)?,
+        advance,
+        side_bearing,
         outline,
     })
 }
 
+fn scale_font_units(value: i32, source_units: u16, target_units: u16) -> i32 {
+    let numerator = value.abs() * i32::from(target_units);
+    let denominator = i32::from(source_units);
+    value.signum() * ((numerator + denominator / 2) / denominator)
+}
+
+fn normalize_outline(
+    glyph: &SimpleGlyph<'_>,
+    scale: impl Fn(i32) -> i32,
+) -> Result<(Vec<u8>, [i16; 4])> {
+    let ends = glyph.end_pts_of_contours();
+    if ends.windows(2).any(|pair| pair[0].get() >= pair[1].get()) {
+        return Err(unsupported("Glyph contour endpoints are out of order."));
+    }
+    let mut flags = Vec::new();
+    let mut x_deltas = Vec::new();
+    let mut y_deltas = Vec::new();
+    let mut bounds = None;
+    let mut previous_x = 0i16;
+    let mut previous_y = 0i16;
+    for point in glyph.points() {
+        if point.cubic {
+            return Err(unsupported("This glyph has cubic TrueType points."));
+        }
+        let overflow = |_| unsupported("Normalized coordinates exceed the TrueType range.");
+        let x = i16::try_from(scale(i32::from(point.x))).map_err(overflow)?;
+        let y = i16::try_from(scale(i32::from(point.y))).map_err(overflow)?;
+        let dx = x
+            .checked_sub(previous_x)
+            .ok_or_else(|| unsupported("Normalized x delta exceeds the TrueType range."))?;
+        let dy = y
+            .checked_sub(previous_y)
+            .ok_or_else(|| unsupported("Normalized y delta exceeds the TrueType range."))?;
+        // With only the on-curve bit, x and y are signed 16-bit deltas.
+        flags.push(u8::from(point.on_curve));
+        x_deltas.extend(dx.to_be_bytes());
+        y_deltas.extend(dy.to_be_bytes());
+        let [xmin, ymin, xmax, ymax] = bounds.unwrap_or([x, y, x, y]);
+        bounds = Some([xmin.min(x), ymin.min(y), xmax.max(x), ymax.max(y)]);
+        previous_x = x;
+        previous_y = y;
+    }
+    if let (Some(first), Some(source)) = (flags.first_mut(), glyph.glyph_data().first()) {
+        *first |= source & SimpleGlyphFlags::OVERLAP_SIMPLE.bits();
+    }
+    let bounds = bounds.unwrap_or_default();
+    let mut data = glyph.number_of_contours().to_be_bytes().to_vec();
+    data.extend(bounds.into_iter().flat_map(i16::to_be_bytes));
+    data.extend(ends.iter().flat_map(|end| end.get().to_be_bytes()));
+    data.extend(0u16.to_be_bytes()); // No hint instructions.
+    data.extend(flags);
+    data.extend(x_deltas);
+    data.extend(y_deltas);
+    Ok((data, bounds))
+}
+
 fn head_units(font: &FontRef<'_>) -> Result<u16> {
-    Ok(font.head().map_err(read_error)?.units_per_em())
+    let units = font.head().map_err(read_error)?.units_per_em();
+    if !(16..=16384).contains(&units) {
+        return Err(unsupported("The face has invalid units per em."));
+    }
+    Ok(units)
 }
 
 fn table_bytes<'a>(font: &FontRef<'a>, tag: &[u8; 4]) -> Result<&'a [u8]> {
@@ -264,7 +336,7 @@ fn build_font(
     let mut max_contours = 0;
     for glyph in glyphs {
         loca.extend(safe_offset(glyf.len())?.to_be_bytes());
-        glyf.extend_from_slice(glyph.data);
+        glyf.extend_from_slice(&glyph.data);
         glyf.resize(glyf.len().next_multiple_of(2), 0);
         hmtx.extend(glyph.advance.to_be_bytes());
         hmtx.extend(glyph.side_bearing.to_be_bytes());
