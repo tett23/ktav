@@ -924,13 +924,6 @@ fn adr0019_a1_macos_bundled_helvetica_selection_varies_by_purpose() {
     assert_eq!(item["selection"]["status"], "enabled");
     assert_eq!(item["selection_basis"], "macos_sla");
     assert_eq!(item["embedded_license"]["status"], "missing");
-    let prepare = library.prepare_output_font(
-        item["id"].as_str().unwrap(),
-        item["sha256"].as_str().unwrap(),
-        item["face"].as_u64().unwrap().try_into().unwrap(),
-        ktav_fonts::FontPurpose::PdfEmbed { whole_font: false },
-    );
-    assert_eq!(prepare.err().unwrap().code, "embedded_license_missing");
     for (purpose, extra, reason) in [
         ("pdf-embed", None, None),
         (
@@ -1055,4 +1048,90 @@ fn adr0020_i1_i2_i3_a1_pdf_license_check_uses_macos_system_evidence() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("Selection basis: macos_sla"));
     assert!(stdout.contains("Section 2E"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn adr0023_i1_i2_i3_prepare_macos_pdf_uses_the_checked_edition() {
+    use ktav_fonts::{
+        FontPurpose, FontSelection, FontSelectionBasis,
+        license::{Format, Use},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let library = Library::open(directory.path()).unwrap();
+    let subset = FontPurpose::PdfEmbed { whole_font: false };
+    let candidates = library
+        .search_details_for(Some("Helvetica"), Some(Origin::System), false, subset)
+        .unwrap();
+    let font = &candidates
+        .fonts
+        .iter()
+        .find(|entry| entry.font.path == Path::new("/System/Library/Fonts/Helvetica.ttc"))
+        .unwrap()
+        .font;
+    let ids = std::slice::from_ref(&font.id);
+    let report = library
+        .check_licenses(Format::Pdf, Use::Embedded, ids)
+        .unwrap();
+    assert_eq!(report.fonts[0].selection, Some(FontSelection::Enabled));
+    assert_eq!(
+        report.fonts[0].selection_basis,
+        Some(FontSelectionBasis::MacosSla)
+    );
+    let prepare = |purpose| library.prepare_output_font(&font.id, &font.sha256, font.face, purpose);
+    let prepared = prepare(subset).unwrap();
+    assert_eq!(prepared.selection_basis(), report.fonts[0].selection_basis);
+    assert_eq!(sha256(prepared.bytes()), font.sha256);
+    assert_eq!(prepared.font().face, font.face);
+    assert_eq!(prepared.font().id, font.id);
+    assert_eq!(prepared.documents().count(), 0);
+
+    let whole = library
+        .check_licenses_for(Format::Pdf, Use::Embedded, ids, true)
+        .unwrap();
+    let whole_error = prepare(FontPurpose::PdfEmbed { whole_font: true }).unwrap_err();
+    assert_eq!(whole_error.code, "macos_pdf_subset_required");
+    assert_eq!(
+        whole.fonts[0].selection,
+        Some(FontSelection::Disabled(whole_error.code))
+    );
+
+    let wrong_digest = sha256(b"different font edition");
+    for (digest, face) in [
+        (wrong_digest.as_str(), font.face),
+        (font.sha256.as_str(), font.face + 1),
+    ] {
+        assert_eq!(
+            library
+                .prepare_output_font(&font.id, digest, face, subset)
+                .unwrap_err()
+                .code,
+            "font_changed"
+        );
+    }
+    for purpose in [
+        FontPurpose::HtmlBundle,
+        FontPurpose::EpubBundle,
+        FontPurpose::Compose,
+    ] {
+        assert_eq!(
+            prepare(purpose).unwrap_err().code,
+            "embedded_license_missing"
+        );
+    }
+
+    let imported = library.imports().import(&font.path, &[], &[]).unwrap();
+    let imported = imported
+        .iter()
+        .find(|import| import.face == font.face)
+        .unwrap();
+    assert_eq!(imported.sha256, font.sha256);
+    assert_eq!(
+        library
+            .prepare_output_font(&imported.id, &imported.sha256, imported.face, subset)
+            .unwrap_err()
+            .code,
+        "embedded_license_missing"
+    );
 }

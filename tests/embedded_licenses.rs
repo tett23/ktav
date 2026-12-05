@@ -231,6 +231,7 @@ fn adr0018_i3_a3_output_uses_the_selected_bytes_and_refuses_replacements() {
         "collection_bundling_unverified"
     );
     let delivered = approve(first, FontPurpose::PdfEmbed { whole_font: true }).unwrap();
+    assert_eq!(delivered.selection_basis(), None);
     assert_eq!(delivered.bytes(), bytes);
     assert_eq!(delivered.font().face, first.face);
     assert_eq!(delivered.font().sha256, first.sha256);

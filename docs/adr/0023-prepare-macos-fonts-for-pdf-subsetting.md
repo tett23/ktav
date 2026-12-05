@@ -1,6 +1,6 @@
 # ADR 0023: macOS 同梱フォントの PDF サブセット用データを用意する
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

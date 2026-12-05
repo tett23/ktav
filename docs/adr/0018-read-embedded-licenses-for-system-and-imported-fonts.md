@@ -1,6 +1,6 @@
 # ADR 0018: OS フォントと取り込んだフォントの埋め込みライセンスを読む
 
-Status: superseded [{"part":"フォントの選択と利用時に判定する（macOS 同梱フォントの検索時の判定）","by":["docs/adr/0019-assess-macos-fonts-by-search-purpose.md"]},{"part":"フォントの選択と利用時に判定する（macOS 同梱フォントの PDF 配布条件の判定）","by":["docs/adr/0020-check-macos-system-fonts-for-pdf-subsetting.md"],"kind":"replace"}]
+Status: superseded [{"part":"フォントの選択と利用時に判定する（macOS 同梱フォントの検索時の判定）","by":["docs/adr/0019-assess-macos-fonts-by-search-purpose.md"]},{"part":"フォントの選択と利用時に判定する（macOS 同梱フォントの PDF 配布条件の判定）","by":["docs/adr/0020-check-macos-system-fonts-for-pdf-subsetting.md"],"kind":"replace"},{"part":"フォントの選択と利用時に判定する（macOS 同梱フォントの PDF 出力準備）","by":["docs/adr/0023-prepare-macos-fonts-for-pdf-subsetting.md"],"kind":"replace"}]
 
 ## 文脈
 
