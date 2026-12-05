@@ -89,13 +89,34 @@ pub struct EmbeddedLicense {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub copyright: Vec<EmbeddedName>,
     pub fs_type: EmbeddingFlags,
+    #[serde(skip)]
+    pub(crate) os2_version: Option<u16>,
+    #[serde(skip)]
+    pub(crate) reserved_names_known: bool,
+    #[serde(skip)]
+    pub(crate) multiple_faces: bool,
 }
 
 impl EmbeddedLicense {
-    pub(crate) fn inspect(inspection: &FontInspection<'_>, face: u32, include_text: bool) -> Self {
+    pub(crate) fn inspect(
+        inspection: &FontInspection<'_>,
+        bytes: &[u8],
+        face: u32,
+        include_text: bool,
+    ) -> Self {
         inspection.inspect_license(face).map_or_else(
             |_| Self::unreadable(),
-            |info| Self::from_info(info, include_text),
+            |info| {
+                let version = crate::purpose::metrics(bytes, face).map(|(version, _)| version);
+                Self::from_info(info, include_text, version, inspection.face_count() > 1)
+            },
+        )
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8], face: u32, include_text: bool) -> Self {
+        FontInspection::new(bytes).map_or_else(
+            |_| Self::unreadable(),
+            |inspection| Self::inspect(&inspection, bytes, face, include_text),
         )
     }
 
@@ -106,10 +127,22 @@ impl EmbeddedLicense {
         if sha256(&bytes) != font.sha256 {
             return Self::unreadable();
         }
-        let Ok(inspection) = FontInspection::new(&bytes) else {
-            return Self::unreadable();
-        };
-        Self::inspect(&inspection, font.face, include_text)
+        Self::from_bytes(&bytes, font.face, include_text)
+    }
+
+    /// The verified original terms and copyright statement, in one notice.
+    pub(crate) fn notice(&self) -> Option<String> {
+        if self.kind != Some(LicenseKind::Ofl11) {
+            return None;
+        }
+        let text = self.description.iter().find_map(embedded_text)?;
+        let mut statements = Vec::new();
+        for statement in self.copyright.iter().filter_map(embedded_text) {
+            if !statements.contains(&statement) {
+                statements.push(statement);
+            }
+        }
+        (!statements.is_empty()).then(|| format!("{}\n\n{text}", statements.join("\n")))
     }
 
     pub(crate) fn unreadable() -> Self {
@@ -120,16 +153,30 @@ impl EmbeddedLicense {
             url: Vec::new(),
             copyright: Vec::new(),
             fs_type: EmbeddingFlags::Unreadable,
+            os2_version: None,
+            reserved_names_known: false,
+            multiple_faces: false,
         }
     }
 
-    fn from_info(info: LicenseInfo, include_text: bool) -> Self {
+    fn from_info(
+        info: LicenseInfo,
+        include_text: bool,
+        os2_version: Option<u16>,
+        multiple_faces: bool,
+    ) -> Self {
         let (status, kind) = assess(&info);
         let fs_type = match info.fs_type {
             FsType::Missing => EmbeddingFlags::Missing,
             FsType::Unreadable => EmbeddingFlags::Unreadable,
             FsType::Value(value) => EmbeddingFlags::Value(value),
         };
+        // OFL defines reserved names by declarations after the copyright
+        // statement. Keep ambiguous or unreadable declarations out of compose.
+        let reserved_names_known = info.copyright.iter().all(|record| {
+            matches!(&record.text, NameText::Decoded(value)
+                if !normalize(value).to_lowercase().contains("reserved font name"))
+        });
         Self {
             status,
             kind,
@@ -137,7 +184,17 @@ impl EmbeddedLicense {
             url: records(info.url, true),
             copyright: records(info.copyright, include_text),
             fs_type,
+            os2_version,
+            reserved_names_known,
+            multiple_faces,
         }
+    }
+}
+
+fn embedded_text(record: &EmbeddedName) -> Option<&str> {
+    match &record.text {
+        EmbeddedText::Decoded(value) if !value.trim().is_empty() => Some(value),
+        _ => None,
     }
 }
 

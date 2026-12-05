@@ -3,7 +3,7 @@
 mod indesign_2027;
 
 use crate::{DocumentRole, Error, FontInfo, LicenseKind, Result, license::Reference, sha256};
-use read_fonts::{FontRef, TableProvider};
+
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -348,13 +348,18 @@ fn inspect_source(source: &Source<'_>, family: &str, issues: &mut Vec<Issue>) ->
 
 fn inspect_fs_type(source: &Source<'_>, issues: &mut Vec<Issue>) -> Option<u16> {
     let id = Some(source.font.id.as_str());
-    match FontRef::from_index(source.bytes, source.font.face).and_then(|font| font.os2()) {
-        Ok(os2) => {
-            let flags = os2.fs_type();
-            if flags != 0 {
+    match crate::purpose::metrics(source.bytes, source.font.face) {
+        Some((version, flags)) => {
+            if let Some(reason) =
+                crate::purpose::embedding_restriction(version, flags, crate::FontPurpose::Compose)
+            {
                 issues.push(issue(
                     id,
-                    "embedding_restriction",
+                    if reason == "embedding_unverified" {
+                        reason
+                    } else {
+                        "embedding_restriction"
+                    },
                     format!(
                         "Review how to preserve the embedding restrictions in fsType 0x{flags:04X}."
                     ),
@@ -362,11 +367,11 @@ fn inspect_fs_type(source: &Source<'_>, issues: &mut Vec<Issue>) -> Option<u16> 
             }
             Some(flags)
         }
-        Err(error) => {
+        None => {
             issues.push(issue(
                 id,
                 "embedding_unverified",
-                format!("Could not verify OpenType fsType: {error}"),
+                "Could not verify OpenType fsType.",
             ));
             None
         }

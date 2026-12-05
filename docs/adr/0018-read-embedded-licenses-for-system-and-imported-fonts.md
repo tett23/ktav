@@ -1,6 +1,6 @@
 # ADR 0018: OS フォントと取り込んだフォントの埋め込みライセンスを読む
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

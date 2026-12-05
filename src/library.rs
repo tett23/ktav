@@ -7,7 +7,10 @@ use crate::imports::Imports;
 use crate::license::{self, Format, LicenseReport, Use};
 use crate::local::LocalStore;
 use crate::matching::{Match, resolve, verified_license};
-use crate::{CopyResult, DocumentRole, Error, FontInfo, LicenseKind, Origin, Result, search};
+use crate::{
+    CopyResult, DocumentRole, Error, FontInfo, FontPurpose, FontSelection, LicenseDocument,
+    LicenseKind, Origin, Result, search, sha256,
+};
 use read_fonts::{FontRef, TableProvider, tables::cmap::CmapIterLimits, types::GlyphId};
 use serde::Serialize;
 use std::{
@@ -50,14 +53,6 @@ pub struct FontSearchEntry {
     pub license_texts: Vec<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[serde(tag = "status", content = "reason")]
-pub enum FontSelection {
-    Enabled,
-    Disabled(String),
-}
-
 /// Results from all retrieved sources. System enumeration can emit a diagnostic
 /// without discarding results from the catalog or the local library.
 #[derive(Clone, Debug)]
@@ -68,23 +63,16 @@ pub struct FontSearchResult {
 
 impl FontSearchEntry {
     fn new(
-        font: FontInfo,
+        mut font: FontInfo,
         embedded_license: Option<EmbeddedLicense>,
         license_texts: Vec<String>,
     ) -> Self {
-        let selection = if !font.available {
-            FontSelection::Disabled("font_unavailable".into())
-        } else if let Some(embedded) = &embedded_license {
-            if embedded.kind.is_some() {
-                FontSelection::Enabled
-            } else {
-                FontSelection::Disabled(format!("embedded_license_{}", embedded.status.name()))
-            }
-        } else if font.license_unconfirmed || font.license_kind.is_none() {
-            FontSelection::Disabled("license_unconfirmed".into())
-        } else {
-            FontSelection::Enabled
-        };
+        if let Some(embedded) = &embedded_license {
+            font.license_kind = embedded.kind;
+            font.license_unconfirmed = embedded.kind.is_none();
+        }
+        let selection =
+            crate::purpose::select(&font, embedded_license.as_ref(), None, FontPurpose::Project);
         Self {
             font,
             embedded_license,
@@ -135,22 +123,37 @@ impl Library {
         origin: Option<Origin>,
         license_text: bool,
     ) -> Result<FontSearchResult> {
+        self.search_details_for(query, origin, license_text, FontPurpose::Project)
+    }
+
+    /// Reports the selection for the caller's use of each matching edition.
+    pub fn search_details_for(
+        &self,
+        query: Option<&str>,
+        origin: Option<Origin>,
+        license_text: bool,
+        purpose: FontPurpose,
+    ) -> Result<FontSearchResult> {
         let mut fonts = Vec::new();
         if matches!(origin, None | Some(Origin::Catalog)) {
             let catalog = Catalog::open(&self.state_dir)?;
             for font in search(catalog.fonts(), query, origin) {
                 let license_texts = catalog_license_texts(&catalog, font, license_text)?;
-                fonts.push(FontSearchEntry::new(font.clone(), None, license_texts));
+                fonts.push(search_entry(&catalog, font.clone(), license_texts, purpose));
             }
         }
         if matches!(origin, None | Some(Origin::Local)) {
             let local = self.local.fonts()?;
-            fonts.extend(
-                search(&local, query, origin)
-                    .into_iter()
-                    .cloned()
-                    .map(|font| FontSearchEntry::new(font, None, Vec::new())),
-            );
+            let catalog = Catalog::open(&self.state_dir)?;
+            fonts.extend(search(&local, query, origin).into_iter().map(|font| {
+                let reviewed = verified_license(font, catalog.fonts());
+                search_entry(
+                    &catalog,
+                    reviewed.unwrap_or_else(|| font.clone()),
+                    Vec::new(),
+                    purpose,
+                )
+            }));
         }
         if matches!(origin, None | Some(Origin::Local | Origin::Import)) {
             let imports = self.imports.fonts()?;
@@ -159,8 +162,24 @@ impl Library {
                     .into_iter()
                     .cloned()
                     .map(|font| {
-                        let license = EmbeddedLicense::from_font(&font, license_text);
-                        FontSearchEntry::new(font, Some(license), Vec::new())
+                        let bytes = checked_file(&font);
+                        let license = match &bytes {
+                            Ok(bytes) => {
+                                EmbeddedLicense::from_bytes(bytes, font.face, license_text)
+                            }
+                            Err(_) => EmbeddedLicense::unreadable(),
+                        };
+                        let mut entry = FontSearchEntry::new(font, Some(license), Vec::new());
+                        entry.selection = match bytes {
+                            Ok(_) => crate::purpose::select(
+                                &entry.font,
+                                entry.embedded_license.as_ref(),
+                                None,
+                                purpose,
+                            ),
+                            Err(error) => FontSelection::Disabled(error.code),
+                        };
+                        entry
                     }),
             );
         }
@@ -169,7 +188,14 @@ impl Library {
             match crate::system::fonts(query, license_text) {
                 Ok(system_fonts) => {
                     fonts.extend(system_fonts.into_iter().map(|(font, license)| {
-                        FontSearchEntry::new(font, Some(license), Vec::new())
+                        let mut entry = FontSearchEntry::new(font, Some(license), Vec::new());
+                        entry.selection = crate::purpose::select(
+                            &entry.font,
+                            entry.embedded_license.as_ref(),
+                            None,
+                            purpose,
+                        );
+                        entry
                     }))
                 }
                 Err(error) if origin.is_none() => diagnostics.push(error),
@@ -303,33 +329,23 @@ impl Library {
         apply(&sources)
     }
 
-    fn composition_source(&self, catalog: &Catalog, id: &str) -> Result<ManagedSource> {
-        if id.starts_with("import-") {
-            let imported = self.imports.font(id).map_err(|mut error| {
-                error.font_id = Some(id.to_owned());
-                error
-            })?;
-            let bytes =
-                fs::read(&imported.path).map_err(|error| edition_error(&imported, error.into()))?;
-            // A private agreement can qualify the public terms and is never sent to the exporter.
-            if imported
+    fn composition_source(&self, catalog: &Catalog, id: &str) -> Result<PreparedFont> {
+        if id.starts_with("import-") || id.starts_with("system-") {
+            let font = self
+                .font(id)
+                .map_err(|error| output_lookup_error(id, error))?;
+            let bytes = checked_file(&font)?;
+            let embedded = EmbeddedLicense::from_bytes(&bytes, font.face, true);
+            let mut source = embedded_source(font, bytes, &embedded);
+            if source
+                .font
                 .licenses
                 .iter()
-                .all(|doc| doc.role != DocumentRole::Private)
-                && let Some(reviewed) = reviewed_import_edition(catalog, &imported)?
+                .any(|doc| doc.role == DocumentRole::Private)
             {
-                let mut source = catalog_source(catalog, reviewed)?;
-                source.font.id = imported.id;
-                source.font.origin = Origin::Import;
-                source.bytes = bytes;
-                return Ok(source);
+                source.font.license_unconfirmed = true;
             }
-            return Ok(ManagedSource {
-                font: imported,
-                bytes,
-                documents: Vec::new(),
-                reserved_font_names: None,
-            });
+            return Ok(source);
         }
         let font = catalog
             .fonts()
@@ -339,7 +355,7 @@ impl Library {
                 font_id: Some(id.to_owned()),
                 ..Error::new(
                     "unknown_composition_font",
-                    format!("No catalog or imported edition is available for {id}."),
+                    format!("No catalog, imported or system edition is available for {id}."),
                 )
             })?;
         catalog_source(catalog, font)
@@ -388,42 +404,131 @@ impl Library {
         usage: Use,
         ids: &[String],
     ) -> Result<LicenseReport> {
+        self.check_licenses_for(format, usage, ids, false)
+    }
+
+    /// Performs the same selection as search and adds publication obligations.
+    pub fn check_licenses_for(
+        &self,
+        format: Format,
+        usage: Use,
+        ids: &[String],
+        whole_pdf_font: bool,
+    ) -> Result<LicenseReport> {
+        if whole_pdf_font && (format, usage) != (Format::Pdf, Use::Embedded) {
+            return Err(Error::new(
+                "invalid_font_use",
+                "Whole-font mode requires PDF embedding.",
+            ));
+        }
+        let purpose = match (format, usage) {
+            (Format::Pdf, Use::Embedded) => Some(FontPurpose::PdfEmbed {
+                whole_font: whole_pdf_font,
+            }),
+            (Format::Html, Use::Bundled) => Some(FontPurpose::HtmlBundle),
+            (Format::Epub, Use::Bundled) => Some(FontPurpose::EpubBundle),
+            _ => None,
+        };
         let catalog = Catalog::open(&self.state_dir)?;
         let mut fonts = Vec::with_capacity(ids.len());
+        let mut decisions = Vec::with_capacity(ids.len());
         for id in ids {
-            let mut font = if id.starts_with("import-") {
-                self.imports.font(id)?
-            } else if id.starts_with("local-") {
-                self.local.font(id)?
-            } else {
-                catalog
-                    .fonts()
-                    .iter()
-                    .find(|font| font.id == *id)
-                    .cloned()
-                    .ok_or_else(|| Error::new("unknown_font", format!("Unknown font: {id}")))?
-            };
-            if usage != Use::Generic {
-                if font.origin == Origin::Catalog {
-                    font.available = catalog.bytes(&font.path).is_ok();
-                    font.license_unconfirmed = font
-                        .licenses
-                        .iter()
-                        .any(|document| catalog.bytes(&document.path).is_err());
-                } else if let Some(verified) = verified_license(&font, catalog.fonts()) {
-                    font = verified;
+            let mut font = self.font(id)?;
+            let mut contents = None;
+            let selection = purpose.map(|purpose| {
+                if font.origin == Origin::Local
+                    && let Some(reviewed) = verified_license(&font, catalog.fonts())
+                {
+                    font = reviewed;
                 }
-            }
+                let bytes = match edition_bytes(&catalog, &font) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        if error.code != "font_changed" {
+                            font.available = false;
+                        }
+                        return FontSelection::Disabled(error.code);
+                    }
+                };
+                let embedded = matches!(font.origin, Origin::System | Origin::Import)
+                    .then(|| EmbeddedLicense::from_bytes(&bytes, font.face, true));
+                let eligibility =
+                    reviewed_selection(&catalog, &font, embedded.as_ref(), &bytes, purpose);
+                if let Some(embedded) = embedded {
+                    let source = embedded_source(font.clone(), bytes, &embedded);
+                    font = source.font;
+                    contents = source.documents.into_iter().next();
+                }
+                eligibility
+            });
+            decisions.push(license::OutputDecision {
+                selection,
+                attachment: contents,
+            });
             fonts.push(font);
         }
-        Ok(license::check(format, usage, &fonts))
+        let mut report = license::check(format, usage, &fonts);
+        license::set_selections(&mut report, decisions);
+        Ok(report)
+    }
+
+    /// Reloads an edition selected for output and returns the bytes that passed
+    /// the identity and permission checks. Pass the SHA-256 and face returned
+    /// by search, and keep these bytes through export instead of reopening a path.
+    pub fn prepare_output_font(
+        &self,
+        id: &str,
+        expected_sha256: &str,
+        expected_face: u32,
+        purpose: FontPurpose,
+    ) -> Result<PreparedFont> {
+        let catalog = Catalog::open(&self.state_dir)?;
+        let font = self
+            .font(id)
+            .map_err(|error| output_lookup_error(id, error))?;
+        if font.face != expected_face || font.sha256 != expected_sha256 {
+            return Err(changed(&font));
+        }
+        let bytes = edition_bytes(&catalog, &font)?;
+        let embedded = matches!(font.origin, Origin::System | Origin::Import)
+            .then(|| EmbeddedLicense::from_bytes(&bytes, font.face, true));
+        let font = if font.origin == Origin::Local {
+            verified_license(&font, catalog.fonts()).unwrap_or(font)
+        } else {
+            font
+        };
+        if let FontSelection::Disabled(reason) =
+            reviewed_selection(&catalog, &font, embedded.as_ref(), &bytes, purpose)
+        {
+            return Err(edition_error(
+                &font,
+                Error::new(reason, "The selected font is not enabled for this use."),
+            ));
+        }
+        if let Some(embedded) = embedded {
+            Ok(embedded_source(font, bytes, &embedded))
+        } else {
+            let documents = font
+                .licenses
+                .iter()
+                .filter(|doc| doc.role != DocumentRole::Private)
+                .map(|doc| {
+                    verified_document(&catalog, &font, doc).map(|bytes| (doc.path.clone(), bytes))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let reserved_font_names = verified_reserved_names(&font);
+            Ok(PreparedFont {
+                font,
+                bytes,
+                documents,
+                reserved_font_names,
+            })
+        }
     }
 }
 
 fn system_font(id: &str, license_text: bool) -> Result<FontSearchEntry> {
-    crate::system::fonts(None, license_text)?
-        .into_iter()
-        .find(|(font, _)| font.id == id)
+    crate::system::font(id, license_text)?
         .map(|(font, license)| FontSearchEntry::new(font, Some(license), Vec::new()))
         .ok_or_else(|| Error::new("unknown_system_font", format!("Unknown system font: {id}")))
 }
@@ -443,14 +548,199 @@ fn catalog_license_texts(catalog: &Catalog, font: &FontInfo, include: bool) -> R
         .collect()
 }
 
-struct ManagedSource {
+/// The exact edition and owned bytes to hand to an output writer.
+/// For a font collection, write only the face identified by `font().face`.
+/// The original bytes may contain other faces and must not be embedded whole.
+#[derive(Debug)]
+pub struct PreparedFont {
     font: FontInfo,
     bytes: Vec<u8>,
     documents: Vec<(PathBuf, Vec<u8>)>,
     reserved_font_names: Option<Vec<String>>,
 }
 
-fn catalog_source(catalog: &Catalog, font: &FontInfo) -> Result<ManagedSource> {
+impl PreparedFont {
+    pub fn font(&self) -> &FontInfo {
+        &self.font
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn documents(&self) -> impl Iterator<Item = SourceDocument<'_>> {
+        self.documents
+            .iter()
+            .map(|(path, bytes)| SourceDocument { path, bytes })
+    }
+}
+
+fn search_entry(
+    catalog: &Catalog,
+    font: FontInfo,
+    license_texts: Vec<String>,
+    purpose: FontPurpose,
+) -> FontSearchEntry {
+    let mut entry = FontSearchEntry::new(font, None, license_texts);
+    if purpose != FontPurpose::Project {
+        entry.selection = match edition_bytes(catalog, &entry.font) {
+            Ok(bytes) => reviewed_selection(
+                catalog,
+                &entry.font,
+                entry.embedded_license.as_ref(),
+                &bytes,
+                purpose,
+            ),
+            Err(error) => FontSelection::Disabled(error.code),
+        };
+    }
+    entry
+}
+
+fn reviewed_selection(
+    catalog: &Catalog,
+    font: &FontInfo,
+    embedded: Option<&EmbeddedLicense>,
+    bytes: &[u8],
+    purpose: FontPurpose,
+) -> FontSelection {
+    let selection = crate::purpose::select(
+        font,
+        embedded,
+        crate::purpose::metrics(bytes, font.face),
+        purpose,
+    );
+    if selection != FontSelection::Enabled || embedded.is_some() || purpose == FontPurpose::Project
+    {
+        return selection;
+    }
+    if crate::purpose::is_bundle(purpose)
+        && sofel_font::inspect::FontInspection::new(bytes).is_ok_and(|file| file.face_count() > 1)
+    {
+        return FontSelection::Disabled("collection_bundling_unverified".into());
+    }
+    if purpose == FontPurpose::Compose
+        && font.license_kind == Some(LicenseKind::Ofl11)
+        && verified_reserved_names(font).is_none()
+    {
+        return FontSelection::Disabled("reserved_font_names_unverified".into());
+    }
+    if !font
+        .licenses
+        .iter()
+        .any(|doc| doc.role == DocumentRole::License)
+    {
+        return FontSelection::Disabled("license_document_missing".into());
+    }
+    if let Some(error) = font
+        .licenses
+        .iter()
+        .filter(|doc| doc.role != DocumentRole::Private)
+        .find_map(|doc| verified_document(catalog, font, doc).err())
+    {
+        return FontSelection::Disabled(error.code);
+    }
+    selection
+}
+
+fn output_lookup_error(id: &str, mut error: Error) -> Error {
+    if error.code == "unknown_system_font" {
+        error = Error::new(
+            "font_changed",
+            "The selected system font edition is no longer available.",
+        );
+    }
+    error.font_id = Some(id.to_owned());
+    error
+}
+
+fn changed(font: &FontInfo) -> Error {
+    edition_error(
+        font,
+        Error::new(
+            "font_changed",
+            "The font bytes do not match the selected edition.",
+        ),
+    )
+}
+
+fn checked_file(font: &FontInfo) -> Result<Vec<u8>> {
+    if !font.available {
+        return Err(edition_error(
+            font,
+            Error::new("font_unavailable", "The selected edition is unavailable."),
+        ));
+    }
+    let bytes = fs::read(&font.path).map_err(|error| edition_error(font, error.into()))?;
+    if sha256(&bytes) != font.sha256 {
+        return Err(changed(font));
+    }
+    Ok(bytes)
+}
+
+fn edition_bytes(catalog: &Catalog, font: &FontInfo) -> Result<Vec<u8>> {
+    if font.origin != Origin::Catalog {
+        return checked_file(font);
+    }
+    let bytes = catalog
+        .bytes(&font.path)
+        .map_err(|error| edition_error(font, error))?;
+    if sha256(&bytes) != font.sha256 {
+        return Err(changed(font));
+    }
+    Ok(bytes)
+}
+
+fn verified_document(
+    catalog: &Catalog,
+    font: &FontInfo,
+    document: &LicenseDocument,
+) -> Result<Vec<u8>> {
+    let bytes = if font.origin == Origin::Catalog {
+        catalog.bytes(&document.path)
+    } else {
+        fs::read(&document.path).map_err(Error::from)
+    }
+    .map_err(|error| edition_error(font, error))?;
+    if sha256(&bytes) != document.sha256 {
+        return Err(edition_error(
+            font,
+            Error::new(
+                "license_document_changed",
+                "A license document has changed.",
+            ),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn embedded_source(mut font: FontInfo, bytes: Vec<u8>, embedded: &EmbeddedLicense) -> PreparedFont {
+    font.license_kind = embedded.kind;
+    font.license_unconfirmed = embedded.kind.is_none();
+    font.licenses
+        .retain(|document| document.role == DocumentRole::Private);
+    let mut documents = Vec::new();
+    if let Some(notice) = embedded.notice() {
+        let bytes = notice.into_bytes();
+        let digest = sha256(&bytes);
+        let path = PathBuf::from(format!("OFL-{digest}.txt"));
+        font.licenses.push(LicenseDocument {
+            path: path.clone(),
+            sha256: digest,
+            role: DocumentRole::License,
+        });
+        documents.push((path, bytes));
+    }
+    let reserved_font_names = embedded.reserved_names_known.then(Vec::new);
+    PreparedFont {
+        font,
+        bytes,
+        documents,
+        reserved_font_names,
+    }
+}
+
+fn catalog_source(catalog: &Catalog, font: &FontInfo) -> Result<PreparedFont> {
     let bytes = catalog
         .bytes(&font.path)
         .map_err(|error| edition_error(font, error))?;
@@ -474,7 +764,7 @@ fn catalog_source(catalog: &Catalog, font: &FontInfo) -> Result<ManagedSource> {
     {
         font.license_unconfirmed = true;
     }
-    Ok(ManagedSource {
+    Ok(PreparedFont {
         font,
         bytes,
         documents,
@@ -501,57 +791,12 @@ fn managed_preflight(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Prefligh
                         .to_owned();
             } else if source.font.origin == Origin::Import {
                 issue.message =
-                    "The import and its public documents have no unique reviewed catalog edition."
+                    "The imported font does not have verified embedded terms for composition."
                         .to_owned();
             }
         }
     }
     Ok(report)
-}
-
-fn reviewed_import_edition<'a>(
-    catalog: &'a Catalog,
-    imported: &FontInfo,
-) -> Result<Option<&'a FontInfo>> {
-    let public_hashes = imported
-        .licenses
-        .iter()
-        .map(|document| {
-            let bytes =
-                fs::read(&document.path).map_err(|error| edition_error(imported, error.into()))?;
-            if crate::sha256(&bytes) != document.sha256 {
-                return Err(edition_error(
-                    imported,
-                    Error::new(
-                        "license_document_changed",
-                        "An imported public document has changed.",
-                    ),
-                ));
-            }
-            Ok(document.sha256.as_str())
-        })
-        .collect::<Result<BTreeSet<_>>>()?;
-    let mut matches = catalog.fonts().iter().filter(|font| {
-        font.sha256 == imported.sha256
-            && font.face == imported.face
-            && font.available
-            && !font.license_unconfirmed
-            && font
-                .licenses
-                .iter()
-                .any(|document| document.role == DocumentRole::License)
-            && font
-                .licenses
-                .iter()
-                .all(|document| document.role != DocumentRole::Private)
-            && font
-                .licenses
-                .iter()
-                .map(|document| document.sha256.as_str())
-                .collect::<BTreeSet<_>>()
-                == public_hashes
-    });
-    Ok(matches.next().filter(|_| matches.next().is_none()))
 }
 
 fn verified_reserved_names(font: &FontInfo) -> Option<Vec<String>> {

@@ -1,7 +1,7 @@
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use ktav_fonts::{
-    CopyResult, EmbeddedText, Error, FontInfo, FontSearchEntry, FontSelection, Library,
-    LicenseKind, Origin, Result, catalog,
+    CopyResult, EmbeddedText, Error, FontInfo, FontPurpose, FontSearchEntry, FontSelection,
+    Library, LicenseKind, Origin, Result, catalog,
     compose::Recipe,
     default_state_dir,
     license::{Format, LicenseReport, Use},
@@ -38,6 +38,11 @@ enum Command {
         /// Include the available license body in each result.
         #[arg(long)]
         license_text: bool,
+        #[arg(long = "for", value_enum, default_value_t = Purpose::Project)]
+        purpose: Purpose,
+        /// Embed the whole font in PDF instead of a subset.
+        #[arg(long)]
+        whole_font: bool,
     },
     /// Show details and license documents for a font.
     Show {
@@ -110,6 +115,33 @@ impl From<Source> for Origin {
     }
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum Purpose {
+    Project,
+    PdfEmbed,
+    HtmlBundle,
+    EpubBundle,
+    Compose,
+}
+
+impl Purpose {
+    fn for_selection(self, whole_font: bool) -> Result<FontPurpose> {
+        if whole_font && !matches!(self, Self::PdfEmbed) {
+            return Err(Error::new(
+                "invalid_font_use",
+                "--whole-font requires --for pdf-embed.",
+            ));
+        }
+        Ok(match self {
+            Self::Project => FontPurpose::Project,
+            Self::PdfEmbed => FontPurpose::PdfEmbed { whole_font },
+            Self::HtmlBundle => FontPurpose::HtmlBundle,
+            Self::EpubBundle => FontPurpose::EpubBundle,
+            Self::Compose => FontPurpose::Compose,
+        })
+    }
+}
+
 #[derive(Subcommand)]
 enum LocalCommand {
     /// Register and scan a font file or directory.
@@ -164,6 +196,9 @@ enum LicenseCommand {
         format: OutputFormat,
         #[arg(long, value_enum)]
         font_use: FontUse,
+        /// Embed the whole font in PDF instead of a subset.
+        #[arg(long)]
+        whole_font: bool,
         #[arg(value_name = "FONT_ID")]
         fonts: Vec<String>,
     },
@@ -247,9 +282,15 @@ fn execute(cli: Cli) -> Result<()> {
             query,
             source,
             license_text,
+            purpose,
+            whole_font,
         } => {
-            let result =
-                library.search_details(query.as_deref(), source.map(Origin::from), license_text)?;
+            let result = library.search_details_for(
+                query.as_deref(),
+                source.map(Origin::from),
+                license_text,
+                purpose.for_selection(whole_font)?,
+            )?;
             for warning in result.diagnostics {
                 if json {
                     writeln!(io::stderr().lock(), "{}", serde_json::to_string(&warning)?)?;
@@ -304,10 +345,11 @@ fn execute(cli: Cli) -> Result<()> {
         Command::License(LicenseCommand::Check {
             format,
             font_use,
+            whole_font,
             fonts,
         }) => emit(
             json,
-            &library.check_licenses(format.into(), font_use.into(), &fonts)?,
+            &library.check_licenses_for(format.into(), font_use.into(), &fonts, whole_font)?,
             display_license_report,
         ),
         Command::Compose { recipe, to } => {
@@ -527,6 +569,9 @@ fn display_license_report(report: &LicenseReport) -> String {
         lines.push(format!("{}: {:?} ({})", font.family, font.status, font.id));
         if let Some(reason) = &font.reason {
             lines.push(format!("  {reason}"));
+        }
+        if let Some(selection) = &font.selection {
+            lines.push(format!("  Selection: {}", selection_label(selection)));
         }
         for reference in &font.references {
             lines.push(format!("  {} — {}", reference.rule, reference.url));

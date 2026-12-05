@@ -18,10 +18,27 @@ pub(crate) fn fonts(
     Ok(scan(platform_paths()?, query, include_text))
 }
 
+pub(crate) fn font(id: &str, include_text: bool) -> Result<Option<(FontInfo, EmbeddedLicense)>> {
+    Ok(
+        scan_selected(platform_paths()?, None, include_text, Some(id))
+            .into_iter()
+            .next(),
+    )
+}
+
 fn scan(
     paths: Vec<PathBuf>,
     query: Option<&str>,
     include_text: bool,
+) -> Vec<(FontInfo, EmbeddedLicense)> {
+    scan_selected(paths, query, include_text, None)
+}
+
+fn scan_selected(
+    paths: Vec<PathBuf>,
+    query: Option<&str>,
+    include_text: bool,
+    id: Option<&str>,
 ) -> Vec<(FontInfo, EmbeddedLicense)> {
     let paths: BTreeSet<_> = paths
         .into_iter()
@@ -31,12 +48,15 @@ fn scan(
     let mut files = BTreeSet::new();
     let mut results = Vec::new();
     for path in paths {
+        if id.is_some() && !results.is_empty() {
+            break;
+        }
         let Ok(metadata) = fs::metadata(&path) else {
-            add_unavailable(&mut results, &path, query);
+            add_unavailable(&mut results, &path, query, id);
             continue;
         };
         if !metadata.is_file() {
-            add_unavailable(&mut results, &path, query);
+            add_unavailable(&mut results, &path, query, id);
             continue;
         }
         #[cfg(unix)]
@@ -47,16 +67,22 @@ fn scan(
             }
         }
         let Ok(bytes) = fs::read(&path) else {
-            add_unavailable(&mut results, &path, query);
+            add_unavailable(&mut results, &path, query, id);
             continue;
         };
         let (Ok(inspection), Ok(file)) = (FontInspection::new(&bytes), FontFile::new(&bytes))
         else {
-            add_unavailable(&mut results, &path, query);
+            add_unavailable(&mut results, &path, query, id);
             continue;
         };
         let mut digest = None;
         for face in 0..inspection.face_count() {
+            if let Some(expected) = id {
+                let hash = digest.get_or_insert_with(|| sha256(&bytes));
+                if identity(&path, hash, face) != expected {
+                    continue;
+                }
+            }
             let sfnt = match file {
                 FontFile::Sfnt(sfnt) => Some(sfnt),
                 FontFile::Collection(collection) => collection.font(face).ok(),
@@ -69,10 +95,13 @@ fn scan(
             }
             font.sha256 = digest.get_or_insert_with(|| sha256(&bytes)).clone();
             font.id = identity(&path, &font.sha256, face);
-            let license = EmbeddedLicense::inspect(&inspection, face, include_text);
+            let license = EmbeddedLicense::inspect(&inspection, &bytes, face, include_text);
             font.license_kind = license.kind;
             font.license_unconfirmed = license.kind.is_none();
             results.push((font, license));
+            if id.is_some() {
+                return results;
+            }
         }
     }
     results
@@ -82,11 +111,14 @@ fn add_unavailable(
     results: &mut Vec<(FontInfo, EmbeddedLicense)>,
     path: &Path,
     query: Option<&str>,
+    id: Option<&str>,
 ) {
     let mut item = row(path, 0, [None, None, None], false);
     if !search([&item], query, Some(Origin::System)).is_empty() {
         item.id = identity(path, "", 0);
-        results.push((item, EmbeddedLicense::unreadable()));
+        if id.is_none_or(|id| id == item.id) {
+            results.push((item, EmbeddedLicense::unreadable()));
+        }
     }
 }
 
@@ -234,6 +266,61 @@ mod tests {
         }
         font.extend(names);
         font
+    }
+
+    #[test]
+    fn adr0018_i3_a3_system_and_import_use_the_same_editions_and_permissions() {
+        use crate::{FontPurpose, FontSelection, Library};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("compare.ttf");
+        let bytes = font_bytes(&[
+            (0, "Copyright Fixture Author"),
+            (1, "Compare Font"),
+            (2, "Regular"),
+            (13, include_str!("catalog/ofl-1.1.txt")),
+        ]);
+        let mut with_flags = bytes[..12].to_vec();
+        with_flags[4..12].copy_from_slice(&[0, 2, 0, 32, 0, 1, 0, 0]);
+        with_flags.extend_from_slice(b"OS/2");
+        for field in [0, 44, 96] {
+            with_flags.extend(u32::to_be_bytes(field));
+        }
+        with_flags.extend_from_slice(&bytes[12..28]);
+        with_flags[36..40].copy_from_slice(&u32::to_be_bytes(140));
+        let mut flags = [0; 96];
+        flags[..2].copy_from_slice(&3u16.to_be_bytes());
+        flags[8..10].copy_from_slice(&0x0100u16.to_be_bytes());
+        with_flags.extend(flags);
+        with_flags.extend_from_slice(&bytes[28..]);
+        fs::write(&path, &with_flags).unwrap();
+
+        let library = Library::open(&directory.path().join("state")).unwrap();
+        library.imports().import(&path, &[], &[]).unwrap();
+        let (font, license) = scan(vec![path.clone()], None, false).remove(0);
+        let subset = FontPurpose::PdfEmbed { whole_font: false };
+        let whole = FontPurpose::PdfEmbed { whole_font: true };
+        for (purpose, expected) in [
+            (
+                subset,
+                FontSelection::Disabled("embedding_no_subsetting".into()),
+            ),
+            (whole, FontSelection::Enabled),
+        ] {
+            let system_selection = crate::purpose::select(&font, Some(&license), None, purpose);
+            let imported = library
+                .search_details_for(None, Some(Origin::Import), false, purpose)
+                .unwrap();
+            assert_eq!(system_selection, expected);
+            assert_eq!(imported.fonts[0].selection, expected);
+        }
+        assert_eq!(
+            scan_selected(vec![path.clone()], None, false, Some(&font.id)).len(),
+            1
+        );
+        with_flags.push(0);
+        fs::write(&path, with_flags).unwrap();
+        assert!(scan_selected(vec![path], None, false, Some(&font.id)).is_empty());
     }
 
     #[test]

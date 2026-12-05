@@ -16,6 +16,7 @@ pub mod license;
 pub mod local;
 pub mod matching;
 mod model;
+mod purpose;
 mod sfnt;
 mod system;
 
@@ -23,9 +24,10 @@ pub use embedded_license::{
     EmbeddedLicense, EmbeddedName, EmbeddedText, EmbeddingFlags, LicenseStatus,
 };
 pub use library::{
-    FontSearchEntry, FontSearchResult, FontSelection, InstallResult, Library, default_state_dir,
+    FontSearchEntry, FontSearchResult, InstallResult, Library, PreparedFont, default_state_dir,
 };
 pub use model::{DocumentRole, Error, FontInfo, LicenseDocument, LicenseKind, Origin, Result};
+pub use purpose::{FontPurpose, FontSelection};
 pub use sfnt::{FaceMetadata, read_faces};
 
 use serde::{Deserialize, Serialize};
