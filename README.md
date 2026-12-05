@@ -28,6 +28,10 @@ Use `ktav local register PATH` to index a font file or directory in place.
 Run `ktav help` for the command list and `ktav help local register` for a command's arguments.
 Use `--json` for scripts and `--state-dir DIR` to choose a library directory.
 
+The Rust library can validate a composite font recipe before export.
+Use `compose::Recipe` to specify typefaces by character class and override individual characters.
+Use `compose::preflight` to check the source editions, license documents, and proposed output name.
+
 ## Contributing
 
 Run `cargo test --workspace --locked --all-targets` to check the code.

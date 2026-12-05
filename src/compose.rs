@@ -1,0 +1,505 @@
+//! Composite font recipes and checks for redistribution of derived fonts.
+
+use crate::{DocumentRole, Error, FontInfo, LicenseKind, Result, license::Reference, sha256};
+use read_fonts::{FontRef, TableProvider};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub enum CharacterClass {
+    Kanji,
+    Kana,
+    FullwidthPunctuation,
+    FullwidthSymbols,
+    HalfwidthLatin,
+    HalfwidthDigits,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Adjustment {
+    pub font: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub characters: Option<String>,
+    #[serde(default = "hundred")]
+    pub size: f64,
+    #[serde(default)]
+    pub baseline: f64,
+    #[serde(default = "hundred")]
+    pub vertical_scale: f64,
+    #[serde(default = "hundred")]
+    pub horizontal_scale: f64,
+    #[serde(default)]
+    pub scale_from_center: bool,
+}
+
+const fn hundred() -> f64 {
+    100.0
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Recipe {
+    pub family: String,
+    pub kanji: Adjustment,
+    pub kana: Adjustment,
+    pub fullwidth_punctuation: Adjustment,
+    pub fullwidth_symbols: Adjustment,
+    pub halfwidth_latin: Adjustment,
+    pub halfwidth_digits: Adjustment,
+    #[serde(default)]
+    pub special: Vec<Adjustment>,
+}
+
+impl Recipe {
+    pub fn parse(input: &str) -> Result<Self> {
+        let recipe: Self = toml::from_str(input)
+            .map_err(|error| Error::new("invalid_recipe", error.to_string()))?;
+        recipe.validate()?;
+        Ok(recipe)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.family.trim().is_empty() || self.family.chars().any(char::is_control) {
+            return Err(invalid_recipe(
+                "Choose a family name without control characters.",
+            ));
+        }
+        for (name, adjustment) in self.classes() {
+            validate_adjustment(name, adjustment, name == "kana")?;
+            if adjustment.characters.is_some() {
+                return Err(invalid_recipe(format!(
+                    "{name} selects a class. Use a special entry to list characters."
+                )));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for adjustment in &self.special {
+            validate_adjustment("special", adjustment, true)?;
+            let characters = adjustment
+                .characters
+                .as_deref()
+                .filter(|characters| !characters.is_empty())
+                .ok_or_else(|| invalid_recipe("List characters in each special entry."))?;
+            for character in characters.chars() {
+                if !seen.insert(character) {
+                    return Err(Error::new(
+                        "ambiguous_special_character",
+                        format!(
+                            "More than one special rule selects U+{:04X}.",
+                            character as u32
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn font_ids(&self) -> Vec<&str> {
+        let mut seen = BTreeSet::new();
+        self.classes()
+            .into_iter()
+            .map(|(_, adjustment)| adjustment)
+            .chain(&self.special)
+            .map(|adjustment| adjustment.font.as_str())
+            .filter(|font| seen.insert(*font))
+            .collect()
+    }
+
+    /// Applies explicit character overrides to a class resolved by the caller.
+    pub fn for_character(&self, character: char, class: CharacterClass) -> Result<&Adjustment> {
+        let mut overrides = self.special.iter().filter(|adjustment| {
+            adjustment
+                .characters
+                .as_deref()
+                .is_some_and(|text| text.contains(character))
+        });
+        if let Some(selected) = overrides.next() {
+            if overrides.next().is_some() {
+                return Err(Error::new(
+                    "ambiguous_special_character",
+                    format!(
+                        "More than one special rule selects U+{:04X}.",
+                        character as u32
+                    ),
+                ));
+            }
+            return Ok(selected);
+        }
+        Ok(match class {
+            CharacterClass::Kanji => &self.kanji,
+            CharacterClass::Kana => &self.kana,
+            CharacterClass::FullwidthPunctuation => &self.fullwidth_punctuation,
+            CharacterClass::FullwidthSymbols => &self.fullwidth_symbols,
+            CharacterClass::HalfwidthLatin => &self.halfwidth_latin,
+            CharacterClass::HalfwidthDigits => &self.halfwidth_digits,
+        })
+    }
+
+    fn classes(&self) -> [(&'static str, &Adjustment); 6] {
+        [
+            ("kanji", &self.kanji),
+            ("kana", &self.kana),
+            ("fullwidth-punctuation", &self.fullwidth_punctuation),
+            ("fullwidth-symbols", &self.fullwidth_symbols),
+            ("halfwidth-latin", &self.halfwidth_latin),
+            ("halfwidth-digits", &self.halfwidth_digits),
+        ]
+    }
+}
+
+fn validate_adjustment(name: &str, adjustment: &Adjustment, center_allowed: bool) -> Result<()> {
+    if adjustment.font.trim().is_empty() {
+        return Err(invalid_recipe(format!("{name} needs a font ID.")));
+    }
+    let scales = [
+        adjustment.size,
+        adjustment.vertical_scale,
+        adjustment.horizontal_scale,
+    ];
+    if scales
+        .iter()
+        .any(|scale| !scale.is_finite() || *scale <= 0.0)
+        || !adjustment.baseline.is_finite()
+    {
+        return Err(invalid_recipe(format!(
+            "{name} needs positive finite sizes and scales, and a finite baseline."
+        )));
+    }
+    if adjustment.scale_from_center && (!center_allowed || adjustment.baseline != 0.0) {
+        return Err(invalid_recipe(format!(
+            "{name} cannot scale from the center with this class or baseline."
+        )));
+    }
+    Ok(())
+}
+
+fn invalid_recipe(message: impl Into<String>) -> Error {
+    Error::new("invalid_recipe", message)
+}
+
+/// The independently verified edition, font bytes, and upstream documents.
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    pub font: &'a FontInfo,
+    pub bytes: &'a [u8],
+    pub documents: &'a [SourceDocument<'a>],
+    /// None means the RFN declarations for an OFL edition have not been reviewed.
+    pub reserved_font_names: Option<&'a [String]>,
+}
+
+#[derive(Clone, Copy)]
+pub struct SourceDocument<'a> {
+    pub path: &'a Path,
+    pub bytes: &'a [u8],
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct PreflightReport {
+    pub allowed: bool,
+    pub output_license: Option<LicenseKind>,
+    pub fonts: Vec<FontPreflight>,
+    pub issues: Vec<Issue>,
+    pub references: Vec<Reference>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct FontPreflight {
+    pub id: String,
+    pub source: Option<String>,
+    pub version: Option<String>,
+    pub sha256: String,
+    pub license_kind: Option<LicenseKind>,
+    pub fs_type: Option<u16>,
+    pub documents: Vec<PreflightDocument>,
+    pub reserved_font_names: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct PreflightDocument {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub role: DocumentRole,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Issue {
+    pub font_id: Option<String>,
+    pub code: &'static str,
+    pub message: String,
+}
+
+/// Checks the release conditions for the requested composition without writing files.
+pub fn preflight(recipe: &Recipe, sources: &[Source<'_>]) -> Result<PreflightReport> {
+    recipe.validate()?;
+    let mut report = PreflightReport {
+        allowed: false,
+        output_license: None,
+        fonts: Vec::new(),
+        issues: Vec::new(),
+        references: Vec::new(),
+    };
+    let mut by_id = BTreeMap::new();
+    let mut ambiguous_ids = BTreeSet::new();
+    for source in sources {
+        let id = source.font.id.as_str();
+        if by_id.insert(id, source).is_some() {
+            ambiguous_ids.insert(id);
+        }
+    }
+    for id in recipe.font_ids() {
+        if ambiguous_ids.contains(id) {
+            report.issues.push(issue(
+                Some(id),
+                "ambiguous_font_source",
+                "More than one source has this ID.",
+            ));
+        } else if let Some(source) = by_id.get(id) {
+            report
+                .fonts
+                .push(inspect_source(source, &recipe.family, &mut report.issues));
+        } else {
+            report.issues.push(issue(
+                Some(id),
+                "missing_font_source",
+                "The recipe source is unavailable.",
+            ));
+        }
+    }
+
+    let candidate = report.fonts.first().and_then(|font| font.license_kind);
+    if let Some(kind @ (LicenseKind::Ofl11 | LicenseKind::Mit)) = candidate
+        && report
+            .fonts
+            .iter()
+            .all(|font| font.license_kind == candidate)
+    {
+        report.references.extend(license_references(kind));
+        if report.issues.is_empty() {
+            report.allowed = true;
+            report.output_license = candidate;
+        }
+    } else {
+        report.issues.push(issue(
+            None,
+            "license_combination_unverified",
+            "Only confirmed OFL 1.1 sources together, or confirmed MIT sources together, have a composition rule.",
+        ));
+    }
+    Ok(report)
+}
+
+fn inspect_source(source: &Source<'_>, family: &str, issues: &mut Vec<Issue>) -> FontPreflight {
+    let font = source.font;
+    let id = Some(font.id.as_str());
+    if font.family.trim().to_lowercase() == family.trim().to_lowercase() {
+        issues.push(issue(
+            id,
+            "family_name_conflict",
+            "Choose a new family name for the composite font.",
+        ));
+    }
+    if !font.available {
+        issues.push(issue(
+            id,
+            "font_unavailable",
+            "The selected edition is unavailable.",
+        ));
+    }
+    if font
+        .source
+        .as_ref()
+        .is_none_or(|value| value.trim().is_empty())
+        || font
+            .version
+            .as_ref()
+            .is_none_or(|value| value.trim().is_empty())
+        || font.license_unconfirmed
+        || !matches!(
+            font.license_kind,
+            Some(LicenseKind::Ofl11 | LicenseKind::Mit)
+        )
+    {
+        issues.push(issue(
+            id,
+            "font_license_unverified",
+            "The source, edition, and composition license must be verified.",
+        ));
+    }
+    let fs_type = if sha256(source.bytes) != font.sha256 {
+        issues.push(issue(
+            id,
+            "font_changed",
+            "The font bytes do not match this edition.",
+        ));
+        None
+    } else {
+        inspect_fs_type(source, issues)
+    };
+
+    let documents = inspect_documents(source, issues);
+    let reserved_font_names = if font.license_kind == Some(LicenseKind::Ofl11) {
+        inspect_reserved_names(source, family, issues)
+    } else {
+        Vec::new()
+    };
+    FontPreflight {
+        id: font.id.clone(),
+        source: font.source.clone(),
+        version: font.version.clone(),
+        sha256: font.sha256.clone(),
+        license_kind: font.license_kind,
+        fs_type,
+        documents,
+        reserved_font_names,
+    }
+}
+
+fn inspect_fs_type(source: &Source<'_>, issues: &mut Vec<Issue>) -> Option<u16> {
+    let id = Some(source.font.id.as_str());
+    match FontRef::from_index(source.bytes, source.font.face).and_then(|font| font.os2()) {
+        Ok(os2) => {
+            let flags = os2.fs_type();
+            if flags != 0 {
+                issues.push(issue(
+                    id,
+                    "embedding_restriction",
+                    format!(
+                        "Review how to preserve the embedding restrictions in fsType 0x{flags:04X}."
+                    ),
+                ));
+            }
+            Some(flags)
+        }
+        Err(error) => {
+            issues.push(issue(
+                id,
+                "embedding_unverified",
+                format!("Could not verify OpenType fsType: {error}"),
+            ));
+            None
+        }
+    }
+}
+
+fn inspect_documents(source: &Source<'_>, issues: &mut Vec<Issue>) -> Vec<PreflightDocument> {
+    let id = Some(source.font.id.as_str());
+    if !source
+        .font
+        .licenses
+        .iter()
+        .any(|document| document.role == DocumentRole::License)
+    {
+        issues.push(issue(
+            id,
+            "license_document_missing",
+            "The edition has no verified license text.",
+        ));
+    }
+    let mut checked = Vec::new();
+    for document in source
+        .font
+        .licenses
+        .iter()
+        .filter(|document| document.role != DocumentRole::Private)
+    {
+        let Some(input) = source
+            .documents
+            .iter()
+            .find(|input| input.path == document.path)
+        else {
+            issues.push(issue(
+                id,
+                "license_document_missing",
+                format!("Missing {}.", document.path.display()),
+            ));
+            continue;
+        };
+        if input.bytes.is_empty() || sha256(input.bytes) != document.sha256 {
+            issues.push(issue(
+                id,
+                "license_document_changed",
+                format!("Bytes do not match {}.", document.path.display()),
+            ));
+            continue;
+        }
+        checked.push(PreflightDocument {
+            path: document.path.clone(),
+            sha256: document.sha256.clone(),
+            role: document.role,
+        });
+    }
+    checked
+}
+
+fn inspect_reserved_names(
+    source: &Source<'_>,
+    family: &str,
+    issues: &mut Vec<Issue>,
+) -> Vec<String> {
+    let id = Some(source.font.id.as_str());
+    let Some(names) = source.reserved_font_names else {
+        issues.push(issue(
+            id,
+            "rfn_unverified",
+            "Review the Reserved Font Name declarations for this edition.",
+        ));
+        return Vec::new();
+    };
+    let family: BTreeSet<_> = words(family).collect();
+    for name in names {
+        let mut reserved = words(name).peekable();
+        if reserved.peek().is_none() {
+            issues.push(issue(
+                id,
+                "rfn_unverified",
+                "A recorded Reserved Font Name is empty.",
+            ));
+        } else if reserved.any(|word| family.contains(&word)) {
+            issues.push(issue(
+                id,
+                "reserved_font_name",
+                format!("The family name uses Reserved Font Name {name:?}."),
+            ));
+        }
+    }
+    names.to_vec()
+}
+
+fn words(name: &str) -> impl Iterator<Item = String> {
+    name.split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+}
+
+fn license_references(kind: LicenseKind) -> Vec<Reference> {
+    match kind {
+        LicenseKind::Ofl11 => vec![
+            Reference {
+                rule: "OFL 1.1 Conditions 2, 3, and 5",
+                url: "https://openfontlicense.org/open-font-license-official-text/",
+            },
+            Reference {
+                rule: "OFL FAQ 3.2 and 5.1–5.8",
+                url: "https://openfontlicense.org/ofl-faq/",
+            },
+        ],
+        LicenseKind::Mit => vec![Reference {
+            rule: "MIT License: copyright and permission notice",
+            url: "https://opensource.org/license/mit",
+        }],
+        _ => Vec::new(),
+    }
+}
+
+fn issue(id: Option<&str>, code: &'static str, message: impl Into<String>) -> Issue {
+    Issue {
+        font_id: id.map(str::to_owned),
+        code,
+        message: message.into(),
+    }
+}
