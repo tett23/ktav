@@ -27,7 +27,7 @@ pub use library::{
     FontSearchEntry, FontSearchResult, InstallResult, Library, PreparedFont, default_state_dir,
 };
 pub use model::{DocumentRole, Error, FontInfo, LicenseDocument, LicenseKind, Origin, Result};
-pub use purpose::{FontPurpose, FontSelection};
+pub use purpose::{FontPurpose, FontSelection, FontSelectionBasis};
 pub use sfnt::{FaceMetadata, read_faces};
 
 use serde::{Deserialize, Serialize};

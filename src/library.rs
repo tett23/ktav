@@ -8,8 +8,8 @@ use crate::license::{self, Format, LicenseReport, Use};
 use crate::local::LocalStore;
 use crate::matching::{Match, resolve, verified_license};
 use crate::{
-    CopyResult, DocumentRole, Error, FontInfo, FontPurpose, FontSelection, LicenseDocument,
-    LicenseKind, Origin, Result, search, sha256,
+    CopyResult, DocumentRole, Error, FontInfo, FontPurpose, FontSelection, FontSelectionBasis,
+    LicenseDocument, LicenseKind, Origin, Result, search, sha256,
 };
 use read_fonts::{FontRef, TableProvider, tables::cmap::CmapIterLimits, types::GlyphId};
 use serde::Serialize;
@@ -41,7 +41,7 @@ pub struct InstallResult {
     pub files: CopyResult,
 }
 
-/// One search row, with project selection independent of file availability.
+/// One font row, with selection independent of file availability.
 #[derive(Clone, Debug, Serialize)]
 pub struct FontSearchEntry {
     #[serde(flatten)]
@@ -49,6 +49,10 @@ pub struct FontSearchEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embedded_license: Option<EmbeddedLicense>,
     pub selection: FontSelection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<FontPurpose>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_basis: Option<FontSelectionBasis>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub license_texts: Vec<String>,
 }
@@ -77,6 +81,8 @@ impl FontSearchEntry {
             font,
             embedded_license,
             selection,
+            purpose: None,
+            selection_basis: None,
             license_texts,
         }
     }
@@ -188,19 +194,33 @@ impl Library {
             match crate::system::fonts(query, license_text) {
                 Ok(system_fonts) => {
                     fonts.extend(system_fonts.into_iter().map(|(font, license)| {
+                        let macos_selection =
+                            if font.available && crate::system::is_macos_bundled(&font.path) {
+                                crate::purpose::macos_search_selection(purpose, license.fs_type)
+                            } else {
+                                None
+                            };
                         let mut entry = FontSearchEntry::new(font, Some(license), Vec::new());
-                        entry.selection = crate::purpose::select(
-                            &entry.font,
-                            entry.embedded_license.as_ref(),
-                            None,
-                            purpose,
-                        );
+                        if let Some(selection) = macos_selection {
+                            entry.selection = selection;
+                            entry.selection_basis = Some(FontSelectionBasis::MacosSla);
+                        } else {
+                            entry.selection = crate::purpose::select(
+                                &entry.font,
+                                entry.embedded_license.as_ref(),
+                                None,
+                                purpose,
+                            );
+                        }
                         entry
                     }))
                 }
                 Err(error) if origin.is_none() => diagnostics.push(error),
                 Err(error) => return Err(error),
             }
+        }
+        for font in &mut fonts {
+            font.purpose = Some(purpose);
         }
         Ok(FontSearchResult { fonts, diagnostics })
     }
@@ -407,7 +427,7 @@ impl Library {
         self.check_licenses_for(format, usage, ids, false)
     }
 
-    /// Performs the same selection as search and adds publication obligations.
+    /// Checks permission and obligations for publication using verified font evidence.
     pub fn check_licenses_for(
         &self,
         format: Format,
@@ -582,7 +602,7 @@ fn search_entry(
     purpose: FontPurpose,
 ) -> FontSearchEntry {
     let mut entry = FontSearchEntry::new(font, None, license_texts);
-    if purpose != FontPurpose::Project {
+    if !purpose.is_local_use() {
         entry.selection = match edition_bytes(catalog, &entry.font) {
             Ok(bytes) => reviewed_selection(
                 catalog,

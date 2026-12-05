@@ -179,6 +179,31 @@ fn row(path: &Path, face: u32, labels: [Option<String>; 3], available: bool) -> 
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn is_macos_bundled(path: &Path) -> bool {
+    is_bundled_file(path, Path::new("/System/Library/Fonts"))
+}
+
+#[cfg(target_os = "macos")]
+fn is_bundled_file(path: &Path, root: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(real_path) = fs::canonicalize(path) else {
+        return false;
+    };
+    if !real_path.starts_with(root) {
+        return false;
+    }
+    let (Ok(file), Ok(directory)) = (fs::metadata(real_path), fs::metadata(root)) else {
+        return false;
+    };
+    file.is_file() && directory.is_dir() && file.dev() == directory.dev()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn is_macos_bundled(_path: &Path) -> bool {
+    false
+}
+
 fn unavailable(message: impl Into<String>) -> Error {
     Error::new("system_fonts_unavailable", message)
 }
@@ -243,6 +268,29 @@ fn platform_paths() -> Result<Vec<PathBuf>> {
 mod tests {
     use super::*;
     use crate::{LicenseKind, LicenseStatus};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adr0019_i2_rejects_paths_outside_the_system_directory() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(directory.path()).unwrap();
+        let root = base.join("Fonts");
+        let outside = base.join("FontsOther");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let bundled = root.join("Bundled.ttf");
+        let user = outside.join("User.ttf");
+        let escaped = root.join("Link.ttf");
+        fs::write(&bundled, b"example").unwrap();
+        fs::write(&user, b"example").unwrap();
+        symlink(&user, &escaped).unwrap();
+        assert!(is_bundled_file(&bundled, &root));
+        assert!(!is_bundled_file(&root, &root));
+        assert!(!is_bundled_file(&user, &root));
+        assert!(!is_bundled_file(&escaped, &root));
+    }
 
     fn font_bytes(records: &[(u16, &str)]) -> Vec<u8> {
         let mut names = Vec::new();

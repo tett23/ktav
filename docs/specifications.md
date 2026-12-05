@@ -50,16 +50,24 @@ OS フォントの ID も指定できる。
 [ADR 0006](adr/0006-report-font-license-requirements.md)、[ADR 0010](adr/0010-assess-additional-font-licenses.md)
 
 検索結果は、ファイルの可用性と指定用途での選択可否を別々に返す。
-`search --for` の値は `project`、`pdf-embed`、`html-bundle`、`epub-bundle`、`compose` である。
+`search --for` の値は `project`、`print`、`pdf-embed`、`html-bundle`、`epub-bundle`、`compose` である。
 用途の既定値は、その端末で参照する `project` である。
+JSON の `purpose` に判定した用途を返す。
 `disabled` には理由コードが付く。
-OS フォントと import は、該当フェイスで確認した埋め込みライセンスを自動判定の根拠にする。
+OS フォントと import は、次の macOS 同梱フォントの例外を除き、該当フェイスで確認した埋め込みライセンスを自動判定の根拠にする。
 登録した参照先は、従来どおりフォントと文書を照合する。[ADR 0018](adr/0018-read-embedded-licenses-for-system-and-imported-fonts.md)
 
 PDF でフォント全体を埋め込むときは、`search --for pdf-embed` または `license check --format pdf --font-use embedded` に `--whole-font` を指定する。
 サブセット化禁止のフラグがあるフェイスは、全体埋め込みを指定した場合にだけ PDF の候補になる。
 埋め込みライセンスの確認と、用途に適用される `fsType` の確認を両方行う。[OpenType の fsType](https://learn.microsoft.com/en-us/typography/opentype/spec/os2#fstype)
 HTML・EPUB の未改変ファイル同梱では、複数フェイスのコレクションは `collection_bundling_unverified` を返す。一件を選択しても、元ファイルを同梱すると他のフェイスも配布に含まれるためである。
+
+macOS の検索では、Core Text が列挙した通常ファイルの実パスが `/System/Library/Fonts` 以下にあり、そのディレクトリと同じファイルシステム上にある場合、macOS の使用許諾契約を根拠に判定する。
+`project` と `print` はその Mac 上での参照、表示、印刷に使える。
+`pdf-embed` は印刷用 PDF のアウトラインのサブセットを対象とし、`fsType` が 0、4、8 のときに選べる。
+`--whole-font` を指定した場合と、`html-bundle` または `epub-bundle` の場合は選べない。
+契約に基づく判定では JSON の `selection_basis` に `macos_sla` を返し、ファイル内の埋め込みライセンスの状態も保持する。
+[ADR 0019](adr/0019-assess-macos-fonts-by-search-purpose.md)
 
 ## Rust ライブラリと Aleph
 
@@ -69,7 +77,8 @@ HTML・EPUB の未改変ファイル同梱では、複数フェイスのコレ�
 CLI は `--state-dir` で同じ管理データの場所を指定できる。
 [ADR 0003](adr/0003-cli-commands.md)、[ADR 0008](adr/0008-aleph-font-integration.md)
 
-出力側は `Library::search_details_for` または `Library::check_licenses_for` で用途を指定し、選んだ項目の ID、SHA-256、フェイス番号を保持する。
+出力側は `Library::check_licenses_for` で出力の用途を確かめ、選んだ項目の ID、SHA-256、フェイス番号を保持する。
+`Library::search_details_for` は macOS の使用許諾契約を根拠にする検索結果も返すため、出力時は `Library::prepare_output_font` で改めて判定する。
 `Library::prepare_output_font` は、出力直前にその版を読み直し、SHA-256 とフェイス番号が選択時の値と一致することを確認する。
 版が変わった場合は `font_changed` を返す。
 用途の判定を通った場合は、検査したフォントのバイト列と、用途に使える添付文書を返す。

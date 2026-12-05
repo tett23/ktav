@@ -1,13 +1,15 @@
 //! Selection rules for a specific use of a font edition.
 
 use crate::{DocumentRole, EmbeddedLicense, EmbeddingFlags, FontInfo, LicenseKind, Origin};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum FontPurpose {
     /// Reference the font in a project on this device.
     #[default]
     Project,
+    /// Display or print on this device.
+    Print,
     /// Embed into a PDF, using the whole font only when explicitly selected.
     PdfEmbed { whole_font: bool },
     /// Include the unmodified font with an HTML output.
@@ -16,6 +18,37 @@ pub enum FontPurpose {
     EpubBundle,
     /// Use the font as a source for a derived composite font.
     Compose,
+}
+
+impl FontPurpose {
+    /// The command-line name of this use.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Print => "print",
+            Self::PdfEmbed { .. } => "pdf-embed",
+            Self::HtmlBundle => "html-bundle",
+            Self::EpubBundle => "epub-bundle",
+            Self::Compose => "compose",
+        }
+    }
+
+    pub(crate) fn is_local_use(self) -> bool {
+        matches!(self, Self::Project | Self::Print)
+    }
+}
+
+impl Serialize for FontPurpose {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
+/// The system agreement used to select a font for a particular search purpose.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontSelectionBasis {
+    MacosSla,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -47,7 +80,7 @@ pub(crate) fn select(
         };
         kind
     };
-    if purpose == FontPurpose::Project {
+    if purpose.is_local_use() {
         return FontSelection::Enabled;
     }
     if purpose == FontPurpose::Compose {
@@ -100,6 +133,27 @@ pub(crate) fn select(
     FontSelection::Enabled
 }
 
+/// Applies the macOS search rules to a font already identified as bundled.
+pub(crate) fn macos_search_selection(
+    purpose: FontPurpose,
+    flags: EmbeddingFlags,
+) -> Option<FontSelection> {
+    let reason = match purpose {
+        FontPurpose::Compose => return None,
+        FontPurpose::Project | FontPurpose::Print => return Some(FontSelection::Enabled),
+        FontPurpose::HtmlBundle | FontPurpose::EpubBundle => "macos_font_bundling_restricted",
+        FontPurpose::PdfEmbed { whole_font: true } => "macos_pdf_subset_required",
+        FontPurpose::PdfEmbed { whole_font: false } => match flags {
+            EmbeddingFlags::Value(0 | 4 | 8) => return Some(FontSelection::Enabled),
+            EmbeddingFlags::Value(value) if value & 0x0200 != 0 => "embedding_bitmaps_only",
+            EmbeddingFlags::Value(value) if value & 0x0100 != 0 => "embedding_no_subsetting",
+            EmbeddingFlags::Value(2) => "embedding_restricted",
+            _ => "embedding_unverified",
+        },
+    };
+    Some(FontSelection::Disabled(reason.to_owned()))
+}
+
 pub(crate) fn is_bundle(purpose: FontPurpose) -> bool {
     matches!(purpose, FontPurpose::HtmlBundle | FontPurpose::EpubBundle)
 }
@@ -150,6 +204,41 @@ pub(crate) fn metrics(bytes: &[u8], face: u32) -> Option<(u16, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adr0019_i3_a2_macos_pdf_selection_requires_explicit_subset_permission() {
+        let subset = FontPurpose::PdfEmbed { whole_font: false };
+        for flags in [0, 4, 8] {
+            assert_eq!(
+                macos_search_selection(subset, EmbeddingFlags::Value(flags)),
+                Some(FontSelection::Enabled)
+            );
+        }
+        for (flags, reason) in [
+            (EmbeddingFlags::Value(2), "embedding_restricted"),
+            (EmbeddingFlags::Value(12), "embedding_unverified"),
+            (EmbeddingFlags::Value(0x0108), "embedding_no_subsetting"),
+            (EmbeddingFlags::Value(0x0200), "embedding_bitmaps_only"),
+            (EmbeddingFlags::Missing, "embedding_unverified"),
+            (EmbeddingFlags::Unreadable, "embedding_unverified"),
+        ] {
+            assert_eq!(
+                macos_search_selection(subset, flags),
+                Some(FontSelection::Disabled(reason.into()))
+            );
+        }
+        assert_eq!(
+            macos_search_selection(
+                FontPurpose::PdfEmbed { whole_font: true },
+                EmbeddingFlags::Value(0)
+            ),
+            Some(FontSelection::Disabled("macos_pdf_subset_required".into()))
+        );
+        assert_eq!(
+            macos_search_selection(FontPurpose::Compose, EmbeddingFlags::Value(0)),
+            None
+        );
+    }
 
     #[test]
     fn adr0018_i3_embedding_bits_account_for_the_os2_version() {

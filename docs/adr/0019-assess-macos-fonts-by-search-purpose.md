@@ -1,6 +1,6 @@
 # ADR 0019: macOS 同梱フォントを検索時に用途別に判定する
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
