@@ -12,6 +12,9 @@ jobs:
   adr:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      rust_required: ${{ steps.rust.outputs.required }}
+      elapsed_seconds: ${{ steps.budget.outputs.elapsed_seconds }}
     steps:
       - name: Start CI timer
         run: printf 'KTAV_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
@@ -38,15 +41,17 @@ jobs:
           fi
 
           changes="$RUNNER_TEMP/ktav-changed-files"
-          if git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-            git diff --name-only --no-renames -z "$BASE_SHA" HEAD > "$changes"
-          else
-            git ls-files -z > "$changes"
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null ||
+             ! git diff --name-only --no-renames -z "$BASE_SHA" HEAD > "$changes" ||
+             [[ ! -s "$changes" ]]; then
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           while IFS= read -r -d '' path; do
+            # Rust tests include the root LICENSE file.
             case "$path" in
-              README|README.*|CONTRIBUTING|CONTRIBUTING.*|LICENSE|LICENSE.*)
+              README|README.*|CONTRIBUTING|CONTRIBUTING.*|LICENSE.*)
                 continue ;;
               docs/adr/*|docs/audit/*|docs/audits/*|docs/benchmark/*|docs/benchmarks/*|docs/research/*)
                 continue ;;
@@ -58,17 +63,41 @@ jobs:
           done < "$changes"
 
           echo 'required=false' >> "$GITHUB_OUTPUT"
+      - name: Check out budget checker
+        id: budget_tool
+        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tett23/dotfiles
+          ref: 369d62ff112cc6bbc49513e22cd4bafa60c0a907
+          path: .dotfiles
+          persist-credentials: false
+      - name: Check CI budget
+        id: budget
+        if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
+        run: sh bin/check-ci-budget
+
+  rust:
+    needs: adr
+    if: needs.adr.outputs.rust_required == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      KTAV_CI_PREVIOUS_SECONDS: ${{ needs.adr.outputs.elapsed_seconds }}
+    steps:
+      - name: Start CI timer
+        run: printf 'KTAV_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: project
+        with:
+          persist-credentials: false
       - name: Set up Rust
-        if: steps.rust.outputs.required == 'true'
         run: rustup toolchain install stable --profile minimal --component rustfmt
       - name: Check Rust formatting
-        if: steps.rust.outputs.required == 'true'
         run: cargo +stable fmt --all -- --check
       - name: Build Rust targets
-        if: steps.rust.outputs.required == 'true'
         run: cargo +stable build --workspace --locked --all-targets
       - name: Run Rust tests
-        if: steps.rust.outputs.required == 'true'
         run: cargo +stable test --workspace --locked --all-targets
       - name: Check out budget checker
         id: budget_tool
@@ -81,17 +110,4 @@ jobs:
           persist-credentials: false
       - name: Check CI budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
-        run: |
-          results="$RUNNER_TEMP/ktav-budget-results"
-          .dotfiles/bin/budget-check --measure-to "$results" docs/budgets.md
-          awk -F "$(printf '\037')" '
-            NR == 1 { next }
-            $1 == "R" && NF == 8 && $4 == "<=" {
-              rows++
-              printf "%s: %s <= %s (%s)\n", $2, $8, $5, $3
-              if ($8 + 0 > $5 + 0) failed = 1
-              next
-            }
-            { failed = 1 }
-            END { exit (failed || rows != 1) }
-          ' "$results"
+        run: sh bin/check-ci-budget

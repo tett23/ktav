@@ -1,6 +1,6 @@
 # ADR 0009: GitHub Actions の CI を 300 秒以内に実行する
 
-Status: accepted
+Status: superseded [{"part":null,"by":["docs/adr/0013-separate-adr-and-rust-ci.md"]}]
 
 ## 文脈
 
