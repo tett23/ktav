@@ -607,7 +607,7 @@ fn adr0006_a1_a3_adr0010_a1_license_cli_reports_documents_and_checks() {
     let state = temp.path().join("state");
     let file = write_font(temp.path(), "Sample.ttf", "Licensed Font");
     install_fixture(&state, &fs::read(file).unwrap(), b"MIT fixture terms");
-    let fonts = json(&state, &["search"]);
+    let fonts = json(&state, &["search", "--source", "catalog"]);
     let id = fonts[0]["id"].as_str().unwrap();
     for format in ["html", "epub"] {
         let report = json(
@@ -671,7 +671,7 @@ fn adr0003_i1_i2_i4_a1_copy_uses_the_selected_version_and_destination() {
     let state = root.join("state");
     fs::create_dir(&state).unwrap();
 
-    let source = write_font(root, "Sample.ttf", "Same Family");
+    let source = write_font(root, "Sample.ttf", "Ktav Fixture Same Family");
     let catalog_font = fs::read(&source).unwrap();
     let license = b"Copyright Example Authors.\nMIT fixture.\n";
     install_fixture(&state, &catalog_font, license);
@@ -680,11 +680,17 @@ fn adr0003_i1_i2_i4_a1_copy_uses_the_selected_version_and_destination() {
     fs::write(&source, local_font).unwrap();
     json(&state, &["local", "register", source.to_str().unwrap()]);
 
-    let matching = json(&state, &["search", "same"]);
+    let matching = json(&state, &["search", "Ktav Fixture Same Family"]);
     let library = Library::open(&state).unwrap();
     assert_eq!(
         matching,
-        serde_json::to_value(library.search(Some("same"), None).unwrap()).unwrap()
+        serde_json::to_value(
+            library
+                .search_details(Some("Ktav Fixture Same Family"), None, false)
+                .unwrap()
+                .fonts
+        )
+        .unwrap()
     );
     assert_eq!(matching.as_array().unwrap().len(), 2);
     let catalog = json(&state, &["search", "--source", "catalog"]);
@@ -738,4 +744,44 @@ fn adr0003_i1_i2_i4_a1_copy_uses_the_selected_version_and_destination() {
     let error: ktav_fonts::Error = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error.code, "conflict");
     assert_eq!(fs::read(copied).unwrap(), b"conflicting local file");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn adr0018_a1_system_search_includes_platform_fonts_by_default() {
+    let directory = tempfile::tempdir().unwrap();
+    let system = json(
+        directory.path(),
+        &["search", "--source", "system", "Helvetica"],
+    );
+    let items = system.as_array().unwrap();
+    assert!(!items.is_empty());
+    assert!(items.iter().all(|item| item["origin"] == "system"));
+    assert!(
+        items
+            .iter()
+            .all(|item| item["embedded_license"]["status"].is_string())
+    );
+    let combined = json(directory.path(), &["search", "Helvetica"]);
+    assert_eq!(combined, system);
+}
+
+#[test]
+fn adr0018_a1_a2_import_filter_retains_existing_local_search_and_embedded_status() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_font(directory.path(), "fixture.ttf", "Ktav Imported Fixture");
+    let state = directory.path().join("state");
+    let imported = json(&state, &["import", path.to_str().unwrap()]);
+    let id = &imported[0]["id"];
+    let imports = json(&state, &["search", "--source", "import", "--license-text"]);
+    let local = json(&state, &["search", "--source", "local"]);
+    assert_eq!(imports, local);
+    assert_eq!(imports.as_array().unwrap().len(), 1);
+    assert_eq!(&imports[0]["id"], id);
+    assert_eq!(imports[0]["embedded_license"]["status"], "missing");
+    assert_eq!(imports[0]["selection"]["status"], "disabled");
+    assert_eq!(
+        imports[0]["selection"]["reason"],
+        "embedded_license_missing"
+    );
 }

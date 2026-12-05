@@ -23,6 +23,10 @@
 カタログ、利用者の取り込み、プロジェクトへコピーしたファイルはそれぞれの場所に残る。
 [ADR 0004](adr/0004-fetch-and-cache-fonts.md)
 
+OS フォントの検索は [ADR 0018](adr/0018-read-embedded-licenses-for-system-and-imported-fonts.md) に従う。`ktav search` はカタログ、登録、import、OS の四つの出所を検索する。`--source system` は macOS の Core Text と Linux の Fontconfig が返したフォントを読み取る。`--source import` は import のみに絞り、`--source local` は登録と import を含む。OS の列挙に失敗した場合、全出所の検索は取得できた一覧を返し、標準エラーに診断を出す。
+
+検索結果にはファイルの可用性とプロジェクトでの選択可否を示す。OS と import では、sofel で各フェイスの埋め込みライセンスを読み取って状態と URL を返す。`--license-text` を指定するとライセンス本文と著作権表示も返す。`show` では OS と import の個別の根拠を確認できる。
+
 ## 手元のフォント
 
 `ktav local register PATH` は、元の場所を参照してファイルまたはフォルダを登録する。

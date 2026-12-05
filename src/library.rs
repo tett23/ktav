@@ -2,6 +2,7 @@ use crate::cache::{Cache, FetchResult};
 use crate::catalog::Catalog;
 use crate::compose::{self, CharacterClass, PreflightReport, Recipe, Source, SourceDocument};
 use crate::compose_ttf::{self, Allocation, Export};
+use crate::embedded_license::EmbeddedLicense;
 use crate::imports::Imports;
 use crate::license::{self, Format, LicenseReport, Use};
 use crate::local::LocalStore;
@@ -37,6 +38,62 @@ pub struct InstallResult {
     pub files: CopyResult,
 }
 
+/// One search row, with project selection independent of file availability.
+#[derive(Clone, Debug, Serialize)]
+pub struct FontSearchEntry {
+    #[serde(flatten)]
+    pub font: FontInfo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedded_license: Option<EmbeddedLicense>,
+    pub selection: FontSelection,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub license_texts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[serde(tag = "status", content = "reason")]
+pub enum FontSelection {
+    Enabled,
+    Disabled(String),
+}
+
+/// Results from all retrieved sources. System enumeration can emit a diagnostic
+/// without discarding results from the catalog or the local library.
+#[derive(Clone, Debug)]
+pub struct FontSearchResult {
+    pub fonts: Vec<FontSearchEntry>,
+    pub diagnostics: Vec<Error>,
+}
+
+impl FontSearchEntry {
+    fn new(
+        font: FontInfo,
+        embedded_license: Option<EmbeddedLicense>,
+        license_texts: Vec<String>,
+    ) -> Self {
+        let selection = if !font.available {
+            FontSelection::Disabled("font_unavailable".into())
+        } else if let Some(embedded) = &embedded_license {
+            if embedded.kind.is_some() {
+                FontSelection::Enabled
+            } else {
+                FontSelection::Disabled(format!("embedded_license_{}", embedded.status.name()))
+            }
+        } else if font.license_unconfirmed || font.license_kind.is_none() {
+            FontSelection::Disabled("license_unconfirmed".into())
+        } else {
+            FontSelection::Enabled
+        };
+        Self {
+            font,
+            embedded_license,
+            selection,
+            license_texts,
+        }
+    }
+}
+
 impl Library {
     pub fn open(state_dir: &Path) -> Result<Self> {
         Ok(Self {
@@ -63,18 +120,80 @@ impl Library {
     }
 
     pub fn search(&self, query: Option<&str>, origin: Option<Origin>) -> Result<Vec<FontInfo>> {
+        Ok(self
+            .search_details(query, origin, false)?
+            .fonts
+            .into_iter()
+            .map(|entry| entry.font)
+            .collect())
+    }
+
+    /// Search every requested font source and report unavailable system enumeration.
+    pub fn search_details(
+        &self,
+        query: Option<&str>,
+        origin: Option<Origin>,
+        license_text: bool,
+    ) -> Result<FontSearchResult> {
         let mut fonts = Vec::new();
         if matches!(origin, None | Some(Origin::Catalog)) {
-            fonts.extend_from_slice(Catalog::open(&self.state_dir)?.fonts());
+            let catalog = Catalog::open(&self.state_dir)?;
+            for font in search(catalog.fonts(), query, origin) {
+                let license_texts = catalog_license_texts(&catalog, font, license_text)?;
+                fonts.push(FontSearchEntry::new(font.clone(), None, license_texts));
+            }
         }
-        if origin != Some(Origin::Catalog) {
-            fonts.extend(self.local.fonts()?);
-            fonts.extend(self.imports.fonts()?);
+        if matches!(origin, None | Some(Origin::Local)) {
+            let local = self.local.fonts()?;
+            fonts.extend(
+                search(&local, query, origin)
+                    .into_iter()
+                    .cloned()
+                    .map(|font| FontSearchEntry::new(font, None, Vec::new())),
+            );
         }
-        Ok(search(&fonts, query, origin).into_iter().cloned().collect())
+        if matches!(origin, None | Some(Origin::Local | Origin::Import)) {
+            let imports = self.imports.fonts()?;
+            fonts.extend(
+                search(&imports, query, origin)
+                    .into_iter()
+                    .cloned()
+                    .map(|font| {
+                        let license = EmbeddedLicense::from_font(&font, license_text);
+                        FontSearchEntry::new(font, Some(license), Vec::new())
+                    }),
+            );
+        }
+        let mut diagnostics = Vec::new();
+        if matches!(origin, None | Some(Origin::System)) {
+            match crate::system::fonts(query, license_text) {
+                Ok(system_fonts) => {
+                    fonts.extend(system_fonts.into_iter().map(|(font, license)| {
+                        FontSearchEntry::new(font, Some(license), Vec::new())
+                    }))
+                }
+                Err(error) if origin.is_none() => diagnostics.push(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(FontSearchResult { fonts, diagnostics })
+    }
+
+    /// Inspect the precise font edition and include the embedded text on system and imported fonts.
+    pub fn font_details(&self, id: &str) -> Result<FontSearchEntry> {
+        if id.starts_with("system-") {
+            return system_font(id, true);
+        }
+        let font = self.font(id)?;
+        let embedded =
+            (font.origin == Origin::Import).then(|| EmbeddedLicense::from_font(&font, true));
+        Ok(FontSearchEntry::new(font, embedded, Vec::new()))
     }
 
     pub fn font(&self, id: &str) -> Result<FontInfo> {
+        if id.starts_with("system-") {
+            return Ok(system_font(id, false)?.font);
+        }
         if id.starts_with("import-") {
             return self.imports.font(id);
         }
@@ -299,6 +418,29 @@ impl Library {
         }
         Ok(license::check(format, usage, &fonts))
     }
+}
+
+fn system_font(id: &str, license_text: bool) -> Result<FontSearchEntry> {
+    crate::system::fonts(None, license_text)?
+        .into_iter()
+        .find(|(font, _)| font.id == id)
+        .map(|(font, license)| FontSearchEntry::new(font, Some(license), Vec::new()))
+        .ok_or_else(|| Error::new("unknown_system_font", format!("Unknown system font: {id}")))
+}
+
+fn catalog_license_texts(catalog: &Catalog, font: &FontInfo, include: bool) -> Result<Vec<String>> {
+    if !include {
+        return Ok(Vec::new());
+    }
+    font.licenses
+        .iter()
+        .filter(|document| document.role == DocumentRole::License)
+        .map(|document| {
+            let bytes = catalog.bytes(&document.path)?;
+            String::from_utf8(bytes)
+                .map_err(|error| Error::new("license_text_unreadable", error.to_string()))
+        })
+        .collect()
 }
 
 struct ManagedSource {

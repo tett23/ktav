@@ -1,6 +1,7 @@
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use ktav_fonts::{
-    CopyResult, Error, FontInfo, Library, LicenseKind, Origin, Result, catalog,
+    CopyResult, EmbeddedText, Error, FontInfo, FontSearchEntry, FontSelection, Library,
+    LicenseKind, Origin, Result, catalog,
     compose::Recipe,
     default_state_dir,
     license::{Format, LicenseReport, Use},
@@ -29,11 +30,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Search the catalog and registered fonts.
+    /// Search catalog, registered, imported and system fonts.
     Search {
         query: Option<String>,
         #[arg(long, value_enum)]
         source: Option<Source>,
+        /// Include the available license body in each result.
+        #[arg(long)]
+        license_text: bool,
     },
     /// Show details and license documents for a font.
     Show {
@@ -91,6 +95,8 @@ enum Command {
 enum Source {
     Catalog,
     Local,
+    Import,
+    System,
 }
 
 impl From<Source> for Origin {
@@ -98,6 +104,8 @@ impl From<Source> for Origin {
         match source {
             Source::Catalog => Self::Catalog,
             Source::Local => Self::Local,
+            Source::Import => Self::Import,
+            Source::System => Self::System,
         }
     }
 }
@@ -235,11 +243,23 @@ fn execute(cli: Cli) -> Result<()> {
     let json = cli.json;
 
     match cli.command {
-        Command::Search { query, source } => {
-            let fonts = library.search(query.as_deref(), source.map(Origin::from))?;
-            emit(json, &fonts, |fonts| display_fonts(fonts))
+        Command::Search {
+            query,
+            source,
+            license_text,
+        } => {
+            let result =
+                library.search_details(query.as_deref(), source.map(Origin::from), license_text)?;
+            for warning in result.diagnostics {
+                if json {
+                    writeln!(io::stderr().lock(), "{}", serde_json::to_string(&warning)?)?;
+                } else {
+                    writeln!(io::stderr().lock(), "Warning: {}", warning.message)?;
+                }
+            }
+            emit(json, &result.fonts, |fonts| display_search(fonts))
         }
-        Command::Show { font } => emit(json, &library.font(&font)?, display_font),
+        Command::Show { font } => emit(json, &library.font_details(&font)?, display_font_details),
         Command::Copy {
             font,
             to,
@@ -358,6 +378,77 @@ fn display_fonts(fonts: &[FontInfo]) -> String {
         .join("\n")
 }
 
+fn display_search(entries: &[FontSearchEntry]) -> String {
+    if entries.is_empty() {
+        return "No matching fonts.".into();
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let mut text = format!(
+                "{}\t{}\t{}\t{}\t{}",
+                entry.font.id,
+                entry.font.family,
+                entry.font.style,
+                origin_name(entry.font.origin),
+                selection_label(&entry.selection)
+            );
+            append_license_details(&mut text, entry);
+            text
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn display_font_details(entry: &FontSearchEntry) -> String {
+    let mut text = display_font(&entry.font);
+    let _ = write!(text, "\nSelection: {}", selection_label(&entry.selection));
+    append_license_details(&mut text, entry);
+    text
+}
+
+fn selection_label(selection: &FontSelection) -> String {
+    match selection {
+        FontSelection::Enabled => "enabled".into(),
+        FontSelection::Disabled(reason) => format!("disabled ({reason})"),
+    }
+}
+
+fn append_license_details(text: &mut String, entry: &FontSearchEntry) {
+    if let Some(embedded) = &entry.embedded_license {
+        let _ = write!(text, "\nEmbedded license: {}", embedded.status.name());
+        if let Some(kind) = embedded.kind {
+            let _ = write!(text, " ({})", license_kind_label(kind));
+        }
+        for (label, records) in [
+            ("License URL", &embedded.url),
+            ("Copyright", &embedded.copyright),
+            ("License text", &embedded.description),
+        ] {
+            for record in records {
+                if let EmbeddedText::Decoded(value) = &record.text {
+                    let _ = write!(text, "\n{label}: {value}");
+                }
+            }
+        }
+    } else if let Some(kind) = entry.font.license_kind {
+        let _ = write!(text, "\nLicense: {}", license_kind_label(kind));
+    }
+    for license in &entry.license_texts {
+        let _ = write!(text, "\nLicense text: {license}");
+    }
+}
+
+fn license_kind_label(kind: LicenseKind) -> &'static str {
+    match kind {
+        LicenseKind::Ofl11 => "SIL Open Font License 1.1",
+        LicenseKind::Mit => "MIT",
+        LicenseKind::Apache20 => "Apache 2.0",
+        LicenseKind::Ipa10 => "IPA Font License 1.0",
+        LicenseKind::Other => "other",
+    }
+}
+
 fn display_font(font: &FontInfo) -> String {
     let origin = origin_name(font.origin);
     let mut lines = vec![
@@ -382,11 +473,7 @@ fn display_font(font: &FontInfo) -> String {
     }
     let license = match (font.license_unconfirmed, font.license_kind) {
         (true, _) | (false, None) => "unconfirmed",
-        (false, Some(LicenseKind::Ofl11)) => "SIL Open Font License 1.1",
-        (false, Some(LicenseKind::Mit)) => "MIT",
-        (false, Some(LicenseKind::Apache20)) => "Apache 2.0",
-        (false, Some(LicenseKind::Ipa10)) => "IPA Font License 1.0",
-        (false, Some(LicenseKind::Other)) => "other",
+        (false, Some(kind)) => license_kind_label(kind),
     };
     lines.push(format!("License: {license}"));
     lines.extend(
@@ -402,6 +489,7 @@ fn origin_name(origin: Origin) -> &'static str {
         Origin::Catalog => "catalog",
         Origin::Local => "local",
         Origin::Import => "import",
+        Origin::System => "system",
     }
 }
 
