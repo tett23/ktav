@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod catalog;
+pub mod imports;
 pub mod local;
 mod model;
 mod sfnt;
