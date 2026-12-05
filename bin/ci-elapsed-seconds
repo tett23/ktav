@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+case ${KTAV_CI_STARTED_AT:-} in
+  ''|*[!0-9]*) exit 1 ;;
+esac
+
+now=$(date +%s)
+[ "$now" -ge "$KTAV_CI_STARTED_AT" ] || exit 1
+printf '%s\n' "$((now - KTAV_CI_STARTED_AT))"
