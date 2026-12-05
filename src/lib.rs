@@ -16,6 +16,7 @@ pub mod license;
 pub mod local;
 pub mod matching;
 mod model;
+pub mod permissions;
 mod purpose;
 mod sfnt;
 mod system;

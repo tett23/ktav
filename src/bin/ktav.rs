@@ -6,6 +6,7 @@ use ktav_fonts::{
     default_state_dir,
     license::{Format, LicenseReport, Use},
     local::Registration,
+    permissions::{self, Permission, PermissionUse, ProjectFont},
 };
 use serde::Serialize;
 use std::{
@@ -203,7 +204,70 @@ enum LicenseCommand {
         whole_font: bool,
         #[arg(value_name = "FONT_ID")]
         fonts: Vec<String>,
+        #[arg(long, requires_all = ["font_path", "face", "sha256"])]
+        project: Option<PathBuf>,
+        #[arg(long, requires = "project")]
+        font_path: Option<PathBuf>,
+        #[arg(long, requires = "project")]
+        face: Option<u32>,
+        #[arg(long, requires = "project")]
+        sha256: Option<String>,
     },
+    /// Add, list, or revoke a permission in a Golem workspace.
+    #[command(subcommand)]
+    Permission(PermissionCommand),
+}
+
+#[derive(Subcommand)]
+enum PermissionCommand {
+    /// Save an individually confirmed permission for a single edition and use.
+    Add {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        font_path: PathBuf,
+        #[arg(long)]
+        face: u32,
+        #[arg(long)]
+        sha256: String,
+        #[arg(long, value_enum)]
+        purpose: OutputPurpose,
+        #[arg(long)]
+        basis: String,
+        #[arg(long = "document")]
+        documents: Vec<PathBuf>,
+    },
+    /// Show the permissions recorded in this workspace.
+    List {
+        #[arg(long)]
+        project: PathBuf,
+    },
+    /// Remove an existing permission by its ID.
+    Revoke {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        id: String,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OutputPurpose {
+    PdfSubset,
+    PdfWhole,
+    HtmlBundle,
+    EpubBundle,
+}
+
+impl From<OutputPurpose> for PermissionUse {
+    fn from(purpose: OutputPurpose) -> Self {
+        match purpose {
+            OutputPurpose::PdfSubset => Self::PdfSubset,
+            OutputPurpose::PdfWhole => Self::PdfWhole,
+            OutputPurpose::HtmlBundle => Self::HtmlBundle,
+            OutputPurpose::EpubBundle => Self::EpubBundle,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -243,10 +307,14 @@ impl From<FontUse> for Use {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Command::License(LicenseCommand::Check {
-        font_use, fonts, ..
+        font_use,
+        fonts,
+        project,
+        ..
     }) = &cli.command
         && !matches!(font_use, FontUse::Generic)
         && fonts.is_empty()
+        && project.is_none()
     {
         Cli::command()
             .error(
@@ -349,11 +417,39 @@ fn execute(cli: Cli) -> Result<()> {
             font_use,
             whole_font,
             fonts,
-        }) => emit(
-            json,
-            &library.check_licenses_for(format.into(), font_use.into(), &fonts, whole_font)?,
-            display_license_report,
-        ),
+            project,
+            font_path,
+            face,
+            sha256,
+        }) => {
+            let report = if let Some(project) = project {
+                if fonts.len() > 1 {
+                    return Err(Error::new(
+                        "invalid_font_use",
+                        "Choose at most one FONT_ID in project mode.",
+                    ));
+                }
+                let expected = ProjectFont {
+                    path: font_path.expect("clap requires --font-path"),
+                    face: face.expect("clap requires --face"),
+                    sha256: sha256.expect("clap requires --sha256"),
+                };
+                let purpose =
+                    PermissionUse::from_output(format.into(), font_use.into(), whole_font)?;
+                library.check_project_license(
+                    &project,
+                    &expected,
+                    purpose,
+                    fonts.first().map(String::as_str),
+                )?
+            } else {
+                library.check_licenses_for(format.into(), font_use.into(), &fonts, whole_font)?
+            };
+            emit(json, &report, display_license_report)
+        }
+        Command::License(LicenseCommand::Permission(command)) => {
+            execute_permission(&library, command, json)
+        }
         Command::Compose { recipe, to } => {
             let settings =
                 Recipe::parse(&std::fs::read_to_string(&recipe)?).map_err(|mut error| {
@@ -365,6 +461,62 @@ fn execute(cli: Cli) -> Result<()> {
             })
         }
     }
+}
+
+fn execute_permission(library: &Library, command: PermissionCommand, json: bool) -> Result<()> {
+    match command {
+        PermissionCommand::Add {
+            project,
+            font_path,
+            face,
+            sha256,
+            purpose,
+            basis,
+            documents,
+        } => {
+            let font = ProjectFont {
+                path: font_path,
+                face,
+                sha256,
+            };
+            emit(
+                json,
+                &library.add_project_permission(
+                    &project,
+                    &font,
+                    purpose.into(),
+                    &basis,
+                    &documents,
+                )?,
+                display_permission,
+            )
+        }
+        PermissionCommand::List { project } => emit(json, &permissions::list(&project)?, |rows| {
+            if rows.is_empty() {
+                return "No project font permissions.".to_owned();
+            }
+            rows.iter()
+                .map(display_permission)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }),
+        PermissionCommand::Revoke { project, id } => {
+            emit(json, &permissions::revoke(&project, &id)?, |record| {
+                format!("Removed {}", display_permission(record))
+            })
+        }
+    }
+}
+
+fn display_permission(record: &Permission) -> String {
+    format!(
+        "{}  {} face {} ({:?})  {}",
+        record.id,
+        record.font.path.display(),
+        record.font.face,
+        record.purpose,
+        record.basis
+    )
 }
 
 fn execute_local(library: &Library, command: LocalCommand, json: bool) -> Result<()> {
@@ -583,6 +735,9 @@ fn display_license_report(report: &LicenseReport) -> String {
         }
         if font.selection_basis == Some(FontSelectionBasis::MacosSla) {
             lines.push("  Selection basis: macos_sla".into());
+        }
+        if let Some(id) = &font.manual_permission_id {
+            lines.push(format!("  Project permission: {id}"));
         }
         for reference in &font.references {
             lines.push(format!("  {} — {}", reference.rule, reference.url));

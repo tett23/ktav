@@ -1,6 +1,6 @@
 # ADR 0022: フォント単位の出力許可を保存して用途別に照合する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

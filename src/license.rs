@@ -52,6 +52,8 @@ pub struct RequiredDocument {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct FontReport {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
     pub sha256: String,
     pub face: u32,
     pub available: bool,
@@ -68,6 +70,9 @@ pub struct FontReport {
     pub selection: Option<FontSelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection_basis: Option<FontSelectionBasis>,
+    pub manual_confirmation_eligible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual_permission_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -129,6 +134,7 @@ fn aggregate_status(fonts: &[FontReport], supported: bool) -> Status {
 fn assess(font: &FontInfo, usage: Use, supported: bool) -> FontReport {
     let mut report = FontReport {
         id: font.id.clone(),
+        path: None,
         sha256: font.sha256.clone(),
         face: font.face,
         available: font.available,
@@ -143,6 +149,8 @@ fn assess(font: &FontInfo, usage: Use, supported: bool) -> FontReport {
         body_credit_required: None,
         selection: None,
         selection_basis: None,
+        manual_confirmation_eligible: false,
+        manual_permission_id: None,
     };
     if !supported {
         return review(report, "Review how this output includes its font files.");
@@ -295,6 +303,7 @@ pub(crate) struct OutputDecision {
     pub selection: Option<FontSelection>,
     pub selection_basis: Option<FontSelectionBasis>,
     pub attachment: Option<(PathBuf, Vec<u8>)>,
+    pub manual_confirmation_eligible: bool,
 }
 
 pub(crate) fn set_selections(report: &mut LicenseReport, decisions: Vec<OutputDecision>) {
@@ -304,6 +313,7 @@ pub(crate) fn set_selections(report: &mut LicenseReport, decisions: Vec<OutputDe
             selection,
             selection_basis,
             attachment,
+            manual_confirmation_eligible,
         },
     ) in report.fonts.iter_mut().zip(decisions)
     {
@@ -323,12 +333,48 @@ pub(crate) fn set_selections(report: &mut LicenseReport, decisions: Vec<OutputDe
         }
         font.selection = selection;
         font.selection_basis = selection_basis;
+        font.manual_confirmation_eligible = manual_confirmation_eligible;
         if let Some((path, bytes)) = attachment
             && let Some(doc) = font.documents.iter_mut().find(|doc| doc.path == path)
         {
             doc.text = String::from_utf8(bytes).ok();
         }
     }
+    refresh_summary(report);
+}
+
+pub(crate) fn apply_manual_permission(
+    report: &mut LicenseReport,
+    permission: &crate::permissions::Permission,
+) {
+    let row = &mut report.fonts[0];
+    row.selection = Some(FontSelection::Enabled);
+    row.selection_basis = Some(FontSelectionBasis::ManualPermission);
+    row.manual_permission_id = Some(permission.id.clone());
+    row.reason = None;
+    row.body_credit_required = Some(false);
+    row.documents = permission
+        .documents
+        .iter()
+        .map(|document| RequiredDocument {
+            path: document.path.clone(),
+            sha256: document.sha256.clone(),
+            role: DocumentRole::License,
+            font_ids: vec![row.id.clone()],
+            required: true,
+            text: None,
+        })
+        .collect();
+    row.status = if row.documents.is_empty() {
+        Status::None
+    } else {
+        Status::Required
+    };
+    report.status = row.status;
+    report.documents = row.documents.clone();
+}
+
+fn refresh_summary(report: &mut LicenseReport) {
     report.status = aggregate_status(&report.fonts, supported_use(report.format, report.usage));
     report.documents = group_documents(&report.fonts);
 }
