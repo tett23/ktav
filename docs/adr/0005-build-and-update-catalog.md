@@ -1,6 +1,6 @@
 # ADR 0005: 配布元と版を固定してカタログを作成、更新する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

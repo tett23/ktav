@@ -9,6 +9,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Error {
     pub code: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_id: Option<String>,
 }
 
 impl Error {
@@ -16,6 +20,8 @@ impl Error {
         Self {
             code: code.into(),
             message: message.into(),
+            path: None,
+            font_id: None,
         }
     }
 }
