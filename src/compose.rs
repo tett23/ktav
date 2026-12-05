@@ -1,5 +1,7 @@
 //! Composite font recipes and checks for redistribution of derived fonts.
 
+mod indesign_2027;
+
 use crate::{DocumentRole, Error, FontInfo, LicenseKind, Result, license::Reference, sha256};
 use read_fonts::{FontRef, TableProvider};
 use serde::{Deserialize, Serialize};
@@ -21,15 +23,7 @@ pub enum CharacterClass {
 impl CharacterClass {
     /// Looks up characters measured in InDesign 2027 (22.0.0.104).
     pub fn from_indesign_2027(character: char) -> Option<Self> {
-        Some(match character {
-            '漢' | '々' | 'ｧ' | '\u{ff9e}' | '\u{3099}' | '一' => Self::Kanji,
-            'あ' | 'ア' | 'ー' => Self::Kana,
-            '「' | '」' | '、' | '。' | '！' | '—' => Self::FullwidthPunctuation,
-            'Ａ' | '０' | '＃' | '＄' | '゛' | 'α' | '−' => Self::FullwidthSymbols,
-            'A' | '!' | '$' | '%' | 'é' => Self::HalfwidthLatin,
-            '0' => Self::HalfwidthDigits,
-            _ => return None,
-        })
+        indesign_2027::classify(character)
     }
 }
 

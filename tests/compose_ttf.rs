@@ -129,6 +129,10 @@ fn build_fixture(
         ),
     ];
     tables.extend(extra.map(|tag| (tag, vec![0; 4])));
+    pack_fixture(tables)
+}
+
+fn pack_fixture(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
     tables.sort_by_key(|(tag, _)| *tag);
     let mut bytes = words(&[
         1,
@@ -153,6 +157,28 @@ fn build_fixture(
     bytes
 }
 
+fn fixture_tables(bytes: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+    let font = FontRef::new(bytes).unwrap();
+    font.table_directory()
+        .table_records()
+        .iter()
+        .map(|record| {
+            let tag = record.tag();
+            (
+                tag.to_be_bytes(),
+                font.table_data(tag).unwrap().as_bytes().to_vec(),
+            )
+        })
+        .collect()
+}
+
+fn set_fixture_table(tables: &mut Vec<([u8; 4], Vec<u8>)>, tag: [u8; 4], data: Vec<u8>) {
+    if let Some(existing) = tables.iter_mut().find(|(other, _)| *other == tag) {
+        existing.1 = data;
+    } else {
+        tables.push((tag, data));
+    }
+}
 fn metadata(id: &str, bytes: &[u8], license: &[u8]) -> FontInfo {
     FontInfo {
         id: id.into(),
@@ -300,6 +326,310 @@ const ALLOCATIONS: &[Allocation] = &[
 ];
 
 #[test]
+fn adr0011_i2_centered_scale_preserves_advance_and_uses_the_em_body() {
+    with_sources(None, |sources, _| {
+        let recipe = Recipe::parse(&RECIPE.replace(
+            "font = \"second\"",
+            "font = \"second\"\nsize = 50\nscale-from-center = true",
+        ))
+        .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("out");
+        export(&recipe, sources, ALLOCATIONS, &out).unwrap();
+        let bytes = std::fs::read(out.join("font.ttf")).unwrap();
+        let font = FontRef::new(&bytes).unwrap();
+        let id = font.cmap().unwrap().map_codepoint('B' as u32).unwrap();
+        let Some(Glyph::Simple(glyph)) = font
+            .loca(None)
+            .unwrap()
+            .get_glyf(id, &font.glyf().unwrap())
+            .unwrap()
+        else {
+            panic!("missing transformed outline");
+        };
+        assert_eq!(font.hmtx().unwrap().advance(id), Some(600));
+        assert_eq!(font.hmtx().unwrap().side_bearing(id), Some(250));
+        assert_eq!((glyph.x_min(), glyph.x_max()), (250, 370));
+        assert_eq!((glyph.y_min(), glyph.y_max()), (150, 250));
+    });
+}
+
+#[test]
+fn adr0011_i4_expands_component_references_into_the_output_outline() {
+    let original = fixture('B', 600, 240, None);
+    let mut tables = fixture_tables(&original);
+    let component = words(&[0xffff, 40, 20, 280, 220, 3, 2, 40, 20]);
+    let simple = tables
+        .iter()
+        .find(|(tag, _)| tag == b"glyf")
+        .unwrap()
+        .1
+        .clone();
+    set_fixture_table(&mut tables, *b"glyf", [&component[..], &simple].concat());
+    set_fixture_table(
+        &mut tables,
+        *b"loca",
+        words(&[
+            0,
+            0,
+            0,
+            0,
+            0,
+            component.len() as u16,
+            0,
+            (component.len() + simple.len()) as u16,
+        ]),
+    );
+    set_fixture_table(
+        &mut tables,
+        *b"maxp",
+        words(&[1, 0, 3, 3, 1, 3, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1]),
+    );
+    set_fixture_table(&mut tables, *b"hmtx", words(&[400, 0, 600, 40, 0]));
+    with_font_bytes(
+        [fixture('A', 400, 120, None), pack_fixture(tables)],
+        |sources, _| {
+            let temp = tempfile::tempdir().unwrap();
+            let out = temp.path().join("out");
+            export(&Recipe::parse(RECIPE).unwrap(), sources, ALLOCATIONS, &out).unwrap();
+            let bytes = std::fs::read(out.join("font.ttf")).unwrap();
+            let font = FontRef::new(&bytes).unwrap();
+            let id = font.cmap().unwrap().map_codepoint('B' as u32).unwrap();
+            let Some(Glyph::Simple(glyph)) = font
+                .loca(None)
+                .unwrap()
+                .get_glyf(id, &font.glyf().unwrap())
+                .unwrap()
+            else {
+                panic!("missing expanded outline");
+            };
+            assert_eq!(
+                glyph
+                    .points()
+                    .map(|point| (point.x, point.y, point.on_curve))
+                    .collect::<Vec<_>>(),
+                [(40, 20, true), (280, 20, false), (40, 220, true)]
+            );
+            assert_eq!(font.maxp().unwrap().num_glyphs(), 3);
+        },
+    );
+}
+
+#[test]
+fn adr0011_i4_carries_vertical_metrics_with_the_remapped_glyph() {
+    let mut tables = fixture_tables(&fixture('B', 600, 240, None));
+    set_fixture_table(
+        &mut tables,
+        *b"vhea",
+        words(&[
+            1,
+            0,
+            500,
+            (-500i16) as u16,
+            0,
+            1200,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            2,
+        ]),
+    );
+    set_fixture_table(&mut tables, *b"vmtx", words(&[1000, 0, 1200, 321]));
+    with_font_bytes(
+        [fixture('A', 400, 120, None), pack_fixture(tables)],
+        |sources, _| {
+            let temp = tempfile::tempdir().unwrap();
+            let out = temp.path().join("out");
+            export(&Recipe::parse(RECIPE).unwrap(), sources, ALLOCATIONS, &out).unwrap();
+            let bytes = std::fs::read(out.join("font.ttf")).unwrap();
+            let font = FontRef::new(&bytes).unwrap();
+            let id = font.cmap().unwrap().map_codepoint('B' as u32).unwrap();
+            assert_eq!(font.vmtx().unwrap().advance(id), Some(1200));
+            assert_eq!(font.vmtx().unwrap().side_bearing(id), Some(321));
+        },
+    );
+}
+
+#[test]
+fn adr0011_i4_a3_applies_baseline_on_the_correct_axis_in_each_direction() {
+    with_font_bytes(
+        [fixture('A', 1000, 120, None), metrics_fixture()],
+        |sources, _| {
+            let recipe = Recipe::parse(&RECIPE.replace(
+            "font = \"second\"",
+            "font = \"second\"\nsize = 80\nhorizontal-scale = 90\nvertical-scale = 70\nbaseline = 10",
+        ))
+        .unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let out = temp.path().join("out");
+            export(&recipe, sources, ALLOCATIONS, &out).unwrap();
+            let bytes = std::fs::read(out.join("font.ttf")).unwrap();
+            let font = FontRef::new(&bytes).unwrap();
+            let h = font.cmap().unwrap().map_codepoint('B' as u32).unwrap();
+            let gsub = font.gsub().unwrap();
+            let features = gsub.feature_list().unwrap();
+            let record = &features.feature_records()[0];
+            assert_eq!(record.feature_tag().to_be_bytes(), *b"vert");
+            let v = read_fonts::types::GlyphId::new(3);
+            let glyphs = font.glyf().unwrap();
+            let loca = font.loca(None).unwrap();
+            let Some(Glyph::Simple(horizontal)) = loca.get_glyf(h, &glyphs).unwrap() else {
+                panic!("missing horizontal glyph");
+            };
+            let Some(Glyph::Simple(vertical)) = loca.get_glyf(v, &glyphs).unwrap() else {
+                panic!("missing vertical glyph");
+            };
+            assert_eq!((horizontal.x_min(), horizontal.y_min()), (0, 100));
+            assert_eq!((vertical.x_min(), vertical.y_min()), (100, 0));
+            // InDesign 22.0.0.104 at 48 pt reported 34.56 pt horizontally, 26.88
+            // pt vertically and a 4.8 pt baseline shift in either writing direction.
+            assert_eq!(font.hmtx().unwrap().advance(h), Some(720));
+            assert_eq!(font.vmtx().unwrap().advance(v), Some(560));
+        },
+    );
+}
+
+fn metrics_fixture() -> Vec<u8> {
+    let mut tables = fixture_tables(&fixture('B', 1000, 240, None));
+    let hhea = &mut tables.iter_mut().find(|(tag, _)| tag == b"hhea").unwrap().1;
+    hhea[4..6].copy_from_slice(&880i16.to_be_bytes());
+    pack_fixture(tables)
+}
+
+#[test]
+fn adr0011_a3_matches_the_indesign_centered_scale_metrics() {
+    with_font_bytes(
+        [fixture('A', 1000, 120, None), metrics_fixture()],
+        |sources, _| {
+            let temp = tempfile::tempdir().unwrap();
+            let recipe = RECIPE.replace(
+                "font = \"second\"",
+                "font = \"second\"\nsize = 80\nhorizontal-scale = 90\nvertical-scale = 70",
+            );
+            let scaled = Recipe::parse(&recipe).unwrap();
+            let centered = Recipe::parse(&format!("{recipe}\nscale-from-center = true")).unwrap();
+            let bytes = [("scaled", scaled), ("centered", centered)].map(|(name, recipe)| {
+                let out = temp.path().join(name);
+                export(&recipe, sources, ALLOCATIONS, &out).unwrap();
+                std::fs::read(out.join("font.ttf")).unwrap()
+            });
+            let fonts = bytes.each_ref().map(|bytes| FontRef::new(bytes).unwrap());
+            let inspect = |font: &FontRef<'_>, id| {
+                let glyf = font.glyf().unwrap();
+                let loca = font.loca(None).unwrap();
+                let Some(Glyph::Simple(outline)) = loca.get_glyf(id, &glyf).unwrap() else {
+                    panic!("missing transformed glyph");
+                };
+                let h = font.hmtx().unwrap();
+                let v = font.vmtx().unwrap();
+                let v_origin = v.side_bearing(id).unwrap() + outline.y_max();
+                (
+                    [outline.x_min(), outline.y_min(), v_origin],
+                    [h.advance(id).unwrap(), v.advance(id).unwrap()],
+                )
+            };
+            let h = read_fonts::types::GlyphId::new(2);
+            let v = read_fonts::types::GlyphId::new(3);
+            // InDesign 22.0.0.104, Hiragino Sans W3, 48 pt: the normal scale
+            // advances were 34.56/26.88 pt. Centering restored 48/48 pt and
+            // changed the H origin by (+6.72, +8.03) pt and V by -10.56 pt.
+            assert_eq!(inspect(&fonts[0], h), ([0, 0, 493], [720, 560]));
+            assert_eq!(inspect(&fonts[1], h), ([140, 167, 493], [1000, 1000]));
+            assert_eq!(inspect(&fonts[1], v), ([140, 0, 713], [1000, 1000]));
+        },
+    );
+}
+
+#[test]
+fn adr0011_i4_remaps_a_source_vertical_substitution_to_an_existing_output_glyph() {
+    let original = fixture('B', 600, 240, None);
+    let mut tables = fixture_tables(&original);
+    let simple = tables
+        .iter()
+        .find(|(tag, _)| tag == b"glyf")
+        .unwrap()
+        .1
+        .clone();
+    let alternate = fixture('B', 600, 340, None);
+    let alternate = FontRef::new(&alternate).unwrap().glyf().unwrap();
+    let alternate = alternate.offset_data().as_bytes();
+    set_fixture_table(&mut tables, *b"glyf", [&simple[..], alternate].concat());
+    set_fixture_table(
+        &mut tables,
+        *b"loca",
+        words(&[
+            0,
+            0,
+            0,
+            0,
+            0,
+            simple.len() as u16,
+            0,
+            (simple.len() + alternate.len()) as u16,
+        ]),
+    );
+    set_fixture_table(
+        &mut tables,
+        *b"maxp",
+        words(&[1, 0, 3, 3, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+    );
+    set_fixture_table(&mut tables, *b"hmtx", words(&[400, 0, 600, 0, 0]));
+    for feature in [b"vert", b"vrt2"] {
+        let mut gsub = words(&[1, 0, 10, 30, 44, 1]);
+        gsub.extend(b"DFLT");
+        gsub.extend(words(&[8, 4, 0, 0, u16::MAX, 1, 0, 1]));
+        gsub.extend(feature);
+        gsub.extend(words(&[8, 0, 1, 0, 1, 4, 1, 0, 1, 8, 2, 8, 1, 2, 1, 1, 1]));
+        set_fixture_table(&mut tables, *b"GSUB", gsub);
+        with_font_bytes(
+            [fixture('A', 400, 120, None), pack_fixture(tables.clone())],
+            |sources, _| {
+                let temp = tempfile::tempdir().unwrap();
+                let out = temp.path().join("out");
+                export(&Recipe::parse(RECIPE).unwrap(), sources, ALLOCATIONS, &out).unwrap();
+                let bytes = std::fs::read(out.join("font.ttf")).unwrap();
+                let font = FontRef::new(&bytes).unwrap();
+                let id = font.cmap().unwrap().map_codepoint('B' as u32).unwrap();
+                let gsub = font.gsub().unwrap();
+                assert_eq!(
+                    &gsub.feature_list().unwrap().feature_records()[0]
+                        .feature_tag()
+                        .to_be_bytes(),
+                    feature
+                );
+                let lookup = gsub.lookup_list().unwrap().lookups().get(0).unwrap();
+                use read_fonts::tables::gsub::{SingleSubst, SubstitutionSubtables};
+                let SubstitutionSubtables::Single(subtables) = lookup.subtables().unwrap() else {
+                    panic!("missing vertical lookup");
+                };
+                let SingleSubst::Format2(subtable) = subtables.iter().next().unwrap().unwrap()
+                else {
+                    panic!("missing vertical subtable");
+                };
+                let index = subtable.coverage().unwrap().get(id).unwrap() as usize;
+                let alternate = subtable.substitute_glyph_ids()[index].get().into();
+                let glyf = font.glyf().unwrap();
+                let Some(Glyph::Simple(outline)) =
+                    font.loca(None).unwrap().get_glyf(alternate, &glyf).unwrap()
+                else {
+                    panic!("missing remapped vertical glyph");
+                };
+                assert_eq!(outline.x_max(), 340);
+                assert_eq!(font.maxp().unwrap().num_glyphs(), 4);
+            },
+        );
+    }
+}
+
+#[test]
 fn adr0011_a1_exports_both_outlines_metrics_and_source_notices() {
     with_sources(None, |sources, notices| {
         let temp = tempfile::tempdir().unwrap();
@@ -384,6 +714,37 @@ fn adr0011_i3_a1_refuses_layout_loss_or_changed_license_before_creating_files() 
                 .code,
             "license_document_changed"
         );
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
+    });
+}
+
+#[test]
+fn adr0011_i3_checks_reserved_names_in_the_generated_full_and_postscript_names() {
+    with_sources(None, |sources, _| {
+        let metadata = sources.each_ref().map(|source| {
+            let mut font = source.font.clone();
+            font.license_kind = Some(LicenseKind::Ofl11);
+            font
+        });
+        let reserved = ["Regular".to_owned()];
+        let sources = [
+            Source {
+                font: &metadata[0],
+                reserved_font_names: Some(&reserved),
+                ..sources[0]
+            },
+            Source {
+                font: &metadata[1],
+                reserved_font_names: Some(&[]),
+                ..sources[1]
+            },
+        ];
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("out");
+        let error =
+            export(&Recipe::parse(RECIPE).unwrap(), &sources, ALLOCATIONS, &out).unwrap_err();
+        assert_eq!(error.code, "reserved_font_name");
+        assert_eq!(error.font_id.as_deref(), Some("first"));
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
     });
 }

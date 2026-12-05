@@ -1,12 +1,19 @@
 use crate::cache::{Cache, FetchResult};
 use crate::catalog::Catalog;
+use crate::compose::{self, CharacterClass, PreflightReport, Recipe, Source, SourceDocument};
+use crate::compose_ttf::{self, Allocation, Export};
 use crate::imports::Imports;
 use crate::license::{self, Format, LicenseReport, Use};
 use crate::local::LocalStore;
 use crate::matching::{Match, resolve, verified_license};
-use crate::{CopyResult, Error, FontInfo, Origin, Result, search};
+use crate::{CopyResult, DocumentRole, Error, FontInfo, LicenseKind, Origin, Result, search};
+use read_fonts::{FontRef, TableProvider, tables::cmap::CmapIterLimits, types::GlyphId};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
 
 /// The shared management directory used by the CLI and GUI.
 pub fn default_state_dir() -> Result<PathBuf> {
@@ -114,6 +121,111 @@ impl Library {
         Cache::open(&self.state_dir)?.clear()
     }
 
+    /// Checks the exact managed editions and their public documents before export.
+    pub fn compose_preflight(&self, recipe: &Recipe) -> Result<PreflightReport> {
+        self.with_composition_sources(recipe, |sources| managed_preflight(recipe, sources))
+    }
+
+    /// Composes the fixed editions in a recipe into a newly published directory.
+    pub fn compose(&self, recipe: &Recipe, to: &Path) -> Result<Export> {
+        self.with_composition_sources(recipe, |sources| {
+            let report = managed_preflight(recipe, sources)?;
+            if let Some(issue) = report.issues.first() {
+                let error = Error::new(issue.code, &issue.message);
+                return Err(
+                    if let Some(source) = issue
+                        .font_id
+                        .as_deref()
+                        .and_then(|id| sources.iter().find(|source| source.font.id == id))
+                    {
+                        edition_error(source.font, error)
+                    } else {
+                        error
+                    },
+                );
+            }
+            let assignments = character_assignments(recipe, sources)?;
+            compose_ttf::export(recipe, sources, &assignments, to)
+        })
+    }
+
+    fn with_composition_sources<T>(
+        &self,
+        recipe: &Recipe,
+        apply: impl FnOnce(&[Source<'_>]) -> Result<T>,
+    ) -> Result<T> {
+        recipe.validate()?;
+        let catalog = Catalog::open(&self.state_dir)?;
+        let owned = recipe
+            .font_ids()
+            .into_iter()
+            .map(|id| self.composition_source(&catalog, id))
+            .collect::<Result<Vec<_>>>()?;
+        let documents: Vec<Vec<_>> = owned
+            .iter()
+            .map(|source| {
+                source
+                    .documents
+                    .iter()
+                    .map(|(path, bytes)| SourceDocument { path, bytes })
+                    .collect()
+            })
+            .collect();
+        let sources: Vec<_> = owned
+            .iter()
+            .zip(&documents)
+            .map(|(source, documents)| Source {
+                font: &source.font,
+                bytes: &source.bytes,
+                documents,
+                reserved_font_names: source.reserved_font_names.as_deref(),
+            })
+            .collect();
+        apply(&sources)
+    }
+
+    fn composition_source(&self, catalog: &Catalog, id: &str) -> Result<ManagedSource> {
+        if id.starts_with("import-") {
+            let imported = self.imports.font(id).map_err(|mut error| {
+                error.font_id = Some(id.to_owned());
+                error
+            })?;
+            let bytes =
+                fs::read(&imported.path).map_err(|error| edition_error(&imported, error.into()))?;
+            // A private agreement can qualify the public terms and is never sent to the exporter.
+            if imported
+                .licenses
+                .iter()
+                .all(|doc| doc.role != DocumentRole::Private)
+                && let Some(reviewed) = reviewed_import_edition(catalog, &imported)?
+            {
+                let mut source = catalog_source(catalog, reviewed)?;
+                source.font.id = imported.id;
+                source.font.origin = Origin::Import;
+                source.bytes = bytes;
+                return Ok(source);
+            }
+            return Ok(ManagedSource {
+                font: imported,
+                bytes,
+                documents: Vec::new(),
+                reserved_font_names: None,
+            });
+        }
+        let font = catalog
+            .fonts()
+            .iter()
+            .find(|font| font.id == id)
+            .ok_or_else(|| Error {
+                font_id: Some(id.to_owned()),
+                ..Error::new(
+                    "unknown_composition_font",
+                    format!("No catalog or imported edition is available for {id}."),
+                )
+            })?;
+        catalog_source(catalog, font)
+    }
+
     pub fn copy_to(&self, id: &str, to: &Path, local_use: bool) -> Result<InstallResult> {
         let font = self.font(id)?;
         let files = if local_use {
@@ -187,4 +299,220 @@ impl Library {
         }
         Ok(license::check(format, usage, &fonts))
     }
+}
+
+struct ManagedSource {
+    font: FontInfo,
+    bytes: Vec<u8>,
+    documents: Vec<(PathBuf, Vec<u8>)>,
+    reserved_font_names: Option<Vec<String>>,
+}
+
+fn catalog_source(catalog: &Catalog, font: &FontInfo) -> Result<ManagedSource> {
+    let bytes = catalog
+        .bytes(&font.path)
+        .map_err(|error| edition_error(font, error))?;
+    let documents = font
+        .licenses
+        .iter()
+        .filter(|document| document.role != DocumentRole::Private)
+        .map(|document| {
+            catalog
+                .bytes(&document.path)
+                .map(|bytes| (document.path.clone(), bytes))
+                .map_err(|error| edition_error(font, error))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let reserved_font_names = verified_reserved_names(font);
+    let mut font = font.clone();
+    if font
+        .licenses
+        .iter()
+        .any(|doc| doc.role == DocumentRole::Private)
+    {
+        font.license_unconfirmed = true;
+    }
+    Ok(ManagedSource {
+        font,
+        bytes,
+        documents,
+        reserved_font_names,
+    })
+}
+
+fn managed_preflight(recipe: &Recipe, sources: &[Source<'_>]) -> Result<PreflightReport> {
+    let mut report = compose::preflight(recipe, sources)?;
+    for issue in &mut report.issues {
+        if issue.code == "font_license_unverified"
+            && let Some(source) = sources
+                .iter()
+                .find(|source| issue.font_id.as_deref() == Some(&source.font.id))
+        {
+            if source
+                .font
+                .licenses
+                .iter()
+                .any(|doc| doc.role == DocumentRole::Private)
+            {
+                issue.message =
+                    "The edition has private license terms that require review before export."
+                        .to_owned();
+            } else if source.font.origin == Origin::Import {
+                issue.message =
+                    "The import and its public documents have no unique reviewed catalog edition."
+                        .to_owned();
+            }
+        }
+    }
+    Ok(report)
+}
+
+fn reviewed_import_edition<'a>(
+    catalog: &'a Catalog,
+    imported: &FontInfo,
+) -> Result<Option<&'a FontInfo>> {
+    let public_hashes = imported
+        .licenses
+        .iter()
+        .map(|document| {
+            let bytes =
+                fs::read(&document.path).map_err(|error| edition_error(imported, error.into()))?;
+            if crate::sha256(&bytes) != document.sha256 {
+                return Err(edition_error(
+                    imported,
+                    Error::new(
+                        "license_document_changed",
+                        "An imported public document has changed.",
+                    ),
+                ));
+            }
+            Ok(document.sha256.as_str())
+        })
+        .collect::<Result<BTreeSet<_>>>()?;
+    let mut matches = catalog.fonts().iter().filter(|font| {
+        font.sha256 == imported.sha256
+            && font.face == imported.face
+            && font.available
+            && !font.license_unconfirmed
+            && font
+                .licenses
+                .iter()
+                .any(|document| document.role == DocumentRole::License)
+            && font
+                .licenses
+                .iter()
+                .all(|document| document.role != DocumentRole::Private)
+            && font
+                .licenses
+                .iter()
+                .map(|document| document.sha256.as_str())
+                .collect::<BTreeSet<_>>()
+                == public_hashes
+    });
+    Ok(matches.next().filter(|_| matches.next().is_none()))
+}
+
+fn verified_reserved_names(font: &FontInfo) -> Option<Vec<String>> {
+    if font.license_kind != Some(LicenseKind::Ofl11) {
+        return None;
+    }
+    let mut licenses = font
+        .licenses
+        .iter()
+        .filter(|doc| doc.role == DocumentRole::License);
+    let document = licenses.next()?;
+    if licenses.next().is_some() {
+        return None;
+    }
+    // Reviewed against the original license headers in catalog snapshot 1.
+    let names: &[&str] = match (font.id.as_str(), document.sha256.as_str()) {
+        (
+            "catalog:35f95437bfb4135d87040d4967e2894392c7766b281db6f0e18a5474ee006a71",
+            "fd0f044f061aa463fa1675a71fa0c229a067e2062c321c89e5f20965883f23b2",
+        ) => &["Andika", "SIL"],
+        (
+            "catalog:8f03de3a0756be113564fbd3833ff4685e5b2ed2c4b2f79cc9dc006bbbd88720",
+            "c7e64cc54584efb02eec2d6c47146baf677db2b082ff2e3434e398adb61e3d66",
+        ) => &["League Spartan"],
+        (
+            "catalog:efea5be818d6b8350cba03f6a81af4cc4c36478543ae0918dd2af4d25b413980",
+            "75784a295293a8992f5a8d99210566e0064a012e6dab6731305e3787f15896c7",
+        ) => &["Source"],
+        _ => return None,
+    };
+    Some(names.iter().map(|&name| name.to_owned()).collect())
+}
+
+fn edition_error(font: &FontInfo, mut error: Error) -> Error {
+    let edition = font.version.as_deref().unwrap_or("unknown");
+    error.font_id = Some(font.id.clone());
+    error.message = format!("{} (edition {edition}): {}", font.id, error.message);
+    error
+}
+
+fn character_assignments(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocation>> {
+    let mut characters = BTreeSet::new();
+    for source in sources {
+        let read_error = |error: read_fonts::ReadError| {
+            edition_error(
+                source.font,
+                Error::new("invalid_composition_font", error.to_string()),
+            )
+        };
+        let font = FontRef::from_index(source.bytes, source.font.face).map_err(read_error)?;
+        let cmap = font.cmap().map_err(read_error)?;
+        let (_, _, table) = cmap
+            .best_subtable()
+            .filter(|(_, record, _)| !record.is_symbol() && !record.is_mac_roman())
+            .ok_or_else(|| {
+                edition_error(
+                    source.font,
+                    Error::new(
+                        "unsupported_composition_cmap",
+                        "The selected face has no supported Unicode cmap.",
+                    ),
+                )
+            })?;
+        characters.extend(
+            table
+                .iter_with_limits(CmapIterLimits::default_for_font(&font))
+                .filter(|&(_, id)| id != GlyphId::NOTDEF)
+                .filter_map(|(point, _)| char::from_u32(point)),
+        );
+    }
+    let uniform = [
+        &recipe.kana,
+        &recipe.fullwidth_punctuation,
+        &recipe.fullwidth_symbols,
+        &recipe.halfwidth_latin,
+        &recipe.halfwidth_digits,
+    ]
+    .into_iter()
+    .all(|adjustment| *adjustment == recipe.kanji);
+    let special: BTreeSet<_> = recipe
+        .special
+        .iter()
+        .filter_map(|adjustment| adjustment.characters.as_deref())
+        .flat_map(str::chars)
+        .collect();
+    characters.extend(special.iter().copied());
+    characters
+        .into_iter()
+        .map(|character| {
+            CharacterClass::from_indesign_2027(character)
+                .or_else(|| {
+                    (uniform || special.contains(&character)).then_some(CharacterClass::Kanji)
+                })
+                .map(|class| Allocation { character, class })
+                .ok_or_else(|| {
+                    Error::new(
+                        "composition_class_unverified",
+                        format!(
+                            "The InDesign character class for U+{:04X} has not been verified.",
+                            character as u32
+                        ),
+                    )
+                })
+        })
+        .collect()
 }

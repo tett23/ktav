@@ -1,6 +1,8 @@
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use ktav_fonts::{
-    CopyResult, Error, FontInfo, Library, LicenseKind, Origin, Result, catalog, default_state_dir,
+    CopyResult, Error, FontInfo, Library, LicenseKind, Origin, Result, catalog,
+    compose::Recipe,
+    default_state_dir,
     license::{Format, LicenseReport, Use},
     local::Registration,
 };
@@ -76,6 +78,13 @@ enum Command {
     /// Report font license requirements for a deliverable.
     #[command(subcommand)]
     License(LicenseCommand),
+    /// Generate a composite font and its required license documents.
+    Compose {
+        #[arg(value_name = "RECIPE")]
+        recipe: PathBuf,
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -281,6 +290,16 @@ fn execute(cli: Cli) -> Result<()> {
             &library.check_licenses(format.into(), font_use.into(), &fonts)?,
             display_license_report,
         ),
+        Command::Compose { recipe, to } => {
+            let settings =
+                Recipe::parse(&std::fs::read_to_string(&recipe)?).map_err(|mut error| {
+                    error.path = Some(recipe);
+                    error
+                })?;
+            emit(json, &library.compose(&settings, &to)?, |export| {
+                format!("Generated {}", export.font.display())
+            })
+        }
     }
 }
 
