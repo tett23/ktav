@@ -1,0 +1,156 @@
+//! Shared font catalog and project font management operations.
+
+mod model;
+mod sfnt;
+
+pub use model::{DocumentRole, Error, FontInfo, LicenseDocument, LicenseKind, Origin, Result};
+pub use sfnt::{FaceMetadata, read_faces};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+
+/// Returns a lowercase hexadecimal SHA-256 digest.
+pub fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Searches family names and styles in the given order.
+pub fn search<'a>(
+    fonts: impl IntoIterator<Item = &'a FontInfo>,
+    query: Option<&str>,
+    origin: Option<Origin>,
+) -> Vec<&'a FontInfo> {
+    let query = query.unwrap_or("").trim().to_lowercase();
+
+    fonts
+        .into_iter()
+        .filter(|font| {
+            origin.is_none_or(|origin| {
+                origin == font.origin || (origin == Origin::Local && font.origin == Origin::Import)
+            })
+        })
+        .filter(|font| {
+            query.is_empty()
+                || format!("{} {}", font.family, font.style)
+                    .to_lowercase()
+                    .contains(&query)
+        })
+        .collect()
+}
+
+/// A file already selected and verified by the catalog or local font library.
+pub struct CopyItem<'a> {
+    pub name: &'a OsStr,
+    pub bytes: &'a [u8],
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CopyResult {
+    pub saved: Vec<PathBuf>,
+    pub reused: Vec<PathBuf>,
+}
+
+/// Copies a set of files into a caller-selected destination.
+pub fn copy_files(destination: &Path, items: &[CopyItem<'_>]) -> Result<CopyResult> {
+    let mut files = BTreeMap::new();
+    for item in items {
+        let mut components = Path::new(item.name).components();
+        if !matches!(components.next(), Some(Component::Normal(name)) if name == item.name)
+            || components.next().is_some()
+        {
+            return Err(Error::new(
+                "invalid_filename",
+                format!(
+                    "Expected a file name, got {}",
+                    Path::new(item.name).display()
+                ),
+            ));
+        }
+
+        let path = destination.join(item.name);
+        if let Some(previous) = files.insert(path.clone(), item.bytes)
+            && previous != item.bytes
+        {
+            return Err(conflict(&path));
+        }
+    }
+
+    let mut result = CopyResult::default();
+    let mut pending = Vec::new();
+    for (path, bytes) in files {
+        if already_present(&path, bytes)? {
+            result.reused.push(path);
+        } else {
+            pending.push((path, bytes));
+        }
+    }
+    if pending.is_empty() {
+        return Ok(result);
+    }
+
+    fs::create_dir_all(destination)?;
+    let staged: Vec<_> = pending
+        .into_iter()
+        .map(|(path, bytes)| {
+            let mut tempfile = tempfile::NamedTempFile::new_in(destination)?;
+            tempfile.write_all(bytes)?;
+            Ok::<_, Error>((path, bytes, tempfile))
+        })
+        .collect::<Result<_>>()?;
+
+    for (path, bytes, tempfile) in staged {
+        match publish(tempfile, &path, bytes) {
+            Ok(true) => result.saved.push(path),
+            Ok(false) => result.reused.push(path),
+            Err(error) => {
+                for saved in &result.saved {
+                    if let Err(rollback) = fs::remove_file(saved) {
+                        return Err(Error::new(
+                            "rollback_failed",
+                            format!("{error}. Could not remove {}: {rollback}", saved.display()),
+                        ));
+                    }
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn already_present(path: &Path, bytes: &[u8]) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.is_file() && fs::read(path)? == bytes {
+                Ok(true)
+            } else {
+                Err(conflict(path))
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn publish(tempfile: tempfile::NamedTempFile, path: &Path, bytes: &[u8]) -> Result<bool> {
+    match tempfile.persist_noclobber(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            if already_present(path, bytes)? {
+                Ok(false)
+            } else {
+                Err(conflict(path))
+            }
+        }
+        Err(error) => Err(error.error.into()),
+    }
+}
+
+fn conflict(path: &Path) -> Error {
+    Error::new("conflict", format!("File conflict at {}", path.display()))
+}
