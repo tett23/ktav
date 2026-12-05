@@ -1,6 +1,6 @@
 # ADR 0001: Rust ライブラリと CLI を提供し、GUI を Aleph に置く
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
