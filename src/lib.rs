@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod imports;
 pub mod license;
 pub mod local;
+pub mod matching;
 mod model;
 mod sfnt;
 
