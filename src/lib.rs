@@ -1,5 +1,6 @@
 //! Shared font catalog and project font management operations.
 
+pub mod catalog;
 pub mod local;
 mod model;
 mod sfnt;

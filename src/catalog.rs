@@ -1,0 +1,733 @@
+//! Reproducible catalog snapshots and atomic selection of an installed version.
+
+use crate::{
+    DocumentRole, Error, FontInfo, LicenseDocument, LicenseKind, Origin, Result, read_faces, sha256,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::{self, Cursor, Read, Seek, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use tempfile::NamedTempFile;
+use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::FileOptions};
+
+const SCHEMA: u32 = 1;
+const INDEX: &str = "index.json";
+const RELEASES: &str = "https://github.com/tett23/ktav/releases/download";
+
+/// Pinned sources and the per-font document associations reviewed by the maintainer.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inputs {
+    pub version: String,
+    pub archives: BTreeMap<String, InputArchive>,
+    pub fonts: Vec<InputFont>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputArchive {
+    pub source: String,
+    pub release: String,
+    pub url: String,
+    pub sha256: String,
+    pub format: ArchiveFormat,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveFormat {
+    Zip,
+    Raw,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputFile {
+    pub archive: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputDocument {
+    pub file: InputFile,
+    pub role: DocumentRole,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputFont {
+    pub file: InputFile,
+    pub license_kind: LicenseKind,
+    pub documents: Vec<InputDocument>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Snapshot {
+    pub path: PathBuf,
+    pub version: String,
+    pub sha256: String,
+}
+
+/// The exact upstream origin of a member stored in the snapshot.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct Provenance {
+    pub source: String,
+    pub release: String,
+    pub url: String,
+    pub archive_sha256: String,
+    pub member: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct Asset {
+    sha256: String,
+    provenance: Provenance,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct Index {
+    schema: u32,
+    version: String,
+    fonts: Vec<FontInfo>,
+    assets: BTreeMap<PathBuf, Asset>,
+}
+
+/// An open handle retains a coherent snapshot while another process updates it.
+#[derive(Debug)]
+pub struct Catalog {
+    index: Option<Index>,
+    archive: Option<Mutex<ZipArchive<File>>>,
+}
+
+impl Catalog {
+    pub fn open(state_dir: &Path) -> Result<Self> {
+        let file = match File::open(active_path(state_dir)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    index: None,
+                    archive: None,
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut archive = ZipArchive::new(file).map_err(zip_error)?;
+        let index = load_index(&mut archive)?;
+        Ok(Self {
+            index: Some(index),
+            archive: Some(Mutex::new(archive)),
+        })
+    }
+
+    pub fn fonts(&self) -> &[FontInfo] {
+        self.index
+            .as_ref()
+            .map_or(&[], |index| index.fonts.as_slice())
+    }
+
+    pub fn version(&self) -> Option<&str> {
+        self.index.as_ref().map(|index| index.version.as_str())
+    }
+
+    pub fn provenance(&self, path: &Path) -> Option<&Provenance> {
+        self.index
+            .as_ref()?
+            .assets
+            .get(path)
+            .map(|asset| &asset.provenance)
+    }
+
+    pub fn bytes(&self, path: &Path) -> Result<Vec<u8>> {
+        let asset = self
+            .index
+            .as_ref()
+            .and_then(|index| index.assets.get(path))
+            .ok_or_else(|| catalog_error(format!("No catalog member {}", path.display())))?;
+        let mut archive = self
+            .archive
+            .as_ref()
+            .ok_or_else(|| catalog_error("No catalog is installed"))?
+            .lock()
+            .map_err(|_| catalog_error("The catalog archive is unavailable"))?;
+        let data = member_bytes(&mut archive, archive_name(path)?)?;
+        check_hash(&data, &asset.sha256, path.display())?;
+        Ok(data)
+    }
+}
+
+pub fn build_from(definition: &Path, output: &Path) -> Result<Snapshot> {
+    let inputs = toml::from_str(&fs::read_to_string(definition)?)
+        .map_err(|error| catalog_error(error.to_string()))?;
+    let agent = https_agent();
+    build_with(&inputs, output, |url| {
+        let mut response = agent.get(url).call().map_err(network_error)?;
+        let mut bytes = Vec::new();
+        response.body_mut().as_reader().read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+enum Distribution {
+    Zip(Box<ZipArchive<Cursor<Vec<u8>>>>),
+    Raw(Vec<u8>),
+}
+
+impl Distribution {
+    fn new(format: ArchiveFormat, bytes: Vec<u8>) -> Result<Self> {
+        match format {
+            ArchiveFormat::Zip => ZipArchive::new(Cursor::new(bytes))
+                .map(|archive| Self::Zip(Box::new(archive)))
+                .map_err(zip_error),
+            ArchiveFormat::Raw => Ok(Self::Raw(bytes)),
+        }
+    }
+
+    fn read(&mut self, path: &str) -> Result<Vec<u8>> {
+        match self {
+            Self::Zip(archive) => member_bytes(archive, path),
+            Self::Raw(data) => {
+                if path.contains('/') {
+                    return Err(catalog_error(format!(
+                        "A raw file requires a filename: {path}"
+                    )));
+                }
+                Ok(data.clone())
+            }
+        }
+    }
+}
+
+pub fn build_with(
+    inputs: &Inputs,
+    output: &Path,
+    mut fetch: impl FnMut(&str) -> Result<Vec<u8>>,
+) -> Result<Snapshot> {
+    check_version(&inputs.version)?;
+    let mut distributions = BTreeMap::new();
+    for (key, source) in &inputs.archives {
+        if source.source.trim().is_empty() || source.release.trim().is_empty() {
+            return Err(catalog_error(format!(
+                "Archive {key} needs a source and release"
+            )));
+        }
+        check_url(&source.url)?;
+        check_digest(&source.sha256)?;
+        let bytes = fetch(&source.url)?;
+        check_hash(&bytes, &source.sha256, key)?;
+        distributions.insert(key, Distribution::new(source.format, bytes)?);
+    }
+
+    let mut files = BTreeMap::new();
+    let mut fonts = BTreeMap::new();
+    for input in &inputs.fonts {
+        let (path, font_hash) = collect_asset(
+            &inputs.archives,
+            &mut distributions,
+            &mut files,
+            &input.file,
+            "fonts",
+        )?;
+        let source = &inputs.archives[&input.file.archive];
+        let mut documents = Vec::new();
+        for document in &input.documents {
+            if document.role == DocumentRole::Private {
+                return Err(catalog_error(
+                    "A public catalog cannot contain a private document",
+                ));
+            }
+            let (path, digest) = collect_asset(
+                &inputs.archives,
+                &mut distributions,
+                &mut files,
+                &document.file,
+                "documents",
+            )?;
+            if files[&path].1.iter().all(u8::is_ascii_whitespace) {
+                return Err(catalog_error(format!(
+                    "Empty document {}",
+                    document.file.path
+                )));
+            }
+            documents.push(LicenseDocument {
+                path,
+                sha256: digest,
+                role: document.role,
+            });
+        }
+        documents.sort_by(|a, b| (role_key(a.role), &a.path).cmp(&(role_key(b.role), &b.path)));
+        documents.dedup();
+        if !documents
+            .iter()
+            .any(|document| document.role == DocumentRole::License)
+        {
+            return Err(catalog_error(format!(
+                "Missing license document for {}",
+                input.file.path
+            )));
+        }
+        for face in read_faces(&files[&path].1)? {
+            let id = font_identity(&path, &documents, face.face)?;
+            let entry = FontInfo {
+                id: id.clone(),
+                origin: Origin::Catalog,
+                family: face.family,
+                style: face.style,
+                version: Some(source.release.clone()),
+                source: Some(source.source.clone()),
+                path: path.clone(),
+                face: face.face,
+                sha256: font_hash.clone(),
+                licenses: documents.clone(),
+                license_kind: Some(input.license_kind),
+                license_unconfirmed: false,
+                available: true,
+            };
+            if let Some(previous) = fonts.insert(id, entry.clone()) {
+                if previous != entry {
+                    return Err(catalog_error(
+                        "Conflicting metadata for the same catalog font",
+                    ));
+                }
+            }
+        }
+    }
+
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut staging = NamedTempFile::new_in(parent)?;
+    let mut writer = ZipWriter::new(staging.as_file_mut());
+    let opts = FileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .compression_level(Some(6))
+        .last_modified_time(DateTime::default())
+        .unix_permissions(0o644);
+
+    let mut assets = BTreeMap::new();
+    for (path, (asset, bytes)) in files {
+        writer
+            .start_file(archive_name(&path)?, opts)
+            .map_err(zip_error)?;
+        writer.write_all(&bytes)?;
+        assets.insert(path, asset);
+    }
+    let index = Index {
+        schema: SCHEMA,
+        version: inputs.version.clone(),
+        fonts: fonts.into_values().collect(),
+        assets,
+    };
+    writer.start_file(INDEX, opts).map_err(zip_error)?;
+    serde_json::to_writer(&mut writer, &index).map_err(|error| catalog_error(error.to_string()))?;
+    writer.finish().map_err(zip_error)?.sync_all()?;
+    drop(writer);
+
+    staging.as_file_mut().rewind()?;
+    let digest = stream_digest(staging.as_file_mut(), io::sink())?;
+    staging
+        .persist_noclobber(output)
+        .map_err(|error| error.error)?;
+    Ok(Snapshot {
+        path: output.to_path_buf(),
+        version: inputs.version.clone(),
+        sha256: digest,
+    })
+}
+
+type Files = BTreeMap<PathBuf, (Asset, Vec<u8>)>;
+
+fn collect_asset(
+    archives: &BTreeMap<String, InputArchive>,
+    distributions: &mut BTreeMap<&String, Distribution>,
+    files: &mut Files,
+    input: &InputFile,
+    directory: &str,
+) -> Result<(PathBuf, String)> {
+    let source = archives
+        .get(&input.archive)
+        .ok_or_else(|| catalog_error(format!("Unknown archive {}", input.archive)))?;
+    let basename = check_member_name(&input.path)?;
+    let provenance = Provenance {
+        source: source.source.clone(),
+        release: source.release.clone(),
+        url: source.url.clone(),
+        archive_sha256: source.sha256.clone(),
+        member: input.path.clone(),
+    };
+    let distribution = distributions
+        .get_mut(&input.archive)
+        .ok_or_else(|| catalog_error(format!("Missing archive {}", input.archive)))?;
+    let bytes = distribution.read(&input.path)?;
+    let digest = sha256(&bytes);
+    let identity = asset_identity(source, &input.path, &digest)?;
+    let path = PathBuf::from(format!("{directory}/{identity}/{basename}"));
+    let asset = Asset {
+        sha256: digest.clone(),
+        provenance,
+    };
+    match files.entry(path.clone()) {
+        std::collections::btree_map::Entry::Occupied(previous) => {
+            if previous.get().0.provenance != asset.provenance {
+                return Err(catalog_error(format!(
+                    "Conflicting upstream source for {}",
+                    path.display()
+                )));
+            }
+        }
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            entry.insert((asset, bytes));
+        }
+    }
+    Ok((path, digest))
+}
+
+/// Switch to the specified version from the official ktav release assets.
+pub fn update(state_dir: &Path, version: &str) -> Result<String> {
+    check_version(version)?;
+    let url = format!("{RELEASES}/catalog-{version}/catalog-{version}.zip");
+    let agent = https_agent();
+    let checksum = agent
+        .get(format!("{url}.sha256"))
+        .call()
+        .map_err(network_error)?
+        .body_mut()
+        .with_config()
+        .limit(4096)
+        .read_to_string()
+        .map_err(network_error)?;
+    let digest = checksum
+        .split_whitespace()
+        .next()
+        .ok_or_else(|| catalog_error("The catalog checksum is empty"))?;
+    check_digest(digest)?;
+    let mut response = agent.get(url).call().map_err(network_error)?;
+    install_reader(state_dir, version, response.body_mut().as_reader(), digest)
+}
+
+/// Select an explicit snapshot from a caller-provided local file and known digest.
+pub fn install(state_dir: &Path, version: &str, path: &Path, digest: &str) -> Result<String> {
+    install_reader(state_dir, version, File::open(path)?, digest)
+}
+
+fn install_reader(
+    state_dir: &Path,
+    version: &str,
+    input: impl Read,
+    digest: &str,
+) -> Result<String> {
+    check_version(version)?;
+    check_digest(digest)?;
+    let target = active_path(state_dir);
+    let directory = state_dir.join("catalog");
+    fs::create_dir_all(&directory)?;
+    let mut staging = NamedTempFile::new_in(directory)?;
+    let actual = stream_digest(input, staging.as_file_mut())?;
+    if actual != digest {
+        return Err(Error::new(
+            "hash_mismatch",
+            "Catalog archive SHA-256 mismatch",
+        ));
+    }
+
+    let mut archive = ZipArchive::new(staging.as_file_mut()).map_err(zip_error)?;
+    let index = load_index(&mut archive)?;
+    if index.version != version {
+        return Err(catalog_error(format!(
+            "Expected catalog {version}, found {}",
+            index.version
+        )));
+    }
+    for (path, asset) in &index.assets {
+        let bytes = member_bytes(&mut archive, archive_name(path)?)?;
+        check_hash(&bytes, &asset.sha256, path.display())?;
+        if path.starts_with("documents") && bytes.iter().all(u8::is_ascii_whitespace) {
+            return Err(catalog_error(format!("Empty document {}", path.display())));
+        }
+    }
+    drop(archive);
+    staging.as_file_mut().sync_all()?;
+    staging.persist(&target).map_err(|error| error.error)?;
+    Ok(index.version)
+}
+
+fn load_index(archive: &mut ZipArchive<impl Read + Seek>) -> Result<Index> {
+    let bytes = member_bytes(archive, INDEX)?;
+    let index: Index =
+        serde_json::from_slice(&bytes).map_err(|error| catalog_error(error.to_string()))?;
+    check_version(&index.version)?;
+    if index.schema != SCHEMA {
+        return Err(catalog_error(format!(
+            "Unknown catalog schema {}",
+            index.schema
+        )));
+    }
+
+    let mut names = BTreeSet::new();
+    for i in 0..archive.len() {
+        let file = archive.by_index(i).map_err(zip_error)?;
+        let name = file.name();
+        check_member_name(name)?;
+        if !file.is_file()
+            || !names.insert(name.to_owned())
+            || (name != INDEX && !index.assets.contains_key(Path::new(name)))
+        {
+            return Err(catalog_error(format!("Unexpected catalog member {name}")));
+        }
+    }
+    if names.len() != index.assets.len() + 1 {
+        return Err(catalog_error("The catalog is missing members"));
+    }
+
+    let mut ids = BTreeSet::new();
+    let mut referenced_files = BTreeSet::new();
+    for font in &index.fonts {
+        let expected_id = font_identity(&font.path, &font.licenses, font.face)?;
+        if font.origin != Origin::Catalog
+            || font.id != expected_id
+            || font.license_kind.is_none()
+            || font.license_unconfirmed
+            || !font.available
+            || !font
+                .licenses
+                .iter()
+                .any(|document| document.role == DocumentRole::License)
+            || !ids.insert(&font.id)
+        {
+            return Err(catalog_error(format!("Invalid catalog entry {}", font.id)));
+        }
+        let asset = check_asset(&index, &font.path, &font.sha256, "fonts")?;
+        if font.source.as_deref() != Some(asset.provenance.source.as_str())
+            || font.version.as_deref() != Some(asset.provenance.release.as_str())
+        {
+            return Err(catalog_error(format!("Invalid provenance for {}", font.id)));
+        }
+        referenced_files.insert(&font.path);
+        for document in &font.licenses {
+            if document.role == DocumentRole::Private {
+                return Err(catalog_error(
+                    "A public catalog cannot contain a private document",
+                ));
+            }
+            check_asset(&index, &document.path, &document.sha256, "documents")?;
+            referenced_files.insert(&document.path);
+        }
+    }
+    if referenced_files.len() != index.assets.len() {
+        return Err(catalog_error("The catalog contains unreferenced files"));
+    }
+    Ok(index)
+}
+
+fn check_asset<'a>(
+    index: &'a Index,
+    path: &Path,
+    digest: &str,
+    directory: &str,
+) -> Result<&'a Asset> {
+    check_digest(digest)?;
+    let asset = index
+        .assets
+        .get(path)
+        .ok_or_else(|| catalog_error(format!("Missing catalog member {}", path.display())))?;
+    let p = &asset.provenance;
+    check_digest(&p.archive_sha256)?;
+    check_url(&p.url)?;
+    let basename = check_member_name(&p.member)?;
+    let key = identity(&(
+        p.source.as_str(),
+        p.release.as_str(),
+        p.member.as_str(),
+        digest,
+    ))?;
+    let expected = Path::new(directory).join(key).join(basename);
+    if path != expected
+        || asset.sha256 != digest
+        || p.source.trim().is_empty()
+        || p.release.trim().is_empty()
+    {
+        return Err(catalog_error(format!(
+            "Invalid catalog member {}",
+            path.display()
+        )));
+    }
+    Ok(asset)
+}
+
+fn asset_identity(source: &InputArchive, path: &str, digest: &str) -> Result<String> {
+    identity(&(
+        source.source.as_str(),
+        source.release.as_str(),
+        path,
+        digest,
+    ))
+}
+
+fn font_identity(path: &Path, documents: &[LicenseDocument], face: u32) -> Result<String> {
+    // Convert separators to archive syntax so that the same definition has the same ID on Windows.
+    let documents = documents
+        .iter()
+        .map(|document| {
+            Ok((
+                archive_name(&document.path)?,
+                &document.sha256,
+                document.role,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(format!(
+        "catalog:{}",
+        identity(&(archive_name(path)?, documents, face))?
+    ))
+}
+
+fn identity(value: &impl Serialize) -> Result<String> {
+    serde_json::to_vec(value)
+        .map(|bytes| sha256(&bytes))
+        .map_err(|error| catalog_error(error.to_string()))
+}
+
+fn archive_name(path: &Path) -> Result<String> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| catalog_error("A catalog member name must be UTF-8"))?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    check_member_name(&path)?;
+    Ok(path)
+}
+
+fn check_member_name(path: &str) -> Result<&str> {
+    if path.contains(['\\', ':', '\0'])
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(catalog_error(format!(
+            "Invalid catalog member path {path:?}"
+        )));
+    }
+    Ok(path.rsplit('/').next().unwrap_or(path))
+}
+
+fn member_bytes(
+    archive: &mut ZipArchive<impl Read + Seek>,
+    name: impl AsRef<str>,
+) -> Result<Vec<u8>> {
+    let name = name.as_ref();
+    let mut entry = archive
+        .by_name(name)
+        .map_err(|error| catalog_error(format!("{name}: {error}")))?;
+    if !entry.is_file()
+        || entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000)
+    {
+        return Err(catalog_error(format!(
+            "{name} is not a regular archive member"
+        )));
+    }
+    let mut bytes = Vec::new();
+    entry.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn role_key(role: DocumentRole) -> u8 {
+    match role {
+        DocumentRole::License => 0,
+        DocumentRole::Notice => 1,
+        DocumentRole::Private => 2,
+    }
+}
+
+fn active_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("catalog").join("current.zip")
+}
+
+fn check_hash(bytes: &[u8], digest: &str, subject: impl std::fmt::Display) -> Result<()> {
+    if sha256(bytes) != digest {
+        return Err(Error::new(
+            "hash_mismatch",
+            format!("{subject}: SHA-256 mismatch"),
+        ));
+    }
+    Ok(())
+}
+
+fn stream_digest(mut input: impl Read, mut output: impl Write) -> Result<String> {
+    let mut hash = Sha256::new();
+    let mut block = [0; 64 * 1024];
+    loop {
+        let n = input.read(&mut block)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&block[..n]);
+        output.write_all(&block[..n])?;
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn check_digest(digest: &str) -> Result<()> {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(catalog_error("Expected a lowercase SHA-256 checksum"));
+    }
+    Ok(())
+}
+
+fn check_version(version: &str) -> Result<()> {
+    if !version
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        || !version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    {
+        return Err(catalog_error("Invalid catalog version"));
+    }
+    Ok(())
+}
+
+fn check_url(url: &str) -> Result<()> {
+    let uri: ureq::http::Uri = url
+        .parse()
+        .map_err(|_| catalog_error("Invalid upstream URL"))?;
+    if uri.scheme_str() != Some("https")
+        || !uri
+            .authority()
+            .is_some_and(|authority| !authority.as_str().contains('@'))
+    {
+        return Err(catalog_error("An upstream archive requires an HTTPS URL"));
+    }
+    Ok(())
+}
+
+fn https_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .https_only(true)
+        .build()
+        .into()
+}
+
+fn catalog_error(message: impl Into<String>) -> Error {
+    Error::new("invalid_catalog", message)
+}
+
+fn zip_error(error: zip::result::ZipError) -> Error {
+    catalog_error(error.to_string())
+}
+
+fn network_error(error: ureq::Error) -> Error {
+    Error::new("network", error.to_string())
+}
