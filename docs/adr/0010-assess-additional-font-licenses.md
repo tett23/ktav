@@ -1,6 +1,6 @@
 # ADR 0010: OFL 以外のフォントの配布条件をライセンスごとに判定する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

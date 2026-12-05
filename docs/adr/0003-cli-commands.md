@@ -1,6 +1,6 @@
 # ADR 0003: ktav の CLI コマンド体系
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

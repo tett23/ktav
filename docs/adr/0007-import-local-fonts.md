@@ -1,6 +1,6 @@
 # ADR 0007: 手元のフォントと個別のライセンス文書を取り込む
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

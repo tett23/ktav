@@ -1,6 +1,6 @@
 # ADR 0006: 出力形式とフォントの使い方から添付文書と表示を判定する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0009: GitHub Actions の CI を 300 秒以内に実行する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

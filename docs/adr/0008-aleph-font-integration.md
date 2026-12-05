@@ -1,6 +1,6 @@
 # ADR 0008: Aleph から使うためのフォント照合と取り込み結果を提供する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
