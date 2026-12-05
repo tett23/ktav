@@ -1,6 +1,6 @@
 # ADR 0004: カタログのフォントをローカルに取得してキャッシュする
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

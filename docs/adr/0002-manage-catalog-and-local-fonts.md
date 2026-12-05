@@ -1,6 +1,6 @@
 # ADR 0002: カタログと手元のフォントを一緒に管理する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
