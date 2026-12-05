@@ -1,0 +1,343 @@
+use ktav_fonts::catalog::{
+    ArchiveFormat, Catalog, InputArchive, InputDocument, InputFile, InputFont, Inputs, build_with,
+    install,
+};
+use ktav_fonts::{DocumentRole, Error, LicenseKind, sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Cursor, Write},
+};
+use zip::{ZipArchive, ZipWriter, write::FileOptions};
+
+const URL: &str = "https://test.invalid/a.zip";
+const FONT_NAME: &str = "fonts/Example.ttf";
+const LICENSE_NAME: &str = "legal/OFL.txt";
+const COPYRIGHT_NAME: &str = "legal/COPYRIGHT.txt";
+const LICENSE: &[u8] = b"Fixed license text\r\n";
+const COPYRIGHT: &[u8] = b"Copyright Test Authors\n";
+
+fn font_fixture() -> Vec<u8> {
+    let mut table = vec![0, 0, 0, 2, 0, 30];
+    let mut strings = Vec::new();
+    for (id, value) in [(1_u16, "Example"), (2, "Regular")] {
+        let value = value
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>();
+        for field in [
+            3_u16,
+            1,
+            0x0409,
+            id,
+            value.len() as u16,
+            strings.len() as u16,
+        ] {
+            table.extend(field.to_be_bytes());
+        }
+        strings.extend(value);
+    }
+    table.extend(strings);
+    let mut bytes = vec![0, 1, 0, 0, 0, 1, 0, 16, 0, 0, 0, 0];
+    bytes.extend(b"name");
+    bytes.extend(0_u32.to_be_bytes());
+    bytes.extend(28_u32.to_be_bytes());
+    bytes.extend((table.len() as u32).to_be_bytes());
+    bytes.extend(table);
+    bytes
+}
+
+fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    for (path, bytes) in files {
+        archive.start_file(*path, FileOptions::default()).unwrap();
+        archive.write_all(bytes).unwrap();
+    }
+    archive.finish().unwrap().into_inner()
+}
+
+fn distribution(font: &[u8], license: &[u8]) -> Vec<u8> {
+    archive(&[
+        (FONT_NAME, font),
+        (LICENSE_NAME, license),
+        (COPYRIGHT_NAME, COPYRIGHT),
+    ])
+}
+
+fn inputs(version: &str, release: &str, distribution: &[u8]) -> Inputs {
+    let asset = |path: &str| InputFile {
+        archive: "distribution".into(),
+        path: path.into(),
+    };
+    Inputs {
+        version: version.into(),
+        archives: BTreeMap::from([(
+            "distribution".into(),
+            InputArchive {
+                source: "fixture".into(),
+                release: release.into(),
+                url: URL.into(),
+                sha256: sha256(distribution),
+                format: ArchiveFormat::Zip,
+            },
+        )]),
+        fonts: vec![InputFont {
+            file: asset(FONT_NAME),
+            license_kind: LicenseKind::Ofl11,
+            documents: vec![
+                InputDocument {
+                    file: asset(LICENSE_NAME),
+                    role: DocumentRole::License,
+                },
+                InputDocument {
+                    file: asset(COPYRIGHT_NAME),
+                    role: DocumentRole::Notice,
+                },
+            ],
+        }],
+    }
+}
+
+#[test]
+fn adr0005_i1_a1_catalog_contains_font_and_exact_complete_documents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let font = font_fixture();
+    let distribution = distribution(&font, LICENSE);
+    let snapshot = build_with(
+        &inputs("1", "upstream-1", &distribution),
+        &tmp.path().join("1.zip"),
+        |url| {
+            assert_eq!(url, URL);
+            Ok(distribution.clone())
+        },
+    )
+    .unwrap();
+    install(tmp.path(), "1", &snapshot.path, &snapshot.sha256).unwrap();
+    let catalog = Catalog::open(tmp.path()).unwrap();
+    let entry = &catalog.fonts()[0];
+    assert_eq!(entry.source.as_deref(), Some("fixture"));
+    assert_eq!(entry.version.as_deref(), Some("upstream-1"));
+    assert_eq!(catalog.bytes(&entry.path).unwrap(), font);
+    assert_eq!(catalog.bytes(&entry.licenses[0].path).unwrap(), LICENSE);
+    assert_eq!(catalog.bytes(&entry.licenses[1].path).unwrap(), COPYRIGHT);
+    let original = catalog.provenance(&entry.path).unwrap();
+    assert_eq!(original.url, URL);
+    assert_eq!(original.member, FONT_NAME);
+    assert_eq!(original.archive_sha256, sha256(&distribution));
+}
+
+#[test]
+fn adr0005_i1_i2_pins_a_license_in_a_separate_upstream_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let font = font_fixture();
+    let zip = archive(&[(FONT_NAME, &font), (COPYRIGHT_NAME, COPYRIGHT)]);
+    let mut inputs = inputs("1", "upstream-1", &zip);
+    let license_url = "https://test.invalid/OFL.txt";
+    inputs.archives.insert(
+        "separate-license".into(),
+        InputArchive {
+            source: "fixture".into(),
+            release: "upstream-1".into(),
+            url: license_url.into(),
+            sha256: sha256(LICENSE),
+            format: ArchiveFormat::Raw,
+        },
+    );
+    inputs.fonts[0].documents[0].file = InputFile {
+        archive: "separate-license".into(),
+        path: "OFL.txt".into(),
+    };
+
+    let snapshot = build_with(&inputs, &tmp.path().join("1.zip"), |url| {
+        Ok(if url == license_url {
+            LICENSE.to_vec()
+        } else {
+            zip.clone()
+        })
+    })
+    .unwrap();
+    install(tmp.path(), "1", &snapshot.path, &snapshot.sha256).unwrap();
+    let catalog = Catalog::open(tmp.path()).unwrap();
+    let license = &catalog.fonts()[0].licenses[0];
+    assert_eq!(catalog.bytes(&license.path).unwrap(), LICENSE);
+    assert_eq!(catalog.provenance(&license.path).unwrap().url, license_url);
+
+    let rejected = tmp.path().join("2.zip");
+    assert!(
+        build_with(&inputs, &rejected, |url| {
+            Ok(if url == license_url {
+                b"changed".to_vec()
+            } else {
+                zip.clone()
+            })
+        })
+        .is_err()
+    );
+    assert!(!rejected.exists());
+}
+
+#[test]
+fn adr0005_i2_rejects_missing_empty_or_changed_upstream_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let font = font_fixture();
+    let original = distribution(&font, LICENSE);
+    let no_license = archive(&[(FONT_NAME, &font), (COPYRIGHT_NAME, COPYRIGHT)]);
+    let no_font = archive(&[(LICENSE_NAME, LICENSE), (COPYRIGHT_NAME, COPYRIGHT)]);
+    let empty_license = distribution(&font, b" \t\r\n");
+    for (expected, received) in [
+        (&original, &no_license),
+        (&no_license, &no_license),
+        (&no_font, &no_font),
+        (&empty_license, &empty_license),
+    ] {
+        let path = tmp.path().join("unpublished.zip");
+        assert!(
+            build_with(&inputs("1", "upstream-1", expected), &path, |_| Ok(
+                received.clone()
+            ))
+            .is_err()
+        );
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn adr0005_i3_i5_reproducible_snapshot_and_version_specific_identity() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let font = font_fixture();
+    let original = distribution(&font, LICENSE);
+    let unchanged = inputs("1", "upstream-1", &original);
+    let snapshot1 = build_with(&unchanged, &first.path().join("1.zip"), |_| {
+        Ok(original.clone())
+    })
+    .unwrap();
+    let snapshot2 = build_with(&unchanged, &second.path().join("1.zip"), |_| {
+        Ok(original.clone())
+    })
+    .unwrap();
+    assert_eq!(snapshot1.sha256, snapshot2.sha256);
+    assert_eq!(
+        fs::read(&snapshot1.path).unwrap(),
+        fs::read(&snapshot2.path).unwrap()
+    );
+    install(first.path(), "1", &snapshot1.path, &snapshot1.sha256).unwrap();
+    let old_id = Catalog::open(first.path()).unwrap().fonts()[0].id.clone();
+    for (n, changed_license) in [(2, LICENSE), (3, b"Different license text\n".as_slice())] {
+        let version = n.to_string();
+        let changed = distribution(&font, changed_license);
+        let mut current = unchanged.clone();
+        current.version = version.clone();
+        let upstream = current.archives.get("distribution").unwrap().clone();
+        current.archives.insert(
+            "second".into(),
+            InputArchive {
+                release: "upstream-2".into(),
+                url: "https://test.invalid/b.zip".into(),
+                sha256: sha256(&changed),
+                ..upstream
+            },
+        );
+        let mut new_font = current.fonts[0].clone();
+        new_font.file.archive = "second".into();
+        for document in &mut new_font.documents {
+            document.file.archive = "second".into();
+        }
+        current.fonts.push(new_font);
+        let snapshot = build_with(&current, &first.path().join(format!("{n}.zip")), |url| {
+            Ok(if url == URL {
+                original.clone()
+            } else {
+                changed.clone()
+            })
+        })
+        .unwrap();
+        install(first.path(), &version, &snapshot.path, &snapshot.sha256).unwrap();
+        let catalog = Catalog::open(first.path()).unwrap();
+        assert_eq!(catalog.fonts().len(), 2);
+        assert!(catalog.fonts().iter().any(|font| font.id == old_id));
+        let newest = catalog
+            .fonts()
+            .iter()
+            .find(|font| font.id != old_id)
+            .unwrap();
+        assert_eq!(newest.version.as_deref(), Some("upstream-2"));
+        assert_eq!(
+            catalog.bytes(&newest.licenses[0].path).unwrap(),
+            changed_license
+        );
+    }
+}
+
+#[test]
+fn adr0005_i4_a2_a3_failed_updates_retain_catalog_and_unrelated_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let distribution = distribution(&font_fixture(), LICENSE);
+    for area in [
+        "cache/fonts",
+        "local/fonts",
+        "project/fonts",
+        "shared/fonts",
+    ] {
+        fs::create_dir_all(tmp.path().join(area)).unwrap();
+        fs::write(tmp.path().join(area).join("retained"), area).unwrap();
+    }
+    let a = build_with(
+        &inputs("1", "upstream-1", &distribution),
+        &tmp.path().join("1.zip"),
+        |_| Ok(distribution.clone()),
+    )
+    .unwrap();
+    let b = build_with(
+        &inputs("2", "upstream-2", &distribution),
+        &tmp.path().join("2.zip"),
+        |_| Ok(distribution.clone()),
+    )
+    .unwrap();
+    install(tmp.path(), "1", &a.path, &a.sha256).unwrap();
+    let before = Catalog::open(tmp.path()).unwrap();
+    assert!(install(tmp.path(), "2", &b.path, &a.sha256).is_err());
+
+    let mut good = ZipArchive::new(fs::File::open(&b.path).unwrap()).unwrap();
+    let index_missing_files = {
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(&mut good.by_name("index.json").unwrap(), &mut raw).unwrap();
+        archive(&[("index.json", &raw)])
+    };
+    let missing = tmp.path().join("missing.zip");
+    fs::write(&missing, &index_missing_files).unwrap();
+    assert!(install(tmp.path(), "2", &missing, &sha256(&index_missing_files)).is_err());
+    fs::write(&missing, b"truncated").unwrap();
+    assert!(install(tmp.path(), "2", &missing, &sha256(b"truncated")).is_err());
+    assert_eq!(Catalog::open(tmp.path()).unwrap().version(), Some("1"));
+
+    install(tmp.path(), "2", &b.path, &b.sha256).unwrap();
+    let after = Catalog::open(tmp.path()).unwrap();
+    assert_eq!(after.version(), Some("2"));
+    assert_eq!(before.version(), Some("1"));
+    assert_eq!(
+        before.bytes(&before.fonts()[0].path).unwrap(),
+        font_fixture()
+    );
+    install(tmp.path(), "1", &a.path, &a.sha256).unwrap();
+    assert_eq!(Catalog::open(tmp.path()).unwrap().version(), Some("1"));
+    for area in [
+        "cache/fonts",
+        "local/fonts",
+        "project/fonts",
+        "shared/fonts",
+    ] {
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(area).join("retained")).unwrap(),
+            area
+        );
+    }
+    assert!(
+        build_with(
+            &inputs("3", "upstream-3", &distribution),
+            &tmp.path().join("3.zip"),
+            |_| { Err(Error::new("network", "download interrupted")) }
+        )
+        .is_err()
+    );
+}

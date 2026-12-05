@@ -1,0 +1,43 @@
+version = "1"
+
+[archives.andika]
+source = "SIL Global"
+release = "7.000"
+url = "https://github.com/silnrsi/font-andika/releases/download/v7.000/Andika-7.000.zip"
+sha256 = "88ba6ea41ef4a8e5214b090df8fa2983be1babe4843efaa99cdb6078b0e2c070"
+format = "zip"
+
+[archives.source-serif]
+source = "Adobe"
+release = "4.005R"
+url = "https://github.com/adobe-fonts/source-serif/releases/download/4.005R/source-serif-4.005_Desktop.zip"
+sha256 = "549fdb8f9a682bd06944298621404969f6de77c2e422ff3b8244a1dcd6a0c425"
+format = "zip"
+
+[archives.league-spartan]
+source = "The League of Moveable Type"
+release = "2.220"
+url = "https://github.com/theleagueof/league-spartan/releases/download/2.220/LeagueSpartan-2.220.zip"
+sha256 = "7de07d919332c1e7a95744fdff78facf44588f093ce023dc34826bda12bf56d0"
+format = "zip"
+
+[[fonts]]
+file = { archive = "andika", path = "Andika-7.000/Andika-Regular.ttf" }
+license_kind = "OFL-1.1"
+documents = [
+  { file = { archive = "andika", path = "Andika-7.000/OFL.txt" }, role = "license" },
+]
+
+[[fonts]]
+file = { archive = "source-serif", path = "source-serif-4.005_Desktop/OTF/SourceSerif4-Regular.otf" }
+license_kind = "OFL-1.1"
+documents = [
+  { file = { archive = "source-serif", path = "source-serif-4.005_Desktop/LICENSE.md" }, role = "license" },
+]
+
+[[fonts]]
+file = { archive = "league-spartan", path = "LeagueSpartan-2.220/static/TTF/LeagueSpartan-Regular.ttf" }
+license_kind = "OFL-1.1"
+documents = [
+  { file = { archive = "league-spartan", path = "LeagueSpartan-2.220/OFL.md" }, role = "license" },
+]
