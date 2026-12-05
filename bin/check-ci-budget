@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+results="$RUNNER_TEMP/ktav-budget-results"
+.dotfiles/bin/budget-check --measure-to "$results" docs/budgets.md
+elapsed=$(awk -F "$(printf '\037')" '
+  NR == 1 { next }
+  $1 == "R" && NF == 8 && $4 == "<=" && $5 ~ /^[0-9]+$/ && $8 ~ /^[0-9]+$/ {
+    rows++
+    printf "%s: %s <= %s (%s)\n", $2, $8, $5, $3 > "/dev/stderr"
+    if ($8 + 0 > $5 + 0) failed = 1
+    elapsed = $8
+    next
+  }
+  { failed = 1 }
+  END {
+    if (failed || rows != 1) exit 1
+    print elapsed
+  }
+' "$results")
+printf 'elapsed_seconds=%s\n' "$elapsed" >> "$GITHUB_OUTPUT"

@@ -72,3 +72,10 @@ macOS と Linux の `ktav compose RECIPE --to DIR` は `Library::compose` を呼
 
 出力ディレクトリには `font.ttf` または `font.otf`、構成と入力のハッシュを記録する `composition.json`、ライセンス文書を置く `notices/` が入る。
 すべての検証が終わった時点で新しいディレクトリを公開する。出力先がすでにある場合はエラーを返す。
+
+## CI
+
+`adr` ジョブは `main` への push と pull request で、ADR と変更不可の記録、文書のリンクを検査する。文書だけの差分では `rust` をスキップする。ルートの `LICENSE` はテストの入力として扱う。
+Rust の検査が必要な場合は、`adr` が成功した後に `rust` で整形、ビルド、テストを実行する。
+実行したジョブの計測時間の合計を 300 秒以内とし、各ジョブのランナー割り当て前の待ち時間を除く。
+[ADR 0013](adr/0013-separate-adr-and-rust-ci.md)

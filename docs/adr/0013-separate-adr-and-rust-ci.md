@@ -1,6 +1,6 @@
 # ADR 0013: ADR の検査と Rust の CI ジョブを分ける
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

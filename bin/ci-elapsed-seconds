@@ -5,6 +5,11 @@ case ${KTAV_CI_STARTED_AT:-} in
   ''|*[!0-9]*) exit 1 ;;
 esac
 
+previous=${KTAV_CI_PREVIOUS_SECONDS-0}
+case $previous in
+  ''|*[!0-9]*|0[0-9]*) exit 1 ;;
+esac
+
 now=$(date +%s)
 [ "$now" -ge "$KTAV_CI_STARTED_AT" ] || exit 1
-printf '%s\n' "$((now - KTAV_CI_STARTED_AT))"
+printf '%s\n' "$((previous + now - KTAV_CI_STARTED_AT))"
