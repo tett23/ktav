@@ -15,6 +15,7 @@ use std::{
 use tempfile::NamedTempFile;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::FileOptions};
 
+#[cfg(not(target_os = "wasi"))]
 mod multipart;
 
 const SCHEMA: u32 = 1;
@@ -407,8 +408,10 @@ pub fn update(state_dir: &Path, version: &str) -> Result<String> {
     })
 }
 
+#[cfg(not(target_os = "wasi"))]
 type AssetResponse = std::result::Result<Box<dyn Read>, ureq::Error>;
 
+#[cfg(not(target_os = "wasi"))]
 fn update_from(
     state_dir: &Path,
     version: &str,
@@ -437,6 +440,7 @@ fn update_from(
     }
 }
 
+#[cfg(not(target_os = "wasi"))]
 fn read_bounded(input: impl Read, limit: u64, url: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     input
@@ -792,5 +796,5 @@ fn network_error(error: ureq::Error) -> Error {
     Error::new("network", error.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "wasi")))]
 mod multipart_tests;
