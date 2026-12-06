@@ -15,6 +15,8 @@ use std::{
 use tempfile::NamedTempFile;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::FileOptions};
 
+mod multipart;
+
 const SCHEMA: u32 = 1;
 const INDEX: &str = "index.json";
 const UPSTREAM: &str = "upstream.json";
@@ -395,25 +397,53 @@ fn collect_asset(
 
 /// Switch to the specified version from the official ktav release assets.
 pub fn update(state_dir: &Path, version: &str) -> Result<String> {
+    let agent = https_agent();
+    update_from(state_dir, version, |url| {
+        let response = agent.get(url).call()?;
+        Ok(Box::new(response.into_body().into_reader()))
+    })
+}
+
+type AssetResponse = std::result::Result<Box<dyn Read>, ureq::Error>;
+
+fn update_from(
+    state_dir: &Path,
+    version: &str,
+    mut retrieve: impl FnMut(&str) -> AssetResponse,
+) -> Result<String> {
     check_version(version)?;
     let url = format!("{RELEASES}/catalog-{version}/catalog-{version}.zip");
-    let agent = https_agent();
-    let checksum = agent
-        .get(format!("{url}.sha256"))
-        .call()
-        .map_err(network_error)?
-        .body_mut()
-        .with_config()
-        .limit(4096)
-        .read_to_string()
-        .map_err(network_error)?;
+    let checksum_url = format!("{url}.sha256");
+    let checksum = String::from_utf8(read_bounded(
+        retrieve(&checksum_url).map_err(network_error)?,
+        4096,
+        &checksum_url,
+    )?)
+    .map_err(|error| catalog_error(error.to_string()))?;
     let digest = checksum
         .split_whitespace()
         .next()
         .ok_or_else(|| catalog_error("The catalog checksum is empty"))?;
     check_digest(digest)?;
-    let mut response = agent.get(url).call().map_err(network_error)?;
-    install_reader(state_dir, version, response.body_mut().as_reader(), digest)
+    match retrieve(&url) {
+        Ok(input) => install_reader(state_dir, version, input, digest),
+        Err(ureq::Error::StatusCode(404)) => {
+            multipart::install_parts(state_dir, version, digest, &url, retrieve)
+        }
+        Err(error) => Err(network_error(error)),
+    }
+}
+
+fn read_bounded(input: impl Read, limit: u64, url: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| network_error(error.into()))?;
+    if bytes.len() as u64 > limit {
+        return Err(catalog_error(format!("{url} exceeds {limit} bytes")));
+    }
+    Ok(bytes)
 }
 
 /// Select an explicit snapshot from a caller-provided local file and known digest.
@@ -427,13 +457,24 @@ fn install_reader(
     input: impl Read,
     digest: &str,
 ) -> Result<String> {
+    install_with(state_dir, version, digest, |file| {
+        stream_digest(input, file)
+    })
+}
+
+fn install_with(
+    state_dir: &Path,
+    version: &str,
+    digest: &str,
+    write: impl FnOnce(&mut File) -> Result<String>,
+) -> Result<String> {
     check_version(version)?;
     check_digest(digest)?;
     let target = active_path(state_dir);
     let directory = state_dir.join("catalog");
     fs::create_dir_all(&directory)?;
     let mut staging = NamedTempFile::new_in(directory)?;
-    let actual = stream_digest(input, staging.as_file_mut())?;
+    let actual = write(staging.as_file_mut())?;
     if actual != digest {
         return Err(Error::new(
             "hash_mismatch",
@@ -745,3 +786,6 @@ fn zip_error(error: zip::result::ZipError) -> Error {
 fn network_error(error: ureq::Error) -> Error {
     Error::new("network", error.to_string())
 }
+
+#[cfg(test)]
+mod multipart_tests;

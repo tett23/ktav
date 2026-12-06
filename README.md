@@ -18,6 +18,8 @@ ktav catalog update 1
 ktav search "Source Serif"
 ```
 
+Use `ktav catalog update 2` for the full catalog. ktav verifies each downloaded part and the complete snapshot before selecting it.
+
 Without `--source`, `ktav search` includes catalog, registered, imported, and system fonts. Use `--source system` to list fonts from Core Text on macOS or Fontconfig on Linux, and `--source import` to list only imports. `--source local` includes both registered fonts and imports.
 
 Search results report whether each font is available and whether ktav can verify permission for the selected use.
