@@ -15,6 +15,7 @@ jobs:
     outputs:
       rust_required: ${{ steps.rust.outputs.required }}
       elapsed_seconds: ${{ steps.budget.outputs.elapsed_seconds }}
+      budget_artifact: ${{ steps.budget_artifact.outcome == 'success' && format('ktav-ci-adr-budget-{0}', github.run_attempt) || '' }}
     steps:
       - name: Start CI timer
         run: printf 'KTAV_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
@@ -75,13 +76,25 @@ jobs:
       - name: Check CI budget
         id: budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
-        run: sh bin/check-ci-budget
+        run: sh bin/check-ci-budget 'GitHub Actions CI'
+      - name: Save the CI budget result
+        id: budget_artifact
+        if: >-
+          ${{ !cancelled() && steps.budget.outputs.report_ready == 'true'
+          && (steps.rust.outputs.required == 'false' || steps.budget.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ktav-ci-adr-budget-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ktav-budget-report
+          if-no-files-found: error
 
   rust:
     needs: adr
     if: needs.adr.outputs.rust_required == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      budget_artifact: ${{ steps.budget_artifact.outcome == 'success' && format('ktav-ci-rust-budget-{0}', github.run_attempt) || '' }}
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -121,6 +134,7 @@ jobs:
       - name: Build Rust targets
         run: cargo +stable build --workspace --locked --all-targets
       - name: Run Rust tests
+        id: rust_tests
         run: cargo +stable test --workspace --locked --all-targets
       - name: Prepare Rust dependency cache
         id: prepare_rust_cache
@@ -147,8 +161,34 @@ jobs:
           ref: 369d62ff112cc6bbc49513e22cd4bafa60c0a907
           path: .dotfiles
           persist-credentials: false
-      - name: Test the release budget check
-        run: sh tests/release-ci-budget.sh
+      - name: Test budget checks and issue reporting
+        run: |
+          sh tests/release-ci-budget.sh
+          sh tests/budget-issues.sh
       - name: Check CI budget
+        id: budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
-        run: sh bin/check-ci-budget
+        run: sh bin/check-ci-budget 'GitHub Actions CI'
+      - name: Save the CI budget result
+        id: budget_artifact
+        if: >-
+          ${{ !cancelled() && steps.budget.outputs.report_ready == 'true'
+          && (steps.rust_tests.outcome == 'success' || steps.budget.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ktav-ci-rust-budget-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ktav-budget-report
+          if-no-files-found: error
+
+  report-budget:
+    needs: [adr, rust]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && (needs.rust.outputs.budget_artifact != '' || needs.adr.outputs.budget_artifact != '') }}
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/budget-report.yml
+    with:
+      budget: ci
+      artifact_name: ${{ needs.rust.outputs.budget_artifact || needs.adr.outputs.budget_artifact }}

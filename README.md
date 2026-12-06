@@ -99,7 +99,7 @@ Install [adr-guard](https://github.com/tett23/adr-guard) and enable the reposito
 git config core.hooksPath .githooks
 ```
 
-See the [specification](docs/specifications.md) for behavior and the [CI budget](docs/budgets.md) for the time limit.
+See the [specification](docs/specifications.md) for behavior and the [CI budget](docs/budgets.md) for the time limit. Budget overruns on `main` and on release tags that pass the version check are tracked in GitHub Issues.
 
 ## Releases
 

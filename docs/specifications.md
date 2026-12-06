@@ -157,3 +157,6 @@ Release ワークフローは、版の確認、各ターゲットのパッケー
 Rust の検査が必要な場合は、`adr` が成功した後に `rust` で整形、ビルド、テストを実行する。Cargo の依存取得物とビルド出力はキャッシュから復元できる。
 実行したジョブの計測時間の合計を 300 秒以内とし、各ジョブのランナー割り当て前の待ち時間を除く。
 [ADR 0013](adr/0013-separate-adr-and-rust-ci.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)
+
+通常 CI の `main` への push と、配布 CI の配布条件を満たすタグの push または `main` での手動実行で、合計が予算を超えたら GitHub Issue に記録する。通常 CI と配布 CI は別の Issue で追跡する。超過の悪化、回復、回復後の再超過は、開いている Issue にコメントする。
+[ADR 0030](adr/0030-report-ci-budget-violations-in-github-issues.md)

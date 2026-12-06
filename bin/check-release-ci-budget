@@ -35,4 +35,4 @@ done
 
 KTAV_CI_PREVIOUS_SECONDS=$seconds
 export KTAV_CI_PREVIOUS_SECONDS
-exec sh bin/check-ci-budget
+exec sh bin/check-ci-budget 'GitHub Actions Release CI'

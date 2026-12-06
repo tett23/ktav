@@ -1,0 +1,40 @@
+name: Report CI budget
+
+on:
+  workflow_call:
+    inputs:
+      budget:
+        required: true
+        type: string
+      artifact_name:
+        required: true
+        type: string
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: ktav-budget-issues-${{ inputs.budget }}
+      queue: max
+    steps:
+      - name: Check out the budget reporter
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tett23/dotfiles
+          ref: 369d62ff112cc6bbc49513e22cd4bafa60c0a907
+          path: .dotfiles
+          persist-credentials: false
+      - name: Download the selected measurement
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/ktav-budget-report-data
+      - name: Update the budget issue
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: .dotfiles/bin/budget-check --report-from "$RUNNER_TEMP/ktav-budget-report-data/ktav-budget-report"
