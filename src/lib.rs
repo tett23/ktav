@@ -16,6 +16,7 @@ pub mod license;
 pub mod local;
 pub mod matching;
 mod model;
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub mod permissions;
 mod purpose;
 mod sfnt;

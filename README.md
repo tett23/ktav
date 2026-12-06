@@ -7,7 +7,7 @@ It provides a command-line tool and a Rust library for font workflows in [Aleph]
 
 Download the archive for your platform and its `.sha256` file from [GitHub Releases](https://github.com/tett23/ktav/releases).
 In the download directory, run `shasum -a 256 -c ARCHIVE.tar.gz.sha256` and `tar -xzf ARCHIVE.tar.gz`, replacing `ARCHIVE` with the downloaded filename stem.
-Move `ktav` to a directory on your `PATH` and run `ktav --help`.
+On Linux and macOS, move `ktav` to a directory on your `PATH` and run `ktav --help`. For WASI, follow the [Wasmtime instructions](#wasi) below.
 
 To build from source instead, run `cargo install --path . --locked` from a checkout of this repository.
 
@@ -50,6 +50,18 @@ Use `ktav local register PATH` to index a font file or directory in place.
 Run `ktav help` for the command list and `ktav help local register` for a command's arguments.
 Use `--json` for scripts and `--state-dir DIR` to choose a library directory.
 
+### WASI
+
+The `wasm32-wasip1` archive contains `ktav.wasm`, a WASI Preview 1 module for Wasmtime.
+Download a catalog ZIP and its SHA-256 file from [GitHub Releases](https://github.com/tett23/ktav/releases). Verify the ZIP with `shasum -a 256 -c`, then place it at `state/catalog/current.zip` and run the CLI from the directory containing `state` and `ktav.wasm`.
+
+```sh
+wasmtime run --dir . ktav.wasm --state-dir state search --source catalog
+```
+
+Wasmtime's `--dir .` grants the CLI access to the current directory. The CLI uses `--state-dir state` to locate the catalog within it.
+Use a native build to download catalogs, find system fonts, compose fonts, or check and manage individual workspace permissions.
+
 ## Record a project font permission
 
 If you verified permission to include a font whose embedded license is missing or contains only a link, you can record that permission for one face and use. The example below assumes a project with `manifest.toml` and `fonts/Example.ttf`. Use your own documented basis for the permission.
@@ -91,7 +103,7 @@ See the [specification](docs/specifications.md) for behavior and the [CI budget]
 
 ## Releases
 
-The Release workflow packages `ktav` for Linux x86-64, macOS Apple silicon, and macOS Intel.
+The Release workflow packages `ktav` for Linux x86-64, Linux AArch64, and macOS Apple silicon. It also packages `ktav.wasm` for WASI Preview 1.
 To check the packages before publishing, run the workflow manually and download the archives and SHA-256 files from Actions.
 
 For a release, set the version in `Cargo.toml` and update `Cargo.lock`, then push an annotated tag for that commit on `main`, such as `v0.1.0`.

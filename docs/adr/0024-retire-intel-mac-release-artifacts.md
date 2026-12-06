@@ -1,6 +1,6 @@
 # ADR 0024: Linux AArch64 向けの配布を追加し、Intel Mac 向けの配布を終了する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

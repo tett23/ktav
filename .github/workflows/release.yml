@@ -56,10 +56,12 @@ jobs:
         include:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
           - os: macos-15
             target: aarch64-apple-darwin
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
+          - os: ubuntu-22.04
+            target: wasm32-wasip1
     env:
       RELEASE_TAG: ${{ needs.version.outputs.tag }}
       RUST_TARGET: ${{ matrix.target }}
@@ -70,21 +72,64 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
       - name: Build the release binary
+        if: matrix.target != 'wasm32-wasip1'
         run: cargo +stable build --release --workspace --locked --all-targets --target "$RUST_TARGET"
       - name: Run release tests
+        if: matrix.target != 'wasm32-wasip1'
         run: cargo +stable test --release --workspace --locked --all-targets --target "$RUST_TARGET"
+      - name: Build the WASI release binary
+        if: matrix.target == 'wasm32-wasip1'
+        shell: bash
+        run: |
+          rustup target add --toolchain stable "$RUST_TARGET"
+          cargo +stable build --locked --release --bin ktav --target "$RUST_TARGET"
+      - name: Run WASI release tests
+        if: matrix.target == 'wasm32-wasip1'
+        shell: bash
+        run: |
+          wasm="$PWD/target/$RUST_TARGET/release/ktav.wasm"
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          cd "$scratch"
+
+          runtime_archive=wasmtime-v50.0.1-x86_64-linux.tar.xz
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v50.0.1/$runtime_archive" \
+            --output "$runtime_archive"
+          printf '%s  %s\n' 685466455dd42a14774a86c36c8f2e45cbb9bd6d92a850139315df60a75498a5 "$runtime_archive" | sha256sum -c -
+          tar -xJf "$runtime_archive"
+          wasmtime="./${runtime_archive%.tar.xz}/wasmtime"
+
+          version=$("$wasmtime" run "$wasm" --version)
+          printf '%s\n' "$version"
+          test "$version" = "ktav ${RELEASE_TAG#v}"
+
+          catalog=state/catalog/current.zip
+          mkdir -p state/catalog
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/tett23/ktav/releases/download/catalog-1/catalog-1.zip" \
+            --output "$catalog"
+          printf '%s  %s\n' c6645ad948358398181ad2814e738151bb0bcd7b866e7e8cf907924efc251275 "$catalog" | sha256sum -c -
+          "$wasmtime" run --dir . "$wasm" --state-dir state --json search --source catalog |
+            jq -e 'type == "array" and length == 3'
       - name: Package and checksum the CLI
         shell: bash
         run: |
-          binary="target/$RUST_TARGET/release/ktav"
-          "$binary" --help
+          cli=ktav
+          if [[ "$RUST_TARGET" == wasm32-wasip1 ]]; then
+            cli=ktav.wasm
+          fi
+          binary="target/$RUST_TARGET/release/$cli"
+          if [[ "$RUST_TARGET" != wasm32-wasip1 ]]; then
+            "$binary" --help
+          fi
           stage=$(mktemp -d)
           trap 'rm -rf "$stage"' EXIT
-          install -m 755 "$binary" "$stage/ktav"
+          install -m 755 "$binary" "$stage/$cli"
           cp LICENSE README.md "$stage/"
           mkdir dist
           archive="ktav-$RELEASE_TAG-$RUST_TARGET.tar.gz"
-          tar -czf "dist/$archive" -C "$stage" ktav LICENSE README.md
+          tar -czf "dist/$archive" -C "$stage" "$cli" LICENSE README.md
           cd dist
           shasum -a 256 "$archive" > "$archive.sha256"
           shasum -a 256 -c "$archive.sha256"
@@ -125,7 +170,7 @@ jobs:
             exit 1
           fi
           assets=()
-          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin wasm32-wasip1; do
             archive="ktav-$RELEASE_TAG-$target.tar.gz"
             printf '%s  %s\n' "$(sha256sum -- "$archive" | cut -d ' ' -f 1)" "$archive" |
               cmp - "$archive.sha256"

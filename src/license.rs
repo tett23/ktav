@@ -343,6 +343,7 @@ pub(crate) fn set_selections(report: &mut LicenseReport, decisions: Vec<OutputDe
     refresh_summary(report);
 }
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub(crate) fn apply_manual_permission(
     report: &mut LicenseReport,
     permission: &crate::permissions::Permission,
