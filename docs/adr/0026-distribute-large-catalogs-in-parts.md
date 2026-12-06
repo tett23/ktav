@@ -1,6 +1,6 @@
 # ADR 0026: 大きな公開カタログを分割して配布する
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

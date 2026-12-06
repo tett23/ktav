@@ -1,6 +1,6 @@
 # ADR 0005: 配布元と版を固定してカタログを作成、更新する
 
-Status: superseded [{"part":"利用者のカタログを更新する（配布元メタデータ付き ZIP の検証）","by":["docs/adr/0021-read-catalogs-with-upstream-metadata.md"],"kind":"supplement"}]
+Status: superseded [{"part":"利用者のカタログを更新する（配布元メタデータ付き ZIP の検証）","by":["docs/adr/0021-read-catalogs-with-upstream-metadata.md"],"kind":"supplement"},{"part":"利用者のカタログを更新する（分割された公開 ZIP の取得と検証）","by":["docs/adr/0026-distribute-large-catalogs-in-parts.md"],"kind":"supplement"}]
 
 ## 文脈
 

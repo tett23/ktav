@@ -8,6 +8,8 @@
 同名のフォントでも配布版と文書の組をフォント ID で区別する。
 [ADR 0005](adr/0005-build-and-update-catalog.md)
 
+単一の ZIP が HTTP 404 の場合は、`catalog-VERSION.zip.parts.json` を読み、番号順にパートを取得する。各パートのバイト数と SHA-256、および結合した ZIP の SHA-256 を検証してからカタログを切り替える。[ADR 0026](adr/0026-distribute-large-catalogs-in-parts.md)
+
 配布元メタデータを含むカタログは、インデックスの `upstream_sha256` と `upstream.json` の内容を照合してから読み込む。
 この形式ではアセットの識別に配布元 URL も含める。[ADR 0021](adr/0021-read-catalogs-with-upstream-metadata.md)
 
