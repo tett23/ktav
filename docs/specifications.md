@@ -138,6 +138,15 @@ macOS と Linux の `ktav compose RECIPE --to DIR` は `Library::compose` を呼
 出力ディレクトリには `font.ttf` または `font.otf`、構成と入力のハッシュを記録する `composition.json`、ライセンス文書を置く `notices/` が入る。
 すべての検証が終わった時点で新しいディレクトリを公開する。出力先がすでにある場合はエラーを返す。
 
+## リリース
+
+Release ワークフローは Linux x86-64、Linux AArch64、macOS Apple silicon の CLI をビルドしてテストする。
+WASI 向けには `wasm32-wasip1` をビルドし、Wasmtime で `ktav.wasm` が起動し、ローカルカタログを検索できることを確認する。
+WASI 版の利用時は、Wasmtime にディレクトリを公開し、ハッシュを検証したカタログ ZIP の保管先を `--state-dir` で指定する。
+ネットワークからのカタログ取得、OS フォント列挙、フォント合成、ワークスペースの個別許可の判定と管理にはネイティブ版を使う。
+注釈付きタグの push による実行では、各ビルドとテストが成功すると、対応する GitHub Release に各アーカイブとそれぞれの SHA-256 ファイルを添付する。
+[ADR 0012](adr/0012-build-and-publish-cli-releases.md)、[ADR 0024](adr/0024-retire-intel-mac-release-artifacts.md)、[ADR 0025](adr/0025-package-the-wasi-cli.md)
+
 ## CI
 
 `adr` ジョブは `main` への push と pull request で、ADR と変更不可の記録、文書のリンクを検査する。文書だけの差分では `rust` をスキップする。ルートの `LICENSE` はテストの入力として扱う。

@@ -1,21 +1,27 @@
 use crate::cache::{Cache, FetchResult};
 use crate::catalog::Catalog;
-use crate::compose::{self, CharacterClass, PreflightReport, Recipe, Source, SourceDocument};
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+use crate::compose::CharacterClass;
+use crate::compose::{self, PreflightReport, Recipe, Source, SourceDocument};
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 use crate::compose_ttf::{self, Allocation, Export};
 use crate::embedded_license::EmbeddedLicense;
 use crate::imports::Imports;
 use crate::license::{self, Format, LicenseReport, Use};
 use crate::local::LocalStore;
 use crate::matching::{Match, resolve, verified_license};
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 use crate::permissions::{self, Permission, PermissionUse, ProjectFont};
 use crate::{
     CopyResult, DocumentRole, Error, FontInfo, FontPurpose, FontSelection, FontSelectionBasis,
     LicenseDocument, LicenseKind, Origin, Result, search, sha256,
 };
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 use read_fonts::{FontRef, TableProvider, tables::cmap::CmapIterLimits, types::GlyphId};
 use serde::Serialize;
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+use std::collections::BTreeSet;
 use std::{
-    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -293,6 +299,7 @@ impl Library {
     }
 
     /// Composes the fixed editions in a recipe into a newly published directory.
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn compose(&self, recipe: &Recipe, to: &Path) -> Result<Export> {
         self.with_composition_sources(recipe, |sources| {
             let report = managed_preflight(recipe, sources)?;
@@ -512,6 +519,7 @@ impl Library {
 
     /// Reports the output conditions of the exact font file in a Golem workspace.
     /// A project permission can be used without the font being installed in ktav.
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn check_project_license(
         &self,
         project: &Path,
@@ -534,6 +542,7 @@ impl Library {
     }
 
     /// Rechecks the edition and restrictions before recording a portable permission.
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn add_project_permission(
         &self,
         project: &Path,
@@ -561,6 +570,7 @@ impl Library {
         permissions::add(&root, font, purpose, basis, documents)
     }
 
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn check_project_edition(
         &self,
         root: &Path,
@@ -651,6 +661,7 @@ impl Library {
         ))
     }
 
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn find_project_edition(
         &self,
         expected: &ProjectFont,
@@ -810,6 +821,7 @@ impl PreparedFont {
     }
 }
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn project_font(font: &ProjectFont, id: Option<&str>) -> FontInfo {
     FontInfo {
         id: id
@@ -830,6 +842,7 @@ fn project_font(font: &ProjectFont, id: Option<&str>) -> FontInfo {
     }
 }
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn project_report(
     format: Format,
     usage: Use,
@@ -1138,6 +1151,7 @@ fn edition_error(font: &FontInfo, mut error: Error) -> Error {
     error
 }
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn character_assignments(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocation>> {
     let mut characters = BTreeSet::new();
     for source in sources {

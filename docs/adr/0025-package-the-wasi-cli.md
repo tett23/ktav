@@ -1,6 +1,6 @@
 # ADR 0025: WASI 版の CLI を配布する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

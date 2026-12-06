@@ -18,6 +18,7 @@ use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::FileOptions
 const SCHEMA: u32 = 1;
 const INDEX: &str = "index.json";
 const UPSTREAM: &str = "upstream.json";
+#[cfg(not(target_os = "wasi"))]
 const RELEASES: &str = "https://github.com/tett23/ktav/releases/download";
 
 /// Pinned sources and the per-font document associations reviewed by the maintainer.
@@ -164,6 +165,7 @@ impl Catalog {
     }
 }
 
+#[cfg(not(target_os = "wasi"))]
 pub fn build_from(definition: &Path, output: &Path) -> Result<Snapshot> {
     let inputs = toml::from_str(&fs::read_to_string(definition)?)
         .map_err(|error| catalog_error(error.to_string()))?;
@@ -394,6 +396,7 @@ fn collect_asset(
 }
 
 /// Switch to the specified version from the official ktav release assets.
+#[cfg(not(target_os = "wasi"))]
 pub fn update(state_dir: &Path, version: &str) -> Result<String> {
     check_version(version)?;
     let url = format!("{RELEASES}/catalog-{version}/catalog-{version}.zip");
@@ -714,7 +717,7 @@ fn check_version(version: &str) -> Result<()> {
 }
 
 fn check_url(url: &str) -> Result<()> {
-    let uri: ureq::http::Uri = url
+    let uri: http::Uri = url
         .parse()
         .map_err(|_| catalog_error("Invalid upstream URL"))?;
     if uri.scheme_str() != Some("https")
@@ -727,6 +730,7 @@ fn check_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "wasi"))]
 fn https_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(true)
@@ -742,6 +746,7 @@ fn zip_error(error: zip::result::ZipError) -> Error {
     catalog_error(error.to_string())
 }
 
+#[cfg(not(target_os = "wasi"))]
 fn network_error(error: ureq::Error) -> Error {
     Error::new("network", error.to_string())
 }
