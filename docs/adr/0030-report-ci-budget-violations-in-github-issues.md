@@ -1,6 +1,6 @@
 # ADR 0030: CI の予算超過を GitHub Issue に記録する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
