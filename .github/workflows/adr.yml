@@ -83,6 +83,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
       KTAV_CI_PREVIOUS_SECONDS: ${{ needs.adr.outputs.elapsed_seconds }}
     steps:
       - name: Start CI timer
@@ -93,12 +96,48 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Identify the Rust cache
+        id: rust_cache_key
+        shell: bash
+        env:
+          CARGO_LOCK_HASH: ${{ hashFiles('Cargo.lock') }}
+        run: |
+          target=$(rustc +stable --version --verbose | awk '/^host:/ { print $2 }')
+          compiler=$(rustc +stable --version | tr ' ' '-')
+          printf 'key=ktav-ci-v2-%s-%s-%s-%s\n' "$ImageOS" "$target" "$compiler" "$CARGO_LOCK_HASH" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust build cache
+        id: rust_cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.rust_cache_key.outputs.key }}
       - name: Check Rust formatting
         run: cargo +stable fmt --all -- --check
       - name: Build Rust targets
         run: cargo +stable build --workspace --locked --all-targets
       - name: Run Rust tests
         run: cargo +stable test --workspace --locked --all-targets
+      - name: Prepare Rust dependency cache
+        id: prepare_rust_cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: cargo +stable clean --locked --package ktav-fonts
+      - name: Save Rust build cache
+        if: steps.prepare_rust_cache.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.rust_cache_key.outputs.key }}
       - name: Check out budget checker
         id: budget_tool
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}
@@ -108,6 +147,8 @@ jobs:
           ref: 369d62ff112cc6bbc49513e22cd4bafa60c0a907
           path: .dotfiles
           persist-credentials: false
+      - name: Test the release budget check
+        run: sh tests/release-ci-budget.sh
       - name: Check CI budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
         run: sh bin/check-ci-budget
