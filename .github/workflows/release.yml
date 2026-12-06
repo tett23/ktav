@@ -16,9 +16,13 @@ jobs:
   version:
     name: Check release version
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      elapsed_seconds: ${{ steps.timing.outputs.elapsed_seconds }}
     steps:
+      - name: Start CI timer
+        run: printf 'KTAV_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -45,11 +49,17 @@ jobs:
             fi
           fi
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - name: Record version check time
+        id: timing
+        run: |
+          elapsed=$(bin/ci-elapsed-seconds)
+          printf 'elapsed_seconds=%s\n' "$elapsed" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build and test ${{ matrix.target }}
     needs: version
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
@@ -66,11 +76,32 @@ jobs:
       RELEASE_TAG: ${{ needs.version.outputs.tag }}
       RUST_TARGET: ${{ matrix.target }}
     steps:
+      - name: Start CI timer
+        run: printf 'KTAV_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
+      - name: Identify the Rust cache
+        id: rust_cache_key
+        shell: bash
+        env:
+          CARGO_LOCK_HASH: ${{ hashFiles('Cargo.lock') }}
+        run: |
+          compiler=$(rustc +stable --version | tr ' ' '-')
+          printf 'key=ktav-release-v2-%s-%s-%s-%s\n' "$ImageOS" "$RUST_TARGET" "$compiler" "$CARGO_LOCK_HASH" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust build cache
+        id: rust_cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.rust_cache_key.outputs.key }}
       - name: Build the release binary
         if: matrix.target != 'wasm32-wasip1'
         run: cargo +stable build --release --workspace --locked --all-targets --target "$RUST_TARGET"
@@ -133,6 +164,24 @@ jobs:
           cd dist
           shasum -a 256 "$archive" > "$archive.sha256"
           shasum -a 256 -c "$archive.sha256"
+      - name: Record target build and test time
+        run: bin/ci-elapsed-seconds > "dist/$RUST_TARGET.elapsed"
+      - name: Prepare Rust dependency cache
+        id: prepare_rust_cache
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: cargo +stable clean --locked --release --target "$RUST_TARGET" --package ktav-fonts
+      - name: Save Rust build cache
+        if: steps.prepare_rust_cache.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.rust_cache_key.outputs.key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ktav-${{ matrix.target }}
@@ -140,17 +189,19 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish GitHub Release
-    if: github.event_name == 'push'
+    name: Verify release and publish tags
     needs: [version, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ needs.version.outputs.tag }}
+      RELEASE_VERSION_SECONDS: ${{ needs.version.outputs.elapsed_seconds }}
+      RELEASE_TARGETS: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin wasm32-wasip1
     steps:
+      - name: Start CI timer
+        run: printf 'KTAV_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -160,22 +211,45 @@ jobs:
           pattern: ktav-*
           merge-multiple: true
           path: dist
-      - name: Verify and publish the release assets
+      - name: Check out budget checker
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tett23/dotfiles
+          ref: 369d62ff112cc6bbc49513e22cd4bafa60c0a907
+          path: .dotfiles
+          persist-credentials: false
+      - name: Verify release assets
         shell: bash
         working-directory: dist
+        run: |
+          read -ra targets <<< "$RELEASE_TARGETS"
+          assets=()
+          for target in "${targets[@]}"; do
+            archive="ktav-$RELEASE_TAG-$target.tar.gz"
+            digest=$(sha256sum -- "$archive")
+            printf '%s  %s\n' "${digest%% *}" "$archive" |
+              cmp - "$archive.sha256"
+            assets+=("$archive" "$archive.sha256")
+          done
+          printf '%s\n' "${assets[@]}" > "$RUNNER_TEMP/ktav-verified-assets"
+      - name: Check release CI budget
+        shell: bash
+        run: |
+          sh bin/check-release-ci-budget "$RELEASE_VERSION_SECONDS" dist
+      - name: Publish GitHub Release
+        if: github.event_name == 'push'
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if [[ "$(git cat-file -t "refs/tags/$RELEASE_TAG")" != tag ]] ||
              [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" != "$(git rev-parse HEAD)" ]]; then
             echo "The original annotated tag is required to publish the release notes." >&2
             exit 1
           fi
-          assets=()
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin wasm32-wasip1; do
-            archive="ktav-$RELEASE_TAG-$target.tar.gz"
-            printf '%s  %s\n' "$(sha256sum -- "$archive" | cut -d ' ' -f 1)" "$archive" |
-              cmp - "$archive.sha256"
-            assets+=("$archive" "$archive.sha256")
-          done
+          mapfile -t assets < "$RUNNER_TEMP/ktav-verified-assets"
           options=()
           version=${RELEASE_TAG%%+*}
           if [[ "$version" == *-* ]]; then

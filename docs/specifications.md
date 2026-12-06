@@ -146,12 +146,14 @@ Release ワークフローは Linux x86-64、Linux AArch64、macOS Apple silicon
 WASI 向けには `wasm32-wasip1` をビルドし、Wasmtime で `ktav.wasm` が起動し、ローカルカタログを検索できることを確認する。
 WASI 版の利用時は、Wasmtime にディレクトリを公開し、ハッシュを検証したカタログ ZIP の保管先を `--state-dir` で指定する。
 ネットワークからのカタログ取得、OS フォント列挙、フォント合成、ワークスペースの個別許可の判定と管理にはネイティブ版を使う。
-注釈付きタグの push による実行では、各ビルドとテストが成功すると、対応する GitHub Release に各アーカイブとそれぞれの SHA-256 ファイルを添付する。
-[ADR 0012](adr/0012-build-and-publish-cli-releases.md)、[ADR 0024](adr/0024-retire-intel-mac-release-artifacts.md)、[ADR 0025](adr/0025-package-the-wasi-cli.md)
+Release ワークフローは、版の確認、各ターゲットのパッケージ化、配布アーカイブの SHA-256 検証までにかかった各ジョブの時間を足し、合計300秒以内かを確かめる。計測は各ジョブの最初の計測ステップから始まる。ランナー割り当て前の待ち時間、キャッシュの保存、Actions へのアーティファクトのアップロード、ジョブ後処理、GitHub Releases への公開は計測の対象外とする。
+
+手動実行では、四つの配布物を Actions から取得できる。版を更新したコミットが `main` に入った後に手動実行すると、配布タグの実行で復元する Rust のビルドキャッシュを用意できる。注釈付きタグの push で、四つのビルドとテスト、チェックサム、予算の検査がすべて成功すると、GitHub Releases にアーカイブと SHA-256 ファイルを添付する。
+[ADR 0012](adr/0012-build-and-publish-cli-releases.md)、[ADR 0024](adr/0024-retire-intel-mac-release-artifacts.md)、[ADR 0025](adr/0025-package-the-wasi-cli.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)
 
 ## CI
 
 `adr` ジョブは `main` への push と pull request で、ADR と変更不可の記録、文書のリンクを検査する。文書だけの差分では `rust` をスキップする。ルートの `LICENSE` はテストの入力として扱う。
-Rust の検査が必要な場合は、`adr` が成功した後に `rust` で整形、ビルド、テストを実行する。
+Rust の検査が必要な場合は、`adr` が成功した後に `rust` で整形、ビルド、テストを実行する。Cargo の依存取得物とビルド出力はキャッシュから復元できる。
 実行したジョブの計測時間の合計を 300 秒以内とし、各ジョブのランナー割り当て前の待ち時間を除く。
-[ADR 0013](adr/0013-separate-adr-and-rust-ci.md)
+[ADR 0013](adr/0013-separate-adr-and-rust-ci.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)

@@ -104,11 +104,11 @@ See the [specification](docs/specifications.md) for behavior and the [CI budget]
 ## Releases
 
 The Release workflow packages `ktav` for Linux x86-64, Linux AArch64, and macOS Apple silicon. It also packages `ktav.wasm` for WASI Preview 1.
-To check the packages before publishing, run the workflow manually and download the archives and SHA-256 files from Actions.
+After the version change reaches `main`, run the Release workflow manually before tagging to warm the Rust build cache and check the packages. Download the archives and SHA-256 files from Actions.
 
 For a release, set the version in `Cargo.toml` and update `Cargo.lock`, then push an annotated tag for that commit on `main`, such as `v0.1.0`.
-Write the English release notes in the tag annotation. A tag such as `v0.1.0-rc` publishes a prerelease when it matches the Cargo version.
-[CLI release workflow ADR](docs/adr/0012-build-and-publish-cli-releases.md)
+Write the English release notes in the tag annotation. A tag such as `v0.1.0-rc` publishes a prerelease when it matches the Cargo version and all build, test, checksum, and budget checks pass. The Release workflow has a 300-second budget for the sum of measured job times.
+[CLI release workflow ADR](docs/adr/0012-build-and-publish-cli-releases.md), [CI budget ADR](docs/adr/0029-limit-release-ci-and-cache-rust-builds.md) · [Release CI budget ADR](docs/adr/0029-limit-release-ci-and-cache-rust-builds.md)
 
 ## License
 
