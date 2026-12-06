@@ -1,6 +1,6 @@
 # ADR 0029: 配布 CI に300秒の予算を適用し、Rust のビルドをキャッシュする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
