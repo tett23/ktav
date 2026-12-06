@@ -78,12 +78,32 @@ macOS の検索では、Core Text が列挙した通常ファイルの実パス�
 契約に基づく判定では JSON の `selection_basis` に `macos_sla` を返し、ファイル内の埋め込みライセンスの状態も保持する。
 [ADR 0019](adr/0019-assess-macos-fonts-by-search-purpose.md)
 
+## プロジェクトの個別許可
+
+`ktav license permission add` は、選んだフェイスの許可を書き込む。
+`--project`、`--font-path`、`--face`、`--sha256`、`--purpose`、`--basis` を指定する。
+用途には `pdf-subset`、`pdf-whole`、`html-bundle`、`epub-bundle` がある。
+添える文書が必要なら、そのプロジェクト内相対パスを `--document` で指定する。
+`list --project DIR` で許可を確認でき、`revoke --project DIR --id ID` で取り消せる。
+
+許可を記録した `.ktav/font-permissions.json` は Git で追跡できる。
+フォントと必要な文書が一致するチェックアウトなら、別マシンの空の状態ディレクトリからも許可を照合できる。
+標準の許諾チェックには、`--project`、`--font-path`、`--face`、`--sha256` を追加してプロジェクト内のフォントを渡す。
+
+用途別レポートの `manual_confirmation_eligible` は、既存の判定が選択不可でも、確認済みの許可を記録できるかを示す。
+ライセンスの記録がない場合や、一貫した URL しか記録されていない場合に、埋め込みフラグが用途に適合すれば記録できる。
+ライセンス本文に未確認の制限が残っている場合や、技術上の制限がある場合は選択不可を維持する。
+許可を適用したレポートは `manual_permission_id` と添付が必要な文書の相対パス、SHA-256 を返す。
+出力側は文書が出力計画に含まれることを確かめ、公開前に同じ許可を照合する。
+[ADR 0022](adr/0022-distinguish-license-confirmation-from-output-restrictions.md)
+
 ## Rust ライブラリと Aleph
 
 `Library` は、CLI と同じ管理データから検索、コピー、フォントと文書の照合、配布条件の判定を行う。
 `copy_to` はフォント ID と、保存したか再利用したファイルのパスを返す。
 `resolve` はフォントと文書の SHA-256 で候補を特定し、異なる版の候補が複数なら一覧で返す。
 CLI は `--state-dir` で同じ管理データの場所を指定できる。
+`Library::check_project_license`、`Library::add_project_permission` と `permissions` モジュールは、CLI と同じプロジェクトの個別許可を扱う。
 [ADR 0003](adr/0003-cli-commands.md)、[ADR 0008](adr/0008-aleph-font-integration.md)
 
 出力側は `Library::check_licenses_for` で出力の用途を確かめ、選んだ項目の ID、SHA-256、フェイス番号を保持する。

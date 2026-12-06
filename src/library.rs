@@ -7,6 +7,7 @@ use crate::imports::Imports;
 use crate::license::{self, Format, LicenseReport, Use};
 use crate::local::LocalStore;
 use crate::matching::{Match, resolve, verified_license};
+use crate::permissions::{self, Permission, PermissionUse, ProjectFont};
 use crate::{
     CopyResult, DocumentRole, Error, FontInfo, FontPurpose, FontSelection, FontSelectionBasis,
     LicenseDocument, LicenseKind, Origin, Result, search, sha256,
@@ -456,6 +457,7 @@ impl Library {
             let mut font = self.font(id)?;
             let mut contents = None;
             let mut selection_basis = None;
+            let mut manual_confirmation_eligible = false;
             let selection = purpose.map(|purpose| {
                 if font.origin == Origin::Local
                     && let Some(reviewed) = verified_license(&font, catalog.fonts())
@@ -476,6 +478,16 @@ impl Library {
                 let (eligibility, basis) =
                     reviewed_output_selection(&catalog, &font, embedded.as_ref(), &bytes, purpose);
                 selection_basis = basis;
+                let inspected_local = (embedded.is_none() && font.origin == Origin::Local)
+                    .then(|| EmbeddedLicense::from_bytes(&bytes, font.face, true));
+                if let Some(evidence) = embedded.as_ref().or(inspected_local.as_ref()) {
+                    manual_confirmation_eligible = crate::purpose::manual_confirmation_eligible(
+                        &font,
+                        evidence,
+                        purpose,
+                        &eligibility,
+                    );
+                }
                 if basis.is_none()
                     && let Some(embedded) = embedded
                 {
@@ -489,12 +501,194 @@ impl Library {
                 selection,
                 selection_basis,
                 attachment: contents,
+                manual_confirmation_eligible,
             });
             fonts.push(font);
         }
         let mut report = license::check(format, usage, &fonts);
         license::set_selections(&mut report, decisions);
         Ok(report)
+    }
+
+    /// Reports the output conditions of the exact font file in a Golem workspace.
+    /// A project permission can be used without the font being installed in ktav.
+    pub fn check_project_license(
+        &self,
+        project: &Path,
+        font: &ProjectFont,
+        purpose: PermissionUse,
+        id: Option<&str>,
+    ) -> Result<LicenseReport> {
+        let root = permissions::project_root(project)?;
+        let permissions = permissions::font_permissions(&root)?;
+        let mut report = self.check_project_edition(&root, font, purpose, id, &permissions)?;
+        if report.fonts[0].manual_confirmation_eligible
+            && let Some(permission) = permissions
+                .iter()
+                .find(|record| record.font == *font && record.purpose == purpose)
+        {
+            permission.verify_documents(&root)?;
+            license::apply_manual_permission(&mut report, permission);
+        }
+        Ok(report)
+    }
+
+    /// Rechecks the edition and restrictions before recording a portable permission.
+    pub fn add_project_permission(
+        &self,
+        project: &Path,
+        font: &ProjectFont,
+        purpose: PermissionUse,
+        basis: &str,
+        documents: &[PathBuf],
+    ) -> Result<Permission> {
+        let root = permissions::project_root(project)?;
+        let report = self.check_project_edition(&root, font, purpose, None, &[])?;
+        let row = &report.fonts[0];
+        if !row.manual_confirmation_eligible {
+            let (code, message) = match &row.selection {
+                Some(FontSelection::Disabled(reason)) => (
+                    reason.as_str(),
+                    "This font cannot use an individual permission.",
+                ),
+                _ => (
+                    "manual_permission_unnecessary",
+                    "The font is already enabled for this use.",
+                ),
+            };
+            return Err(Error::new(code, message));
+        }
+        permissions::add(&root, font, purpose, basis, documents)
+    }
+
+    fn check_project_edition(
+        &self,
+        root: &Path,
+        expected: &ProjectFont,
+        permission_use: PermissionUse,
+        id: Option<&str>,
+        permissions: &[Permission],
+    ) -> Result<LicenseReport> {
+        expected.validate()?;
+        let (format, usage) = permission_use.output();
+        let purpose = permission_use.into();
+        let mut font = project_font(expected, id);
+        let deny = |font, reason: &str| {
+            project_report(
+                format,
+                usage,
+                font,
+                FontSelection::Disabled(reason.to_owned()),
+                false,
+                None,
+            )
+        };
+        let bytes = match permissions::project_bytes(root, &expected.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.code == "not_found" => {
+                font.available = false;
+                return Ok(deny(font, "font_unavailable"));
+            }
+            Err(error) => return Err(error),
+        };
+        if sha256(&bytes) != expected.sha256
+            || permissions.iter().any(|record| {
+                record.font.path == expected.path && record.font.sha256 != expected.sha256
+            })
+        {
+            return Ok(deny(font, "font_changed"));
+        }
+        let metadata = crate::read_faces(&bytes)
+            .ok()
+            .and_then(|faces| faces.into_iter().find(|face| face.face == expected.face));
+        let Some(metadata) = metadata else {
+            return Ok(deny(font, "invalid_font"));
+        };
+        font.family = metadata.family;
+        font.style = metadata.style;
+        font.version = metadata.version;
+
+        let embedded = EmbeddedLicense::from_bytes(&bytes, expected.face, true);
+        let managed = self.find_project_edition(expected, id)?;
+        if let Some(edition) = managed {
+            if edition.sha256 != expected.sha256 || edition.face != expected.face {
+                return Ok(deny(font, "font_changed"));
+            }
+            // A reviewed license or agreement can impose terms even when the
+            // copied file has no name-table license record.
+            if edition.license_kind.is_some()
+                || !edition.licenses.is_empty()
+                || (edition.origin == Origin::System
+                    && crate::system::is_macos_bundled(&edition.path))
+            {
+                let mut report = self.check_licenses_for(
+                    format,
+                    usage,
+                    std::slice::from_ref(&edition.id),
+                    permission_use == PermissionUse::PdfWhole,
+                )?;
+                let row = &mut report.fonts[0];
+                row.path = Some(expected.path.clone());
+                row.manual_confirmation_eligible = false;
+                return Ok(report);
+            }
+        }
+        if let Some(reason) = crate::purpose::technical_restriction(Some(&embedded), None, purpose)
+        {
+            return Ok(deny(font, reason));
+        }
+        let selection = crate::purpose::select(&font, Some(&embedded), None, purpose);
+        let eligible =
+            crate::purpose::manual_confirmation_eligible(&font, &embedded, purpose, &selection);
+        let source = embedded_source(font, bytes, &embedded);
+        Ok(project_report(
+            format,
+            usage,
+            source.font,
+            selection,
+            eligible,
+            source.documents.into_iter().next(),
+        ))
+    }
+
+    fn find_project_edition(
+        &self,
+        expected: &ProjectFont,
+        id: Option<&str>,
+    ) -> Result<Option<FontInfo>> {
+        if let Some(id) = id {
+            match self.font(id) {
+                Ok(font)
+                    if font.sha256 != expected.sha256
+                        || font.face != expected.face
+                        || font.license_kind.is_some()
+                        || !font.licenses.is_empty()
+                        || font.origin == Origin::System =>
+                {
+                    return Ok(Some(font));
+                }
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "unknown_font" | "unknown_system_font" | "font_unavailable"
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let catalog = Catalog::open(&self.state_dir)?;
+        let mut candidates = catalog
+            .fonts()
+            .iter()
+            .filter(|font| font.sha256 == expected.sha256 && font.face == expected.face);
+        let first = candidates.next();
+        if candidates.any(|font| Some(font) != first) {
+            return Err(Error::new(
+                "ambiguous_font",
+                "The project font matches multiple catalog entries. Select an exact edition.",
+            ));
+        }
+        Ok(first.cloned())
     }
 
     /// Reloads an edition selected for output and returns the bytes that passed
@@ -614,6 +808,49 @@ impl PreparedFont {
             .iter()
             .map(|(path, bytes)| SourceDocument { path, bytes })
     }
+}
+
+fn project_font(font: &ProjectFont, id: Option<&str>) -> FontInfo {
+    FontInfo {
+        id: id
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("project:{}:{}", font.sha256, font.face)),
+        origin: Origin::Local,
+        family: font.path.display().to_string(),
+        style: String::new(),
+        version: None,
+        source: None,
+        path: font.path.clone(),
+        face: font.face,
+        sha256: font.sha256.clone(),
+        licenses: Vec::new(),
+        license_kind: None,
+        license_unconfirmed: true,
+        available: true,
+    }
+}
+
+fn project_report(
+    format: Format,
+    usage: Use,
+    font: FontInfo,
+    selection: FontSelection,
+    eligible: bool,
+    attachment: Option<(PathBuf, Vec<u8>)>,
+) -> LicenseReport {
+    let path = font.path.clone();
+    let mut report = license::check(format, usage, &[font]);
+    report.fonts[0].path = Some(path);
+    license::set_selections(
+        &mut report,
+        vec![license::OutputDecision {
+            selection: Some(selection),
+            selection_basis: None,
+            attachment,
+            manual_confirmation_eligible: eligible,
+        }],
+    );
+    report
 }
 
 fn search_entry(

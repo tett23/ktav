@@ -48,6 +48,23 @@ Use `ktav local register PATH` to index a font file or directory in place.
 Run `ktav help` for the command list and `ktav help local register` for a command's arguments.
 Use `--json` for scripts and `--state-dir DIR` to choose a library directory.
 
+## Record a project font permission
+
+If you verified permission to include a font whose embedded license is missing or contains only a link, you can record that permission for one face and use. The example below assumes a project with `manifest.toml` and `fonts/Example.ttf`. Use your own documented basis for the permission.
+
+```sh
+font_digest=$(shasum -a 256 fonts/Example.ttf | cut -d ' ' -f 1)
+ktav license permission add --project . --font-path fonts/Example.ttf --face 0 \
+  --sha256 "$font_digest" --purpose pdf-subset --basis "Permission confirmed by the font author"
+ktav license check --json --format pdf --font-use embedded --project . \
+  --font-path fonts/Example.ttf --face 0 --sha256 "$font_digest"
+git add .ktav/font-permissions.json
+```
+
+Commit the permission file so that another checkout can use it with the same font and any required documents. The other checkout can start with an empty ktav library. You can choose `pdf-subset`, `pdf-whole`, `html-bundle`, or `epub-bundle` and supply required accompanying files with `--document PROJECT_RELATIVE_PATH`. Use `ktav license permission list --project .` to find a permission ID and `ktav license permission revoke --project . --id PERMISSION_ID` to remove it.
+
+A permission applies only to the selected bytes, face, and use. ktav still checks embedding flags and required documents. When project-mode JSON reports `manual_permission_id`, the caller can recheck that same permission before publishing.
+
 ## Compose fonts
 
 On macOS and Linux, `ktav compose recipe.toml --to ./composite` combines static TrueType and CFF fonts from verified editions and saves the required license documents alongside the result.

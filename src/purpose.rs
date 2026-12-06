@@ -1,6 +1,9 @@
 //! Selection rules for a specific use of a font edition.
 
-use crate::{DocumentRole, EmbeddedLicense, EmbeddingFlags, FontInfo, LicenseKind, Origin};
+use crate::{
+    DocumentRole, EmbeddedLicense, EmbeddedText, EmbeddingFlags, FontInfo, LicenseKind,
+    LicenseStatus, Origin,
+};
 use serde::{Serialize, Serializer};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -49,6 +52,7 @@ impl Serialize for FontPurpose {
 #[serde(rename_all = "snake_case")]
 pub enum FontSelectionBasis {
     MacosSla,
+    ManualPermission,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -114,6 +118,14 @@ pub(crate) fn select(
     {
         return disabled("license_review_required");
     }
+    technical_restriction(embedded, metrics, purpose).map_or(FontSelection::Enabled, disabled)
+}
+
+pub(crate) fn technical_restriction(
+    embedded: Option<&EmbeddedLicense>,
+    metrics: Option<(u16, u16)>,
+    purpose: FontPurpose,
+) -> Option<&'static str> {
     let flags = match embedded {
         Some(license) => match (license.fs_type, license.os2_version) {
             (EmbeddingFlags::Value(flags), Some(version)) => Some((version, flags)),
@@ -122,15 +134,15 @@ pub(crate) fn select(
         None => metrics,
     };
     let Some((version, flags)) = flags else {
-        return disabled("embedding_unverified");
+        return Some("embedding_unverified");
     };
     if let Some(reason) = embedding_restriction(version, flags, purpose) {
-        return disabled(reason);
+        return Some(reason);
     }
     if is_bundle(purpose) && embedded.is_some_and(|license| license.multiple_faces) {
-        return disabled("collection_bundling_unverified");
+        return Some("collection_bundling_unverified");
     }
-    FontSelection::Enabled
+    None
 }
 
 /// Applies the macOS selection rules to a font already identified as bundled.
@@ -152,6 +164,50 @@ pub(crate) fn macos_search_selection(
         },
     };
     Some(FontSelection::Disabled(reason.to_owned()))
+}
+
+/// A manual grant can fill missing evidence. Uninterpreted license prose and
+/// conflicting records may themselves impose conditions, so they require review.
+pub(crate) fn manual_confirmation_eligible(
+    font: &FontInfo,
+    embedded: &EmbeddedLicense,
+    purpose: FontPurpose,
+    selection: &FontSelection,
+) -> bool {
+    if !matches!(selection, FontSelection::Disabled(_))
+        || !font.available
+        || font.license_kind.is_some()
+        || !font.licenses.is_empty()
+        || !matches!(
+            embedded.status,
+            LicenseStatus::Missing | LicenseStatus::Incomplete | LicenseStatus::Unverified
+        )
+        || technical_restriction(Some(embedded), None, purpose).is_some()
+    {
+        return false;
+    }
+    let is_pointer = |text: &str| {
+        (text.starts_with("https://") || text.starts_with("http://"))
+            && text.split_whitespace().count() == 1
+    };
+    if !embedded.description.iter().all(|record| {
+        matches!(&record.text, EmbeddedText::Decoded(text)
+            if text.trim().is_empty() || is_pointer(text.trim()))
+    }) {
+        return false;
+    }
+    let mut addresses = embedded
+        .description
+        .iter()
+        .chain(&embedded.url)
+        .filter_map(|record| match &record.text {
+            EmbeddedText::Decoded(text) if !text.trim().is_empty() => Some(text.trim()),
+            _ => None,
+        });
+    match addresses.next() {
+        None => true,
+        Some(first) => is_pointer(first) && addresses.all(|address| address == first),
+    }
 }
 
 pub(crate) fn is_bundle(purpose: FontPurpose) -> bool {

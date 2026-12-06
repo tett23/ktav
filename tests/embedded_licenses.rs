@@ -1,4 +1,8 @@
-use ktav_fonts::{FontPurpose, Library, Origin, sha256};
+use ktav_fonts::{
+    FontPurpose, Library, Origin,
+    permissions::{PermissionUse, ProjectFont},
+    sha256,
+};
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -280,14 +284,18 @@ fn adr0018_i3_a3_output_uses_the_selected_bytes_and_refuses_replacements() {
     assert_eq!(delivered.bytes(), bytes);
 }
 
-fn ktav_json(state: &Path, args: &[&str]) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_ktav"))
+fn ktav_command(state: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ktav"));
+    command
         .arg("--state-dir")
         .arg(state)
         .arg("--json")
-        .args(args)
-        .output()
-        .unwrap();
+        .args(args);
+    command
+}
+
+fn ktav_json(state: &Path, args: &[&str]) -> Value {
+    let output = ktav_command(state, args).output().unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -342,7 +350,11 @@ fn permission_records() -> [NameRecord; 5] {
 }
 
 fn standalone_purpose_font() -> Vec<u8> {
-    let collection = build_collection(&[(&permission_records(), Some(0))]);
+    standalone_font(&permission_records(), Some(0))
+}
+
+fn standalone_font(records: &[NameRecord], flags: Option<u16>) -> Vec<u8> {
+    let collection = build_collection(&[(records, flags)]);
     let directory = 16;
     let mut single = collection[directory..].to_vec();
     let count = u16::from_be_bytes(single[4..6].try_into().unwrap()) as usize;
@@ -429,4 +441,391 @@ fn utf16(value: &str) -> Vec<u8> {
 
 fn put_u32(bytes: &mut [u8], offset: usize, value: usize) {
     bytes[offset..offset + 4].copy_from_slice(&(value as u32).to_be_bytes());
+}
+
+fn permission_fixture(flags: Option<u16>, description: Option<&str>) -> Vec<u8> {
+    let mut records = vec![(1, 1, utf16("Manual Face")), (2, 1, utf16("Regular"))];
+    if let Some(description) = description {
+        records.push((13, 1, utf16(description)));
+    }
+    standalone_font(&records, flags)
+}
+
+const PROJECT_USE: [(&str, &str, &str); 3] = [
+    ("pdf", "embedded", "pdf-subset"),
+    ("html", "bundled", "html-bundle"),
+    ("epub", "bundled", "epub-bundle"),
+];
+
+#[test]
+fn adr0022_i1_a1_manual_eligibility_distinguishes_technical_and_license_denials() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let project = temp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.toml"), "").unwrap();
+    for (flags, license, why, eligible) in [
+        (Some(0), None, "embedded_license_missing", true),
+        (Some(0), Some(URL), "embedded_license_incomplete", true),
+        (Some(2), None, "embedding_restricted", false),
+        (Some(0x0100), None, "embedding_no_subsetting", false),
+        (None, None, "embedding_unverified", false),
+        (
+            Some(0),
+            Some("Embedding and redistribution are prohibited."),
+            "embedded_license_incomplete",
+            false,
+        ),
+    ] {
+        let bytes = permission_fixture(flags, license);
+        fs::write(project.join("font.ttf"), &bytes).unwrap();
+        let sha = sha256(&bytes);
+        let value = ktav_json(
+            &state,
+            &[
+                "license",
+                "check",
+                "--format",
+                "pdf",
+                "--font-use",
+                "embedded",
+                "--project",
+                project.to_str().unwrap(),
+                "--font-path",
+                "font.ttf",
+                "--face",
+                "0",
+                "--sha256",
+                &sha,
+            ],
+        );
+        assert_eq!(value["fonts"][0]["manual_confirmation_eligible"], eligible);
+        assert_eq!(
+            value["fonts"][0]["selection"],
+            json!({"status":"disabled","reason":why})
+        );
+        if flags == Some(0x0100) {
+            let value = ktav_json(
+                &state,
+                &[
+                    "license",
+                    "check",
+                    "--format",
+                    "pdf",
+                    "--font-use",
+                    "embedded",
+                    "--whole-font",
+                    "--project",
+                    project.to_str().unwrap(),
+                    "--font-path",
+                    "font.ttf",
+                    "--face",
+                    "0",
+                    "--sha256",
+                    &sha,
+                ],
+            );
+            assert_eq!(value["fonts"][0]["manual_confirmation_eligible"], true);
+        }
+    }
+}
+
+#[test]
+fn adr0022_i4_i5_a2_project_permissions_survive_git_checkout_and_stop_at_changed_bytes() {
+    use std::process::Stdio;
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let checkout = temp.path().join("relocated");
+    let state = temp.path().join("state");
+    let fresh = temp.path().join("fresh");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("manifest.toml"), "").unwrap();
+    fs::write(project.join("notice.txt"), "Fixture distribution terms").unwrap();
+    let bytes = permission_fixture(Some(0), None);
+    fs::write(project.join("font.ttf"), &bytes).unwrap();
+    let digest = sha256(&bytes);
+    let lookup = |state: &Path, project: &Path, format, usage, digest: &str| {
+        ktav_json(
+            state,
+            &[
+                "license",
+                "check",
+                "--format",
+                format,
+                "--font-use",
+                usage,
+                "--project",
+                project.to_str().unwrap(),
+                "--font-path",
+                "font.ttf",
+                "--face",
+                "0",
+                "--sha256",
+                digest,
+            ],
+        )
+    };
+    let mut ids = Vec::new();
+    for (format, usage, purpose) in PROJECT_USE {
+        assert_eq!(
+            lookup(&state, &project, format, usage, &digest)["fonts"][0]["selection"]["status"],
+            "disabled"
+        );
+        let permission = ktav_json(
+            &state,
+            &[
+                "license",
+                "permission",
+                "add",
+                "--project",
+                project.to_str().unwrap(),
+                "--font-path",
+                "font.ttf",
+                "--face",
+                "0",
+                "--sha256",
+                &digest,
+                "--purpose",
+                purpose,
+                "--basis",
+                "Permission supplied by the fixture owner",
+                "--document",
+                "notice.txt",
+            ],
+        );
+        ids.push(permission["id"].as_str().unwrap().to_owned());
+    }
+    assert!(project.join(".ktav/font-permissions.json").is_file());
+    let git = |args: &[&str]| {
+        let outcome = Command::new("git")
+            .current_dir(&project)
+            .args(args)
+            .stdout(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            outcome.status.success(),
+            "{}",
+            String::from_utf8_lossy(&outcome.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "add",
+        "manifest.toml",
+        "font.ttf",
+        "notice.txt",
+        ".ktav/font-permissions.json",
+    ]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "Save fixture",
+    ]);
+    git(&[
+        "clone",
+        "-q",
+        project.to_str().unwrap(),
+        checkout.to_str().unwrap(),
+    ]);
+    assert!(!fresh.exists());
+    let cli_list = ktav_json(
+        &fresh,
+        &[
+            "license",
+            "permission",
+            "list",
+            "--project",
+            checkout.to_str().unwrap(),
+        ],
+    );
+    let api_list = ktav_fonts::permissions::list(&checkout).unwrap();
+    assert_eq!(cli_list, serde_json::to_value(api_list).unwrap());
+    let fresh_library = Library::open(&fresh).unwrap();
+    let project_font = ProjectFont {
+        path: "font.ttf".into(),
+        face: 0,
+        sha256: digest.clone(),
+    };
+    for ((format, usage, _), id) in PROJECT_USE.into_iter().zip(&ids) {
+        let report = lookup(&fresh, &checkout, format, usage, &digest);
+        let purpose = match format {
+            "pdf" => PermissionUse::PdfSubset,
+            "html" => PermissionUse::HtmlBundle,
+            "epub" => PermissionUse::EpubBundle,
+            _ => unreachable!(),
+        };
+        let from_api = fresh_library
+            .check_project_license(&checkout, &project_font, purpose, None)
+            .unwrap();
+        assert_eq!(report, serde_json::to_value(from_api).unwrap());
+
+        assert_eq!(report["fonts"][0]["selection"]["status"], "enabled");
+        assert_eq!(report["fonts"][0]["manual_permission_id"], id.as_str());
+        assert_eq!(report["documents"][0]["path"], "notice.txt");
+        assert_eq!(report["documents"][0]["required"], true);
+    }
+
+    fs::write(checkout.join("notice.txt"), "Replacement terms").unwrap();
+    assert_eq!(
+        fresh_library
+            .check_project_license(&checkout, &project_font, PermissionUse::PdfSubset, None)
+            .unwrap_err()
+            .code,
+        "license_document_changed",
+    );
+    fs::remove_file(checkout.join("notice.txt")).unwrap();
+    assert_eq!(
+        fresh_library
+            .check_project_license(&checkout, &project_font, PermissionUse::PdfSubset, None)
+            .unwrap_err()
+            .code,
+        "license_document_unavailable",
+    );
+    fs::write(checkout.join("notice.txt"), "Fixture distribution terms").unwrap();
+
+    ktav_json(
+        &fresh,
+        &[
+            "license",
+            "permission",
+            "revoke",
+            "--project",
+            checkout.to_str().unwrap(),
+            "--id",
+            &ids[0],
+        ],
+    );
+    assert_eq!(
+        lookup(&fresh, &checkout, "pdf", "embedded", &digest)["fonts"][0]["selection"]["status"],
+        "disabled"
+    );
+
+    let changed = [&bytes[..], &[0]].concat();
+    fs::write(checkout.join("font.ttf"), &changed).unwrap();
+    for (format, usage, _) in PROJECT_USE {
+        let row = lookup(&fresh, &checkout, format, usage, &sha256(&changed));
+        assert_eq!(row["fonts"][0]["selection"]["reason"], "font_changed");
+        assert_eq!(row["fonts"][0]["manual_confirmation_eligible"], false);
+    }
+}
+
+#[test]
+fn adr0022_i4_concurrent_adds_keep_each_permission_and_refuse_an_empty_basis() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let state = root.join("state");
+    fs::write(root.join("manifest.toml"), "").unwrap();
+    let bytes = permission_fixture(Some(0), None);
+    fs::write(root.join("font.ttf"), &bytes).unwrap();
+    let digest = sha256(&bytes);
+    let library = Library::open(&state).unwrap();
+    let project_font = ProjectFont {
+        path: "font.ttf".into(),
+        sha256: digest.clone(),
+        face: 0,
+    };
+    assert_eq!(
+        library
+            .add_project_permission(root, &project_font, PermissionUse::PdfSubset, "  ", &[])
+            .unwrap_err()
+            .code,
+        "missing_permission_basis",
+    );
+    assert!(!root.join(".ktav/font-permissions.json").exists());
+
+    let mut processes = PROJECT_USE.map(|(_, _, purpose)| {
+        ktav_command(
+            &state,
+            &[
+                "license",
+                "permission",
+                "add",
+                "--project",
+                root.to_str().unwrap(),
+                "--font-path",
+                "font.ttf",
+                "--face",
+                "0",
+                "--sha256",
+                &digest,
+                "--purpose",
+                purpose,
+                "--basis",
+                "Fixture owner confirms",
+            ],
+        )
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+    });
+    assert!(
+        processes
+            .iter_mut()
+            .all(|child| child.wait().unwrap().success())
+    );
+    let records = ktav_fonts::permissions::list(root).unwrap();
+    assert_eq!(records.len(), PROJECT_USE.len());
+}
+
+#[cfg(unix)]
+#[test]
+fn adr0022_i5_project_permission_store_refuses_symlinks_and_invalid_records() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let outside = temp.path().join("outside");
+    let state = temp.path().join("state");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(root.join("manifest.toml"), "").unwrap();
+    let bytes = permission_fixture(Some(0), None);
+    fs::write(root.join("font.ttf"), &bytes).unwrap();
+    let font = ProjectFont {
+        path: "font.ttf".into(),
+        sha256: sha256(&bytes),
+        face: 0,
+    };
+    let library = Library::open(&state).unwrap();
+    let add = || {
+        library.add_project_permission(
+            &root,
+            &font,
+            PermissionUse::PdfSubset,
+            "Fixture owner confirms",
+            &[],
+        )
+    };
+
+    std::os::unix::fs::symlink(&outside, root.join(".ktav")).unwrap();
+    assert!(add().is_err());
+    assert!(ktav_fonts::permissions::list(&root).is_err());
+    assert!(fs::read_dir(&outside).unwrap().next().is_none());
+
+    fs::remove_file(root.join(".ktav")).unwrap();
+    fs::create_dir(root.join(".ktav")).unwrap();
+    let path = root.join(".ktav/font-permissions.json");
+    let foreign = outside.join("permissions.json");
+    fs::write(&foreign, "Outside").unwrap();
+    std::os::unix::fs::symlink(&foreign, &path).unwrap();
+    assert!(add().is_err());
+    assert!(ktav_fonts::permissions::list(&root).is_err());
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "Outside");
+
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, r#"{"version":99,"permissions":[]}"#).unwrap();
+    assert_eq!(add().unwrap_err().code, "invalid_font_permissions");
+    assert_eq!(
+        ktav_fonts::permissions::list(&root).unwrap_err().code,
+        "invalid_font_permissions"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        r#"{"version":99,"permissions":[]}"#
+    );
 }
