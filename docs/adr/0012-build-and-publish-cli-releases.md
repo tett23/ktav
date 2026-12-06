@@ -1,6 +1,6 @@
 # ADR 0012: GitHub Actions で CLI をビルドして配布する
 
-Status: accepted
+Status: superseded [{"part":"公開するネイティブの配布先","by":["docs/adr/0024-retire-intel-mac-release-artifacts.md"]},{"part":"WASI 向けの配布","by":["docs/adr/0025-package-the-wasi-cli.md"],"kind":"supplement"}]
 
 ## 文脈
 
