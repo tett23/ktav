@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 2 ]; then
+  printf '%s\n' 'Expected a version job duration and the target timing directory' >&2
+  exit 1
+fi
+
+seconds=$1
+timings=$2
+case $seconds in
+  ''|*[!0-9]*|0[0-9]*)
+    printf '%s\n' 'Invalid release version job duration' >&2
+    exit 1 ;;
+esac
+if [ "${#seconds}" -gt 9 ]; then
+  printf '%s\n' 'Invalid release version job duration' >&2
+  exit 1
+fi
+
+for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin wasm32-wasip1; do
+  timing="$timings/$target.elapsed"
+  if ! elapsed=$(awk '
+    NR == 1 && /^(0|[1-9][0-9]*)$/ && length($0) <= 9 { seconds = $0 }
+    END {
+      if (NR != 1 || seconds == "") exit 1
+      print seconds
+    }
+  ' "$timing"); then
+    printf 'Invalid release target duration in %s\n' "$timing" >&2
+    exit 1
+  fi
+  seconds=$((seconds + elapsed))
+done
+
+KTAV_CI_PREVIOUS_SECONDS=$seconds
+export KTAV_CI_PREVIOUS_SECONDS
+exec sh bin/check-ci-budget
