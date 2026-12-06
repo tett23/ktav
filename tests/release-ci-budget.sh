@@ -32,36 +32,45 @@ adr0029_i1_accepts_300_seconds() {
   write_timings 60
   : > "$GITHUB_OUTPUT"
   budget 5
-  test "$(cat "$GITHUB_OUTPUT")" = 'elapsed_seconds=300'
+  grep -Fxq 'report_ready=true' "$GITHUB_OUTPUT"
+  grep -Fxq 'elapsed_seconds=300' "$GITHUB_OUTPUT"
 }
 
 expect_failure() {
+  rm -f "$scratch/ktav-budget-report"
   : > "$GITHUB_OUTPUT"
   if budget "$1" > "$scratch/stdout" 2> "$scratch/stderr"; then
     printf '%s\n' 'Expected the release budget check to fail' >&2
     exit 1
   fi
+}
+
+expect_invalid_measurement() {
+  expect_failure "$1"
   test ! -s "$GITHUB_OUTPUT"
+  test ! -e "$scratch/ktav-budget-report"
 }
 
 adr0029_i1_i2_rejects_301_seconds() {
   write_timings 61
   expect_failure 5
+  test "$(cat "$GITHUB_OUTPUT")" = 'report_ready=true'
+  test -s "$scratch/ktav-budget-report"
 }
 
 adr0029_i1_i2_rejects_missing_or_invalid_measurements() {
   write_timings 60
-  expect_failure ''
-  expect_failure 0005
+  expect_invalid_measurement ''
+  expect_invalid_measurement 0005
   mv "$scratch/wasm32-wasip1.elapsed" "$scratch/extra.elapsed"
-  expect_failure 5
+  expect_invalid_measurement 5
   write_timings -1
-  expect_failure 5
+  expect_invalid_measurement 5
   write_timings 10000000000000000000
-  expect_failure 5
+  expect_invalid_measurement 5
   write_timings '60
 0'
-  expect_failure 5
+  expect_invalid_measurement 5
 }
 
 adr0029_i1_accepts_300_seconds

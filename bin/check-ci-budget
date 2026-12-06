@@ -1,21 +1,41 @@
 #!/bin/sh
 set -eu
 
+budget=${1:?Expected the budget name}
 results="$RUNNER_TEMP/ktav-budget-results"
+report="$RUNNER_TEMP/ktav-budget-report"
+rm -f "$report"
 .dotfiles/bin/budget-check --measure-to "$results" docs/budgets.md
-elapsed=$(awk -F "$(printf '\037')" '
-  NR == 1 { next }
-  $1 == "R" && NF == 8 && $4 == "<=" && $5 ~ /^[0-9]+$/ && $8 ~ /^[0-9]+$/ {
-    rows++
-    printf "%s: %s <= %s (%s)\n", $2, $8, $5, $3 > "/dev/stderr"
-    if ($8 + 0 > $5 + 0) failed = 1
-    elapsed = $8
+decision=$(awk -F "$(printf '\037')" -v name="$budget" -v report="$report" '
+  NR == 1 {
+    if (NF != 3 || $1 != "budget-check-results 1" || $2 != "docs/budgets.md" || $3 == "") invalid = 1
+    header = $0
     next
   }
-  { failed = 1 }
+  $1 == "E" && ($2 == name || $2 ~ /^docs\/budgets\.md:/) { invalid = 1; next }
+  $1 == "R" && $2 == name {
+    rows++
+    if (NF != 8 || $4 != "<=" || $5 !~ /^[0-9]+$/ || $8 !~ /^[0-9]+$/) {
+      invalid = 1
+      next
+    }
+    row = $0
+    unit = $3
+    limit = $5
+    elapsed = $8
+  }
   END {
-    if (failed || rows != 1) exit 1
-    print elapsed
+    if (invalid || rows != 1) {
+      printf "Missing or invalid measurement for %s\n", name > "/dev/stderr"
+      exit 1
+    }
+    print header > report
+    print row > report
+    if (close(report) != 0) exit 1
+    printf "%s: %s <= %s (%s)\n", name, elapsed, limit, unit > "/dev/stderr"
+    printf "%s %s\n", elapsed, elapsed + 0 <= limit + 0 ? "within" : "exceeded"
   }
 ' "$results")
-printf 'elapsed_seconds=%s\n' "$elapsed" >> "$GITHUB_OUTPUT"
+printf 'report_ready=true\n' >> "$GITHUB_OUTPUT"
+[ "${decision#* }" = within ] || exit 1
+printf 'elapsed_seconds=%s\n' "${decision%% *}" >> "$GITHUB_OUTPUT"
