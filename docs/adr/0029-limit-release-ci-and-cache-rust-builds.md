@@ -1,6 +1,6 @@
 # ADR 0029: 配布 CI に300秒の予算を適用し、Rust のビルドをキャッシュする
 
-Status: accepted
+Status: superseded [{"part":"通常 CI と配布 CI が共用する予算行","by":["docs/adr/0030-report-ci-budget-violations-in-github-issues.md"]}]
 
 ## 文脈
 
