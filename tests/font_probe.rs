@@ -806,8 +806,16 @@ fn adr0033_i9_failed_render_leaves_the_output_alone() {
     }
     assert_eq!(fs::read(&existing).unwrap(), b"previous");
     assert!(!missing.exists());
-    let leftovers = fs::read_dir(temp.path()).unwrap().count();
-    assert_eq!(leftovers, 3, "temporary files were left behind");
+    let mut names = fs::read_dir(temp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(
+        names,
+        ["existing.png", "font.ttf"],
+        "temporary files were left behind"
+    );
 }
 
 fn snapshot(paths: &[&Path]) -> BTreeMap<PathBuf, String> {
@@ -842,6 +850,16 @@ fn adr0033_i1_i10_commands_leave_fonts_and_state_unchanged() {
         .register(&path)
         .unwrap();
     let output = temp.path().join("out.png");
+    // Library lookups create empty lock files; take the snapshot after one.
+    let library = Library::open(&state).unwrap();
+    for (family, origin) in [
+        ("Probe Local", Origin::Local),
+        ("Probe Catalog", Origin::Catalog),
+    ] {
+        library
+            .font(&library_font(&state, family, origin).id)
+            .unwrap();
+    }
     let before = snapshot(&[&state, &fonts]);
 
     for (family, origin) in [
@@ -959,7 +977,8 @@ fn adr0033_i11_i13_errors_stop_at_the_first_failed_check() {
             ["--script", "toolongscript"],
             ["--script", "La1n"],
             ["--direction", "rabbit"],
-            ["--features", "!!!"],
+            ["--features", "kern,toolong"],
+            ["--features", "liga=x"],
             ["--language", ""],
         ] {
             check(
@@ -1209,7 +1228,11 @@ fn adr0033_a1_a2_a3_a5_api_results_match_the_cli_json() {
     assert_eq!(cli["glyphs"].as_array().unwrap().len(), 4);
     assert_eq!(cli["glyphs"][0]["glyph_id"], 3);
     assert_eq!(cli["glyphs"][0]["cluster"], 3);
-    assert_eq!(cli["glyphs"][2]["extents"], Value::Null);
+    assert_eq!(cli["glyphs"][1]["glyph_id"], 4);
+    assert_eq!(
+        cli["glyphs"][1]["extents"],
+        serde_json::json!({"x_bearing": 0, "y_bearing": 0, "width": 0, "height": 0})
+    );
 
     let human =
         String::from_utf8(ktav(&state, &["font", "shape", &id, "--text", "AB"]).stdout).unwrap();

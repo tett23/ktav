@@ -1,8 +1,26 @@
 //! Inspect, validate, shape and render one font file (ADR 0033).
 
-use crate::{Error, Result};
+use crate::{Error, Result, sfnt};
+use read_fonts::tables::cmap::{Cmap, CmapSubtable};
+use read_fonts::tables::name::NameId;
+use read_fonts::{FontRef, TableProvider};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use sofel_color::{PaintOptions, Palette, Scratch as ColorScratch, scaled_glyph_extents};
+use sofel_font::inspect::{self as sofel_inspect, FaceError, FontInspection};
+use sofel_font::read::{self as sofel_read, GlyphId};
+use sofel_font::{Font, HbScale};
+use sofel_glyph_render::{
+    FaceImage, RenderedImage, render_glyph_color, render_text_color, render_text_gray_sfnt,
+};
+use sofel_outline::{Outlines, Scratch};
+use sofel_raster::{Rasterizer, RgbaImage};
+use sofel_shape::{
+    Direction, Feature, Language, Scale, Script, SegmentProperties, ShapePlan, UnicodeBuffer,
+    shape_with_extents,
+};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::num::NonZeroU16;
 use std::path::Path;
 
@@ -18,8 +36,19 @@ pub struct Target {
 impl Target {
     /// Reads a font file without registering it in the library.
     pub fn from_file(path: &Path, face: Option<u32>) -> Result<Target> {
-        let _ = (path, face);
-        Err(Error::new("not_implemented", "font probing"))
+        let bytes = fs::read(path).map_err(|error| {
+            let mut error = Error::new(
+                "font_file_unreadable",
+                format!("Could not read {}: {error}", path.display()),
+            );
+            error.path = Some(path.to_path_buf());
+            error
+        })?;
+        Ok(Target {
+            source: path.display().to_string(),
+            bytes,
+            face,
+        })
     }
 }
 
@@ -165,8 +194,82 @@ pub struct ShapeRequest {
 impl ShapeRequest {
     /// Checks the text and the options without reading a font.
     pub fn check(&self) -> Result<()> {
-        Err(Error::new("not_implemented", "font probing"))
+        self.parse().map(|_| ())
     }
+
+    fn parse(&self) -> Result<ShapeOptions> {
+        if self.text.contains(['\0', '\n', '\r']) {
+            return Err(Error::new(
+                "invalid_text",
+                "The text must not contain U+0000, U+000A or U+000D.",
+            ));
+        }
+        let features = self
+            .features
+            .as_deref()
+            .map(|list| {
+                list.split(',')
+                    .map(|item| {
+                        Feature::parse(item.as_bytes())
+                            .ok_or_else(|| invalid_option(format!("Unknown feature {item:?}.")))
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let direction = self
+            .direction
+            .as_deref()
+            .map(|value| match value {
+                "ltr" | "rtl" | "ttb" | "btt" => Ok(Direction::from_bytes(value.as_bytes())),
+                _ => Err(invalid_option(format!(
+                    "Expected ltr, rtl, ttb or btt, got {value:?}."
+                ))),
+            })
+            .transpose()?
+            .flatten();
+        let script = self
+            .script
+            .as_deref()
+            .map(|value| {
+                Some(value)
+                    .filter(|value| {
+                        value.len() == 4 && value.bytes().all(|b| b.is_ascii_alphabetic())
+                    })
+                    .and_then(|value| Script::from_iso15924(value.as_bytes()))
+                    .ok_or_else(|| {
+                        invalid_option(format!(
+                            "Expected a four-letter ISO 15924 script, got {value:?}."
+                        ))
+                    })
+            })
+            .transpose()?;
+        let language = self
+            .language
+            .as_deref()
+            .map(|value| {
+                Language::new(value.as_bytes())
+                    .ok_or_else(|| invalid_option(format!("Invalid language {value:?}.")))
+            })
+            .transpose()?;
+        Ok(ShapeOptions {
+            features,
+            properties: SegmentProperties {
+                direction,
+                script,
+                language,
+            },
+        })
+    }
+}
+
+struct ShapeOptions {
+    features: Vec<Feature>,
+    properties: SegmentProperties,
+}
+
+fn invalid_option(message: String) -> Error {
+    Error::new("invalid_shape_option", message)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -209,8 +312,26 @@ pub struct RenderRequest {
 impl RenderRequest {
     /// Checks the text and the shaping options without reading a font.
     pub fn check(&self) -> Result<()> {
-        Err(Error::new("not_implemented", "font probing"))
+        self.parse().map(|_| ())
     }
+
+    fn parse(&self) -> Result<Drawing<'_>> {
+        match &self.subject {
+            Subject::Text(request) if request.text.is_empty() => {
+                Err(Error::new("invalid_text", "The text to render is empty."))
+            }
+            Subject::Text(request) => Ok(Drawing::Text(&request.text, request.parse()?)),
+            Subject::Glyph(glyph) => Ok(Drawing::Glyph(*glyph)),
+            Subject::Char(character) => Ok(Drawing::Char(*character)),
+        }
+    }
+}
+
+/// A checked [`Subject`].
+enum Drawing<'a> {
+    Text(&'a str, ShapeOptions),
+    Glyph(u32),
+    Char(char),
 }
 
 /// What [`render`] draws.
@@ -258,34 +379,473 @@ impl Image {
         &self.pixels
     }
 
+    /// Encodes the image as PNG: grayscale with ink black, or straight RGBA.
     pub fn png(&self) -> Vec<u8> {
-        Vec::new()
+        if self.color {
+            sofel_png::encode_rgba(self.width, self.height, &self.pixels)
+        } else {
+            let gray = self
+                .pixels
+                .iter()
+                .map(|coverage| 255 - coverage)
+                .collect::<Vec<_>>();
+            sofel_png::encode_gray(self.width, self.height, &gray)
+        }
+        .expect("render returns non-empty images whose pixels match their size")
     }
+
+    fn gray(image: FaceImage) -> Result<Image> {
+        Image::checked(
+            false,
+            image.left,
+            image.top,
+            image.width,
+            image.rows,
+            image.pixels,
+        )
+    }
+
+    fn rgba(image: RgbaImage) -> Result<Image> {
+        Image::checked(
+            true,
+            image.left,
+            image.top,
+            image.width,
+            image.rows,
+            image.pixels,
+        )
+    }
+
+    fn checked(
+        color: bool,
+        left: i32,
+        top: i32,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    ) -> Result<Image> {
+        let channels = if color { 4 } else { 1 };
+        let expected = usize::try_from(u64::from(width) * u64::from(height) * channels).ok();
+        if width == 0 || height == 0 || expected != Some(pixels.len()) {
+            return Err(render_failed("The image is empty."));
+        }
+        let inked = if color {
+            pixels.chunks(4).any(|pixel| pixel[3] != 0)
+        } else {
+            pixels.iter().any(|coverage| *coverage != 0)
+        };
+        if !inked {
+            return Err(render_failed("The image has no ink."));
+        }
+        Ok(Image {
+            color,
+            left,
+            top,
+            width,
+            height,
+            pixels,
+        })
+    }
+}
+
+fn render_failed(message: impl std::fmt::Display) -> Error {
+    Error::new("render_failed", format!("Could not render: {message}"))
 }
 
 pub fn inspect(target: &Target) -> Result<Inspection> {
-    let _ = target;
-    Err(Error::new("not_implemented", "font probing"))
+    let inspection = sofel_file(target)?;
+    let faces = match target.face {
+        Some(face) => vec![checked_face(&inspection, face)?],
+        None => (0..inspection.face_count()).collect(),
+    };
+    Ok(Inspection {
+        source: target.source.clone(),
+        faces: faces
+            .into_iter()
+            .map(|face| inspect_face(&target.bytes, &inspection, face))
+            .collect(),
+    })
 }
 
-pub fn validate(target: &Target) -> Validation {
-    Validation {
-        source: target.source.clone(),
-        valid: false,
-        errors: 0,
-        warnings: 0,
-        findings: Vec::new(),
-        layout: Vec::new(),
-        layout_total: None,
+fn sofel_file(target: &Target) -> Result<FontInspection<'_>> {
+    FontInspection::new(&target.bytes).map_err(|error| {
+        Error::new(
+            "invalid_font",
+            format!(
+                "{} is not a readable sfnt or collection: {error}",
+                target.source
+            ),
+        )
+    })
+}
+
+fn checked_face(inspection: &FontInspection<'_>, face: u32) -> Result<u32> {
+    if face < inspection.face_count() {
+        Ok(face)
+    } else {
+        Err(Error::new(
+            "invalid_font",
+            format!(
+                "Face {face} does not exist; the file has {} faces.",
+                inspection.face_count()
+            ),
+        ))
     }
 }
 
+fn inspect_face(bytes: &[u8], inspection: &FontInspection<'_>, face: u32) -> FaceInspection {
+    let layout = match inspection.inspect_face(face) {
+        Ok(info) => Some((layout(&info.gsub), layout(&info.gpos))),
+        Err(FaceError::Unreadable(_) | FaceError::IndexOutOfRange) => None,
+    };
+    let (gsub, gpos) = layout.unzip();
+    let font = FontRef::from_index(bytes, face).ok();
+    let names = font.as_ref().and_then(|font| font.name().ok());
+    let name = |pick: fn(&read_fonts::tables::name::Name<'_>) -> Option<String>| {
+        names.as_ref().and_then(pick)
+    };
+    let hhea = font.as_ref().and_then(|font| font.hhea().ok());
+    let tables = font
+        .as_ref()
+        .map(|font| {
+            font.table_directory()
+                .table_records()
+                .iter()
+                .map(|record| TableEntry {
+                    tag: record.tag().to_string(),
+                    length: record.length(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let present = |candidates: &[&str]| {
+        candidates
+            .iter()
+            .filter(|tag| tables.iter().any(|table| table.tag == **tag))
+            .map(|tag| (*tag).to_owned())
+            .collect::<Vec<_>>()
+    };
+    FaceInspection {
+        face,
+        family: name(sfnt::family_name),
+        style: name(sfnt::style_name),
+        version: name(|names| sfnt::name(names, NameId::VERSION_STRING)),
+        postscript_name: name(|names| sfnt::name(names, NameId::POSTSCRIPT_NAME)),
+        units_per_em: font
+            .as_ref()
+            .and_then(|font| font.head().ok())
+            .map(|head| head.units_per_em()),
+        glyph_count: font
+            .as_ref()
+            .and_then(|font| font.maxp().ok())
+            .map(|maxp| maxp.num_glyphs()),
+        ascender: hhea.as_ref().map(|hhea| hhea.ascender().to_i16()),
+        descender: hhea.as_ref().map(|hhea| hhea.descender().to_i16()),
+        line_gap: hhea.as_ref().map(|hhea| hhea.line_gap().to_i16()),
+        fs_type: font
+            .as_ref()
+            .and_then(|font| font.os2().ok())
+            .map(|os2| os2.fs_type()),
+        character_count: font
+            .as_ref()
+            .and_then(|font| font.cmap().ok())
+            .map(|cmap| character_count(&cmap)),
+        outlines: present(&["glyf", "CFF ", "CFF2"]),
+        color: present(&["COLR", "CBDT", "sbix", "SVG "]),
+        axes: font
+            .as_ref()
+            .and_then(|font| font.fvar().ok())
+            .and_then(|fvar| fvar.axes().ok())
+            .map(|axes| {
+                axes.iter()
+                    .map(|axis| Axis {
+                        tag: axis.axis_tag().to_string(),
+                        min: axis.min_value().to_f64(),
+                        default: axis.default_value().to_f64(),
+                        max: axis.max_value().to_f64(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        tables,
+        gsub,
+        gpos,
+    }
+}
+
+/// Unicode subtables in the order HarfBuzz prefers them, without symbol maps.
+const UNICODE_ENCODINGS: [(u16, u16); 7] =
+    [(3, 10), (0, 6), (0, 4), (3, 1), (0, 3), (0, 1), (0, 0)];
+
+fn character_count(cmap: &Cmap<'_>) -> usize {
+    let records = cmap.encoding_records();
+    UNICODE_ENCODINGS
+        .iter()
+        .find_map(|&(platform, encoding)| {
+            records
+                .iter()
+                .filter(|record| {
+                    record.platform_id() as u16 == platform && record.encoding_id() == encoding
+                })
+                .find_map(|record| record.subtable(cmap.offset_data()).ok())
+        })
+        .map(|subtable| mapped_characters(&subtable))
+        .unwrap_or(0)
+}
+
+fn mapped_characters(subtable: &CmapSubtable<'_>) -> usize {
+    subtable
+        .iter()
+        .filter(|(_, glyph)| glyph.to_u32() != 0)
+        .map(|(codepoint, _)| codepoint)
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
+fn layout(info: &sofel_inspect::LayoutInfo) -> Layout {
+    Layout {
+        status: match info.table_status {
+            sofel_inspect::TableStatus::Missing => TableStatus::Missing,
+            sofel_inspect::TableStatus::Unreadable => TableStatus::Unreadable,
+            sofel_inspect::TableStatus::Present => TableStatus::Present,
+        },
+        complete: info.enumeration_complete,
+        scripts: info
+            .scripts
+            .iter()
+            .map(|script| ScriptLayout {
+                script: script.tag.to_string(),
+                languages: script
+                    .languages
+                    .iter()
+                    .map(|language| LanguageLayout {
+                        language: match language.language {
+                            sofel_inspect::Language::Default => None,
+                            sofel_inspect::Language::Tagged(tag) => Some(tag.to_string()),
+                        },
+                        required: language.required.map(feature_ref),
+                        features: language.optional.iter().copied().map(feature_ref).collect(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn feature_ref(feature: sofel_inspect::FeatureRef) -> FeatureRef {
+    FeatureRef {
+        index: feature.index,
+        tag: feature.tag.map(|tag| tag.to_string()),
+    }
+}
+
+pub fn validate(target: &Target) -> Validation {
+    let result = sofel_validate::validate(&target.bytes);
+    let findings = result
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let inner = &diagnostic.diagnostic;
+            let mut details = BTreeMap::new();
+            inner.kind.details(&mut |key, value| {
+                details.insert(
+                    key.to_owned(),
+                    match value {
+                        sofel_read::DetailValue::Uint(value) => DetailValue::Uint(value),
+                        sofel_read::DetailValue::Int(value) => DetailValue::Int(value),
+                        sofel_read::DetailValue::Tag(tag) => DetailValue::Tag(tag.to_string()),
+                    },
+                );
+            });
+            Finding {
+                font: diagnostic.font,
+                table: inner.table.to_string(),
+                offset: inner.offset,
+                severity: match inner.severity {
+                    sofel_read::Severity::Error => Severity::Error,
+                    sofel_read::Severity::Warning => Severity::Warning,
+                },
+                kind: inner.kind.id().to_owned(),
+                message: inner.kind.to_string(),
+                details,
+            }
+        })
+        .collect::<Vec<_>>();
+    let count = |severity| {
+        findings
+            .iter()
+            .filter(|finding| finding.severity == severity)
+            .count()
+    };
+    let errors = count(Severity::Error);
+    Validation {
+        source: target.source.clone(),
+        valid: errors == 0,
+        errors,
+        warnings: count(Severity::Warning),
+        layout: result
+            .layout_damage
+            .iter()
+            .map(|damage| LayoutDamage {
+                font: damage.font,
+                damage_count: damage.summary.damage_count(),
+                complete: damage.summary.complete(),
+            })
+            .collect(),
+        layout_total: result.total_layout_damage.map(|total| LayoutTotal {
+            face_count: total.face_count,
+            damage_count: total.damage_count,
+            complete: total.complete,
+        }),
+        findings,
+    }
+}
+
+/// Opens the face that `shape` and `render` use (checks 4 to 6 of ADR 0033).
+fn open_font(target: &Target) -> Result<(u32, Font<'_>)> {
+    let face = checked_face(&sofel_file(target)?, target.face.unwrap_or(0))?;
+    let font = Font::new(&target.bytes, face).map_err(|error| {
+        Error::new(
+            "invalid_font",
+            format!("Could not open face {face} of {}: {error}", target.source),
+        )
+    })?;
+    Ok((face, font))
+}
+
 pub fn shape(target: &Target, request: &ShapeRequest) -> Result<Shaping> {
-    let _ = (target, request);
-    Err(Error::new("not_implemented", "font probing"))
+    let options = request.parse()?;
+    let (face, font) = open_font(target)?;
+    let instance = font.default_instance();
+    let outlines = Outlines::new(instance);
+    let units_per_em = font.units_per_em();
+    let upem = i32::from(units_per_em);
+    let scale = Scale::new(HbScale::for_font(&font, upem, upem), 0, 0);
+    let mut buffer = UnicodeBuffer::new();
+    let text = request.text.chars().map(u32::from).collect::<Vec<_>>();
+    buffer.push_utf32(&text, 0, None);
+    let properties = options.properties.guess(&buffer, None);
+    let plan = ShapePlan::new(instance, properties, &options.features);
+    let unscaled = HbScale::unscaled(&font);
+    let color_scratch = RefCell::new(ColorScratch::default());
+    let shaped = shape_with_extents(instance, &scale, &plan, buffer, &|glyph| {
+        instance
+            .glyf_extents(glyph)
+            .or_else(|| {
+                scaled_glyph_extents(
+                    &outlines,
+                    glyph.0,
+                    &unscaled,
+                    &mut color_scratch.borrow_mut(),
+                )
+            })
+            .or_else(|| outlines.glyph_extents(glyph))
+    });
+    let glyphs = shaped
+        .glyph_infos()
+        .iter()
+        .zip(shaped.glyph_positions())
+        .scan((0i64, 0i64), |pen, (info, position)| {
+            let glyph = ShapedGlyph {
+                glyph_id: info.glyph,
+                cluster: info.cluster,
+                x_advance: position.x_advance,
+                y_advance: position.y_advance,
+                x_offset: position.x_offset,
+                y_offset: position.y_offset,
+                x: pen.0 + i64::from(position.x_offset),
+                y: pen.1 + i64::from(position.y_offset),
+                extents: outlines
+                    .glyph_extents(GlyphId(info.glyph))
+                    .map(|extents| GlyphExtents {
+                        x_bearing: extents.x_bearing,
+                        y_bearing: extents.y_bearing,
+                        width: extents.width,
+                        height: extents.height,
+                    }),
+            };
+            *pen = (
+                pen.0 + i64::from(position.x_advance),
+                pen.1 + i64::from(position.y_advance),
+            );
+            Some(glyph)
+        })
+        .collect();
+    Ok(Shaping {
+        source: target.source.clone(),
+        face,
+        units_per_em,
+        glyphs,
+    })
 }
 
 pub fn render(target: &Target, request: &RenderRequest) -> Result<Image> {
-    let _ = (target, request);
-    Err(Error::new("not_implemented", "font probing"))
+    let drawing = request.parse()?;
+    let (_, font) = open_font(target)?;
+    let outlines = Outlines::new(font.default_instance());
+    let ppem = request.ppem.get();
+    let paint = request.color.map(|palette| PaintOptions {
+        palette: Palette::Font(palette),
+        ppem,
+        ..PaintOptions::default()
+    });
+    let glyph = match drawing {
+        Drawing::Text(text, shaping) => {
+            return match paint {
+                None => render_text_gray_sfnt(
+                    &outlines,
+                    ppem,
+                    text,
+                    &shaping.features,
+                    Some(shaping.properties),
+                )
+                .map_err(render_failed)
+                .and_then(Image::gray),
+                Some(paint) => render_text_color(
+                    &outlines,
+                    ppem,
+                    &paint,
+                    true,
+                    text,
+                    &shaping.features,
+                    Some(shaping.properties),
+                )
+                .map_err(render_failed)
+                .and_then(Image::rgba),
+            };
+        }
+        Drawing::Glyph(glyph) if glyph < font.num_glyphs() => GlyphId(glyph),
+        Drawing::Glyph(glyph) => {
+            return Err(render_failed(format!(
+                "glyph {glyph} does not exist; the font has {} glyphs",
+                font.num_glyphs()
+            )));
+        }
+        Drawing::Char(character) => font.nominal_glyph(u32::from(character)).ok_or_else(|| {
+            render_failed(format!("U+{:04X} is not in the cmap", u32::from(character)))
+        })?,
+    };
+    let mut scratch = Scratch::default();
+    let mut raster = Rasterizer::new();
+    match paint {
+        None => sofel_glyph_render::render(&outlines, glyph, ppem, &mut scratch, &mut raster)
+            .map_err(render_failed)
+            .and_then(|bitmap| Image::gray(FaceImage::from(bitmap))),
+        Some(paint) => {
+            match render_glyph_color(
+                &outlines,
+                glyph,
+                ppem,
+                &paint,
+                true,
+                &mut scratch,
+                &mut raster,
+            )
+            .map_err(render_failed)?
+            {
+                RenderedImage::Gray(image) => Image::gray(image),
+                RenderedImage::Rgba(image) => Image::rgba(image),
+            }
+        }
+    }
 }

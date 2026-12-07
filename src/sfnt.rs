@@ -25,11 +25,9 @@ pub fn read_faces(bytes: &[u8]) -> Result<Vec<FaceMetadata>> {
 
 fn read_face(font: FontRef<'_>, face: u32) -> Result<FaceMetadata> {
     let names = font.name().map_err(invalid_font)?;
-    let family = name(&names, NameId::TYPOGRAPHIC_FAMILY_NAME)
-        .or_else(|| name(&names, NameId::FAMILY_NAME))
+    let family = family_name(&names)
         .ok_or_else(|| Error::new("invalid_font", format!("Face {face} has no family name")))?;
-    let style = name(&names, NameId::TYPOGRAPHIC_SUBFAMILY_NAME)
-        .or_else(|| name(&names, NameId::SUBFAMILY_NAME))
+    let style = style_name(&names)
         .ok_or_else(|| Error::new("invalid_font", format!("Face {face} has no style name")))?;
 
     Ok(FaceMetadata {
@@ -40,7 +38,18 @@ fn read_face(font: FontRef<'_>, face: u32) -> Result<FaceMetadata> {
     })
 }
 
-fn name(names: &Name<'_>, id: NameId) -> Option<String> {
+/// The typographic family name, or the family name.
+pub(crate) fn family_name(names: &Name<'_>) -> Option<String> {
+    name(names, NameId::TYPOGRAPHIC_FAMILY_NAME).or_else(|| name(names, NameId::FAMILY_NAME))
+}
+
+/// The typographic subfamily name, or the subfamily name.
+pub(crate) fn style_name(names: &Name<'_>) -> Option<String> {
+    name(names, NameId::TYPOGRAPHIC_SUBFAMILY_NAME).or_else(|| name(names, NameId::SUBFAMILY_NAME))
+}
+
+/// The preferred record with `id`: Windows English, Macintosh Roman, then other Unicode records.
+pub(crate) fn name(names: &Name<'_>, id: NameId) -> Option<String> {
     names
         .name_record()
         .iter()
