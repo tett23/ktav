@@ -6,7 +6,10 @@ use crate::compose::{
 use crate::compose_cff::{self, CffGlyph};
 use crate::compose_color::{self, ColorFace, Placement};
 use crate::compose_emoji::{self, ContextRule, EmojiLayout, Lookup};
-use crate::compose_layout::{self, AdvanceBox, Kanji, LayoutGlyph, Measure, Origin, Region};
+use crate::compose_layout::{
+    self, AdvanceBox, Block, BuiltLookups, FaceGsub, GsubPlan, Kanji, LayoutGlyph, Measure, Origin,
+    Region,
+};
 use crate::{Error, LicenseKind, Result};
 use read_fonts::{
     FontRef, TableProvider,
@@ -190,6 +193,9 @@ struct Job<'a> {
     glyph: GlyphId,
     adjustment: &'a Adjustment,
     character: Option<char>,
+    /// The synthesized glyph class of a glyph that a substitution reaches
+    /// (ADR 0035).
+    class: Option<u16>,
 }
 
 /// A record of the output format 14 for `<character, U+FE0F>`: `None` is
@@ -237,8 +243,26 @@ fn build_composite(
     let cff = faces
         .values()
         .any(|font| font.table_data(Tag::new(b"CFF ")).is_some());
+    // ADR 0035: the GSUB features of the faces other than the emoji face.
+    let carried_faces: Option<BTreeMap<&str, FaceGsub>> = faces
+        .iter()
+        .any(|(&id, font)| Some(id) != emoji_font && uses_gsub_features(font))
+        .then(|| {
+            faces
+                .iter()
+                .filter(|(id, _)| Some(**id) != emoji_font)
+                .map(|(&id, font)| {
+                    FaceGsub::read(font)
+                        .map(|gsub| (id, gsub))
+                        .map_err(|error| attributed_error(in_face(error, id), id, None))
+                })
+                .collect::<Result<_>>()
+        })
+        .transpose()?;
+    let carried = carried_faces.is_some();
     let vertical_layout: BTreeMap<_, _> = faces
         .iter()
+        .filter(|(id, _)| !carried || Some(**id) == emoji_font)
         .map(|(&id, font)| {
             read_vertical_substitutions(font, Some(id) == emoji_font)
                 .map(|layout| (id, layout))
@@ -272,6 +296,7 @@ fn build_composite(
     let mut emoji_jobs = BTreeMap::<u16, u16>::new();
     let mut mapping = Vec::with_capacity(ordered.len());
     let mut emoji_characters = BTreeSet::new();
+    let mut copied = BTreeMap::<(RegionKey<'_>, u32), u16>::new();
     for allocation in ordered {
         let character = allocation.character;
         let adjustment = recipe.for_character(character, allocation.class)?;
@@ -291,6 +316,7 @@ fn build_composite(
                     glyph: GlyphId::new(u32::from(source)),
                     adjustment,
                     character: Some(character),
+                    class: None,
                 });
                 next
             });
@@ -304,11 +330,21 @@ fn build_composite(
             .map_codepoint(character as u32)
             .filter(|id| *id != GlyphId::NOTDEF)
             .ok_or_else(|| missing_character(&adjustment.font, character))?;
+        if carried {
+            // ADR 0035: one copy of each glyph of a region.
+            let key = (region_key(&adjustment.font, adjustment), glyph.to_u32());
+            if let Some(&id) = copied.get(&key) {
+                mapping.push((character, id));
+                continue;
+            }
+            copied.insert(key, (jobs.len() + 1) as u16);
+        }
         jobs.push(Job {
             font: &adjustment.font,
             glyph,
             adjustment,
             character: Some(character),
+            class: None,
         });
         mapping.push((character, jobs.len() as u16));
     }
@@ -330,6 +366,7 @@ fn build_composite(
     let mut emoji_glyphs = BTreeMap::<u16, u16>::new();
     let mut lookups = Vec::new();
     let mut ccmp = Vec::new();
+    let mut emoji_kept = (Vec::new(), Vec::new());
     if let Some((adjustment, _, layout)) = &emoji {
         let initial = emoji_jobs
             .keys()
@@ -346,6 +383,7 @@ fn build_composite(
                         glyph: GlyphId::new(u32::from(source)),
                         adjustment,
                         character: None,
+                        class: None,
                     });
                     jobs.len().min(usize::from(u16::MAX)) as u16
                 }
@@ -362,14 +400,20 @@ fn build_composite(
             &variations,
             &emoji_glyphs,
         );
-        let first = made.len() as u16;
-        let (kept, feature) = layout.output(&emoji_glyphs, first);
-        if !made.is_empty() {
-            ccmp.push(0);
+        if carried {
+            // ADR 0035: the emoji region's lookups count from its block.
+            emoji_kept = layout.output(&emoji_glyphs, 0);
+            lookups.extend(made);
+        } else {
+            let first = made.len() as u16;
+            let (kept, feature) = layout.output(&emoji_glyphs, first);
+            if !made.is_empty() {
+                ccmp.push(0);
+            }
+            ccmp.extend(feature);
+            lookups.extend(made);
+            lookups.extend(kept);
         }
-        ccmp.extend(feature);
-        lookups.extend(made);
-        lookups.extend(kept);
     }
     if jobs.len() + 1 > usize::from(u16::MAX) {
         return Err(glyph_limit(jobs.len() + 1));
@@ -379,9 +423,6 @@ fn build_composite(
         .map(|&(character, source)| (character, source.map(|source| emoji_glyphs[&source])))
         .collect();
 
-    let has_vrt2 = vertical_layout
-        .values()
-        .any(|layout| layout.0.contains_key(b"vrt2"));
     let mut glyphs = vec![copy_glyph(
         primary,
         GlyphId::NOTDEF,
@@ -391,45 +432,75 @@ fn build_composite(
         cff,
     )?];
     let mut alternates = Vec::new();
-    for job in &jobs {
-        let face = &faces[job.font];
-        let adjustment = job.adjustment;
-        let glyph = job.glyph;
-        let horizontal_id = glyphs.len() as u16;
-        let glyph_error = |error| attributed_error(error, job.font, job.character);
-        glyphs.push(
-            copy_glyph(face, glyph, units, Some(adjustment), false, cff).map_err(glyph_error)?,
-        );
-        let verticals = &vertical_layout[job.font];
-        let adjustment_needs_variant = adjustment.baseline != 0.0
-            || (adjustment.scale_from_center
-                && (adjustment.size != 100.0
-                    || adjustment.horizontal_scale != 100.0
-                    || adjustment.vertical_scale != 100.0));
-        let upright = verticals.apply(*b"vert", glyph).map_err(glyph_error)?;
-        let mut selected = BTreeMap::<GlyphId, Vec<[u8; 4]>>::new();
-        if upright != glyph || adjustment_needs_variant {
-            selected.entry(upright).or_default().push(*b"vert");
-        }
-        if has_vrt2 {
-            if !verticals.0.contains_key(b"vrt2") && upright != glyph {
-                return Err(glyph_error(unsupported(
-                    "This glyph has a vert alternate but no vrt2 counterpart while another source uses vrt2.",
-                )));
-            }
-            let rotated = verticals.apply(*b"vrt2", glyph).map_err(glyph_error)?;
-            if rotated != glyph || adjustment_needs_variant {
-                selected.entry(rotated).or_default().push(*b"vrt2");
+    if let Some(carried_faces) = &carried_faces {
+        let classes_needed = faces
+            .values()
+            .any(|font| font.table_data(Tag::new(b"GDEF")).is_some());
+        closure_jobs(&mut jobs, &faces, carried_faces, classes_needed)?;
+        if let Some((_, face, layout)) = &emoji
+            && classes_needed
+        {
+            let id = emoji_font.unwrap();
+            if !compose_layout::has_glyph_classes(face)
+                .map_err(|error| attributed_error(in_face(error, id), id, None))?
+            {
+                emoji_classes(&mut jobs, id, &variations, layout)?;
             }
         }
-        for (vertical_glyph, features) in selected {
-            alternates.push((
-                horizontal_id,
-                features,
-                copy_glyph(face, vertical_glyph, units, Some(adjustment), true, cff)
+        alternates = carried_copies(
+            &jobs,
+            &faces,
+            &vertical_layout,
+            emoji_font,
+            units,
+            cff,
+            &mut glyphs,
+        )?;
+    } else {
+        let has_vrt2 = vertical_layout
+            .values()
+            .any(|layout| layout.0.contains_key(b"vrt2"));
+        for job in &jobs {
+            let face = &faces[job.font];
+            let adjustment = job.adjustment;
+            let glyph = job.glyph;
+            let horizontal_id = glyphs.len() as u16;
+            let glyph_error = |error| attributed_error(error, job.font, job.character);
+            glyphs.push(
+                copy_glyph(face, glyph, units, Some(adjustment), false, cff)
                     .map_err(glyph_error)?,
-                (job.font, vertical_glyph, adjustment),
-            ));
+            );
+            let verticals = &vertical_layout[job.font];
+            let adjustment_needs_variant = adjustment.baseline != 0.0
+                || (adjustment.scale_from_center
+                    && (adjustment.size != 100.0
+                        || adjustment.horizontal_scale != 100.0
+                        || adjustment.vertical_scale != 100.0));
+            let upright = verticals.apply(*b"vert", glyph).map_err(glyph_error)?;
+            let mut selected = BTreeMap::<GlyphId, Vec<[u8; 4]>>::new();
+            if upright != glyph || adjustment_needs_variant {
+                selected.entry(upright).or_default().push(*b"vert");
+            }
+            if has_vrt2 {
+                if !verticals.0.contains_key(b"vrt2") && upright != glyph {
+                    return Err(glyph_error(unsupported(
+                        "This glyph has a vert alternate but no vrt2 counterpart while another source uses vrt2.",
+                    )));
+                }
+                let rotated = verticals.apply(*b"vrt2", glyph).map_err(glyph_error)?;
+                if rotated != glyph || adjustment_needs_variant {
+                    selected.entry(rotated).or_default().push(*b"vrt2");
+                }
+            }
+            for (vertical_glyph, features) in selected {
+                alternates.push((
+                    horizontal_id,
+                    features,
+                    copy_glyph(face, vertical_glyph, units, Some(adjustment), true, cff)
+                        .map_err(glyph_error)?,
+                    (job.font, vertical_glyph, adjustment),
+                ));
+            }
         }
     }
 
@@ -444,15 +515,30 @@ fn build_composite(
     // ADR 0034: how each output glyph was reached, for synthesized classes.
     let mut reached: Vec<Origin> = jobs
         .iter()
-        .map(|job| job.character.map_or(Origin::Added, Origin::Character))
+        .map(|job| match (job.character, job.class) {
+            (Some(character), _) => Origin::Character(character),
+            (None, Some(class)) => Origin::Class(class),
+            (None, None) => Origin::Added,
+        })
         .collect();
     let mut substitutions = BTreeMap::<[u8; 4], Vec<(u16, u16)>>::new();
+    // ADR 0035: the vertical substitutions of the emoji face's regions.
+    let mut verticals = BTreeMap::<RegionKey<'_>, BTreeMap<[u8; 4], BTreeMap<u16, u16>>>::new();
     for (normal, features, vertical, (font, glyph, adjustment)) in alternates {
         for feature in features {
-            substitutions
-                .entry(feature)
-                .or_default()
-                .push((normal, glyphs.len() as u16));
+            if carried {
+                verticals
+                    .entry(region_key(font, adjustment))
+                    .or_default()
+                    .entry(feature)
+                    .or_default()
+                    .insert(normal, glyphs.len() as u16);
+            } else {
+                substitutions
+                    .entry(feature)
+                    .or_default()
+                    .push((normal, glyphs.len() as u16));
+            }
         }
         glyphs.push(vertical);
         origins.push((font, glyph, adjustment, true));
@@ -514,7 +600,48 @@ fn build_composite(
             Some((id.to_string(), tables))
         }
     };
-    let gsub = if lookups.is_empty() {
+    let carried_gsub = carried.then(|| {
+        let mut built = BTreeMap::<RegionKey<'_>, BuiltLookups>::new();
+        if let Some((adjustment, _, _)) = &emoji {
+            let (kept, feature) = std::mem::take(&mut emoji_kept);
+            built.insert(
+                region_key(&adjustment.font, adjustment),
+                kept.into_iter()
+                    .zip(0u16..)
+                    .map(|(lookup, index)| {
+                        let tags = if feature.contains(&index) {
+                            vec![*b"ccmp"]
+                        } else {
+                            Vec::new()
+                        };
+                        (lookup, tags)
+                    })
+                    .collect(),
+            );
+        }
+        for (key, mut features) in verticals {
+            let block = built.entry(key).or_default();
+            let vert = features.remove(b"vert").unwrap_or_default();
+            let vrt2 = features.remove(b"vrt2").unwrap_or_default();
+            if vert == vrt2 {
+                block.push((Lookup::Single(vert), vec![*b"vert", *b"vrt2"]));
+            } else {
+                for (tag, rules) in [(*b"vert", vert), (*b"vrt2", vrt2)] {
+                    if !rules.is_empty() {
+                        block.push((Lookup::Single(rules), vec![tag]));
+                    }
+                }
+            }
+        }
+        Carried {
+            sequences: std::mem::take(&mut lookups),
+            built,
+            emoji_font,
+        }
+    });
+    let gsub = if carried {
+        None
+    } else if lookups.is_empty() {
         (!substitutions.is_empty())
             .then(|| vertical_gsub(&substitutions))
             .transpose()?
@@ -526,13 +653,22 @@ fn build_composite(
         }
         Some(compose_emoji::write_gsub(&lookups, &features)?)
     };
-    let layout_tables = if faces.values().any(|font| {
-        [b"BASE", b"GDEF", b"GPOS"]
-            .into_iter()
-            .any(|tag| font.table_data(Tag::new(tag)).is_some())
-    }) {
+    let layout_tables = if carried
+        || faces.values().any(|font| {
+            [b"BASE", b"GDEF", b"GPOS"]
+                .into_iter()
+                .any(|tag| font.table_data(Tag::new(tag)).is_some())
+        }) {
         layout_tables(
-            recipe, &faces, primary, units, cff, &origins, &reached, &glyphs,
+            recipe,
+            &faces,
+            primary,
+            units,
+            cff,
+            &origins,
+            &reached,
+            &glyphs,
+            carried_gsub.as_ref(),
         )?
     } else {
         Vec::new()
@@ -581,7 +717,16 @@ fn region_key<'a>(font: &'a str, adjustment: &Adjustment) -> RegionKey<'a> {
     )
 }
 
-/// `BASE`, `GDEF` and `GPOS` of the output (ADR 0034).
+/// The output `GSUB` that carries the features of the faces (ADR 0035):
+/// the lookups of ADR 0031 that come first, and the lookups of the emoji
+/// face's regions.
+struct Carried<'a> {
+    sequences: Vec<Lookup>,
+    built: BTreeMap<RegionKey<'a>, BuiltLookups>,
+    emoji_font: Option<&'a str>,
+}
+
+/// `BASE`, `GDEF`, `GPOS` and `GSUB` of the output (ADR 0034, ADR 0035).
 #[allow(clippy::too_many_arguments)]
 fn layout_tables(
     recipe: &Recipe,
@@ -592,8 +737,10 @@ fn layout_tables(
     origins: &[(&str, GlyphId, &Adjustment, bool)],
     reached: &[Origin],
     glyphs: &[CopiedGlyph],
+    carried: Option<&Carried<'_>>,
 ) -> Result<Vec<([u8; 4], Vec<u8>)>> {
     let mut keys = Vec::new();
+    let mut blocks = Vec::new();
     let mut regions = Vec::new();
     let mut layout_glyphs = Vec::new();
     for (index, (&(font, glyph, adjustment, vertical), origin)) in
@@ -605,6 +752,15 @@ fn layout_tables(
             Some(region) => region,
             None => {
                 let transform = placed(face, units, Some(adjustment), false)?.transform;
+                if let Some(carried) = carried {
+                    blocks.push(if Some(font) == carried.emoji_font {
+                        Block::Built(carried.built.get(&key).cloned().unwrap_or_default())
+                    } else {
+                        Block::Face {
+                            vertical: needs_vertical_variant(adjustment),
+                        }
+                    });
+                }
                 keys.push(key);
                 regions.push(Region {
                     font_id: font,
@@ -621,6 +777,7 @@ fn layout_tables(
             source: compose_emoji::glyph_u16(glyph),
             transform: placed(face, units, Some(adjustment), vertical)?.transform,
             origin: *origin,
+            vertical,
         });
     }
     let source = |glyph: &LayoutGlyph| {
@@ -671,6 +828,10 @@ fn layout_tables(
         horizontal: placed(primary, units, Some(&recipe.kanji), false)?.transform,
         vertical: placed(primary, units, Some(&recipe.kanji), true)?.transform,
     };
+    let plan = carried.map(|carried| GsubPlan {
+        sequences: &carried.sequences,
+        blocks,
+    });
     compose_layout::tables(
         &regions,
         &layout_glyphs,
@@ -679,6 +840,7 @@ fn layout_tables(
             advance_box: &advance_box,
             point_x: &point_x,
         },
+        plan.as_ref(),
     )
 }
 
@@ -823,6 +985,246 @@ fn glyph_limit(count: usize) -> Error {
     unsupported(format!(
         "The output needs {count} glyphs, more than the OpenType limit of 65535."
     ))
+}
+
+fn in_face(mut error: Error, font_id: &str) -> Error {
+    error.message = format!("Face {font_id}: {}", error.message);
+    error
+}
+
+/// Whether the adjustment needs vertical copies: it moves the baseline, or
+/// scales from the center.
+fn needs_vertical_variant(adjustment: &Adjustment) -> bool {
+    adjustment.baseline != 0.0
+        || (adjustment.scale_from_center
+            && (adjustment.size != 100.0
+                || adjustment.horizontal_scale != 100.0
+                || adjustment.vertical_scale != 100.0))
+}
+
+/// Whether the face's `GSUB` has a feature other than `vert` and `vrt2`, or
+/// a `vert` or `vrt2` lookup that is not a single substitution or has a
+/// flag (ADR 0035, the scope). A `GSUB` that cannot be read counts as not,
+/// so that the former rules report it.
+fn uses_gsub_features(font: &FontRef<'_>) -> bool {
+    let Ok(gsub) = font.gsub() else {
+        return false;
+    };
+    let (Ok(features), Ok(list)) = (gsub.feature_list(), gsub.lookup_list()) else {
+        return false;
+    };
+    let lookups = list.lookups();
+    features.feature_records().iter().any(|record| {
+        if !matches!(&record.feature_tag().to_be_bytes(), b"vert" | b"vrt2") {
+            return true;
+        }
+        let Ok(feature) = record.feature(features.offset_data()) else {
+            return false;
+        };
+        feature.lookup_list_indices().iter().any(|index| {
+            lookups.get(usize::from(index.get())).is_ok_and(|lookup| {
+                lookup.lookup_flag().to_bits() != 0
+                    || !matches!(lookup.subtables(), Ok(SubstitutionSubtables::Single(_)))
+            })
+        })
+    })
+}
+
+/// Adds a job for each glyph of each region's glyph set that no character
+/// reaches (ADR 0035, the glyph set of a region), with its synthesized
+/// class when the output has `GDEF` and the face has no GlyphClassDef.
+fn closure_jobs<'a>(
+    jobs: &mut Vec<Job<'a>>,
+    faces: &BTreeMap<&str, FontRef<'_>>,
+    carried: &BTreeMap<&str, FaceGsub>,
+    classes_needed: bool,
+) -> Result<()> {
+    type Initial<'a> = (
+        RegionKey<'a>,
+        &'a str,
+        &'a Adjustment,
+        BTreeMap<u16, Option<char>>,
+    );
+    let mut regions: Vec<Initial<'a>> = Vec::new();
+    for job in jobs.iter() {
+        if !carried.contains_key(job.font) {
+            continue;
+        }
+        let key = region_key(job.font, job.adjustment);
+        let position = match regions.iter().position(|region| region.0 == key) {
+            Some(position) => position,
+            None => {
+                regions.push((key, job.font, job.adjustment, BTreeMap::new()));
+                regions.len() - 1
+            }
+        };
+        regions[position]
+            .3
+            .entry(compose_emoji::glyph_u16(job.glyph))
+            .or_insert(job.character);
+    }
+    for (_, font, adjustment, initial) in regions {
+        let face_error = |error| attributed_error(in_face(error, font), font, None);
+        let gsub = &carried[font];
+        let start: BTreeSet<u16> = initial.keys().copied().collect();
+        let set = gsub.closure(&start);
+        let classes = if classes_needed
+            && !compose_layout::has_glyph_classes(&faces[font]).map_err(face_error)?
+        {
+            Some(
+                gsub.classes(
+                    initial
+                        .iter()
+                        .map(|(glyph, character)| {
+                            (*glyph, character.map_or(1, compose_layout::character_class))
+                        })
+                        .collect(),
+                )
+                .map_err(face_error)?,
+            )
+        } else {
+            None
+        };
+        for glyph in set.difference(&start) {
+            jobs.push(Job {
+                font,
+                glyph: GlyphId::new(u32::from(*glyph)),
+                adjustment,
+                character: None,
+                class: classes
+                    .as_ref()
+                    .map(|classes| classes.get(glyph).copied().unwrap_or(0)),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Gives the glyphs that the emoji face's `ccmp` reaches the classes that
+/// the shaper gives them (ADR 0035, GDEF).
+fn emoji_classes(
+    jobs: &mut [Job<'_>],
+    font: &str,
+    variations: &[(char, Option<u16>)],
+    layout: &EmojiLayout,
+) -> Result<()> {
+    let mut initial = BTreeMap::new();
+    for job in jobs.iter().filter(|job| job.font == font) {
+        if let Some(character) = job.character {
+            initial
+                .entry(compose_emoji::glyph_u16(job.glyph))
+                .or_insert(compose_layout::character_class(character));
+        }
+    }
+    for (character, source) in variations {
+        if let Some(source) = source {
+            initial
+                .entry(*source)
+                .or_insert(compose_layout::character_class(*character));
+        }
+    }
+    let rules = layout.rules();
+    let rules: Vec<(u16, &[u16], &[u16])> = rules
+        .iter()
+        .map(|(kind, inputs, outputs)| (*kind, &inputs[..], &outputs[..]))
+        .collect();
+    let classes = compose_layout::synthesize(initial, &rules)
+        .map_err(|error| attributed_error(in_face(error, font), font, None))?;
+    for job in jobs
+        .iter_mut()
+        .filter(|job| job.font == font && job.character.is_none())
+    {
+        job.class = Some(
+            classes
+                .get(&compose_emoji::glyph_u16(job.glyph))
+                .copied()
+                .unwrap_or(1),
+        );
+    }
+    Ok(())
+}
+
+/// A vertical copy: its horizontal glyph, the features that substitute it,
+/// and its face, source glyph and adjustment.
+type Alternate<'a> = (
+    u16,
+    Vec<[u8; 4]>,
+    CopiedGlyph,
+    (&'a str, GlyphId, &'a Adjustment),
+);
+
+/// Copies the glyphs of the jobs and the vertical copies (ADR 0035, the
+/// glyph set of a region). A region with vertical copies gets one of every
+/// glyph; the emoji face's regions keep the vertical substitutions of
+/// ADR 0031, in `vert` and `vrt2`.
+#[allow(clippy::too_many_arguments)]
+fn carried_copies<'a>(
+    jobs: &[Job<'a>],
+    faces: &BTreeMap<&str, FontRef<'_>>,
+    vertical_layout: &BTreeMap<&str, VerticalSubstitutions>,
+    emoji_font: Option<&str>,
+    units: u16,
+    cff: bool,
+    glyphs: &mut Vec<CopiedGlyph>,
+) -> Result<Vec<Alternate<'a>>> {
+    let mut planned = Vec::new();
+    for (index, job) in jobs.iter().enumerate() {
+        let needs = needs_vertical_variant(job.adjustment);
+        if Some(job.font) == emoji_font {
+            let glyph_error = |error| attributed_error(error, job.font, job.character);
+            let verticals = &vertical_layout[job.font];
+            let upright = verticals.apply(*b"vert", job.glyph).map_err(glyph_error)?;
+            let rotated = if verticals.0.contains_key(b"vrt2") {
+                verticals.apply(*b"vrt2", job.glyph).map_err(glyph_error)?
+            } else {
+                upright
+            };
+            let mut selected = BTreeMap::<GlyphId, Vec<[u8; 4]>>::new();
+            if upright != job.glyph || needs {
+                selected.entry(upright).or_default().push(*b"vert");
+            }
+            if rotated != job.glyph || needs {
+                selected.entry(rotated).or_default().push(*b"vrt2");
+            }
+            planned.extend(
+                selected.into_iter().map(|(glyph, features)| {
+                    (index + 1, features, job.font, glyph, job.adjustment)
+                }),
+            );
+        } else if needs {
+            planned.push((index + 1, Vec::new(), job.font, job.glyph, job.adjustment));
+        }
+    }
+    let count = glyphs.len() + jobs.len() + planned.len();
+    if count > usize::from(u16::MAX) {
+        return Err(glyph_limit(count));
+    }
+    for job in jobs {
+        glyphs.push(
+            copy_glyph(
+                &faces[job.font],
+                job.glyph,
+                units,
+                Some(job.adjustment),
+                false,
+                cff,
+            )
+            .map_err(|error| attributed_error(error, job.font, job.character))?,
+        );
+    }
+    planned
+        .into_iter()
+        .map(|(horizontal, features, font, glyph, adjustment)| {
+            let copied = copy_glyph(&faces[font], glyph, units, Some(adjustment), true, cff)
+                .map_err(|error| attributed_error(error, font, None))?;
+            Ok((
+                horizontal as u16,
+                features,
+                copied,
+                (font, glyph, adjustment),
+            ))
+        })
+        .collect()
 }
 
 fn attributed_error(mut error: Error, font_id: &str, character: Option<char>) -> Error {

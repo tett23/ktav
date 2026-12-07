@@ -1,10 +1,15 @@
-//! `BASE`, `GDEF` and `GPOS` of composite fonts (ADR 0034).
+//! `BASE`, `GDEF`, `GPOS` and `GSUB` of composite fonts (ADR 0034, ADR 0035).
 //!
 //! The output glyphs of one face and one adjustment form a region. Each
 //! region gets the `GPOS` lookups of its face, restricted to its glyphs, so
 //! that no rule spans two regions. The `BASE` comes from the kanji face.
+//! When the faces carry `GSUB` features (ADR 0035), each region gets the
+//! `GSUB` lookups of its face in the same way.
 
+mod gsub;
 mod marks;
+
+pub(crate) use gsub::{Block, BuiltLookups, FaceGsub, GsubPlan, synthesize};
 
 use crate::compose_ttf::Transform;
 use crate::{Error, Result};
@@ -30,6 +35,9 @@ pub(crate) enum Origin {
     Parent(u16),
     /// A glyph that the emoji face's `ccmp` reaches.
     Added,
+    /// A glyph that a substitution reaches, with its synthesized class
+    /// (ADR 0035).
+    Class(u16),
 }
 
 /// An output glyph that belongs to a region.
@@ -39,6 +47,8 @@ pub(crate) struct LayoutGlyph {
     pub(crate) source: u16,
     pub(crate) transform: Transform,
     pub(crate) origin: Origin,
+    /// Whether the glyph is the vertical copy of its source glyph.
+    pub(crate) vertical: bool,
 }
 
 /// The advances and vertical origins of a source glyph and its output glyph.
@@ -68,12 +78,15 @@ pub(crate) struct Measure<'m> {
     pub(crate) point_x: &'m dyn Fn(&LayoutGlyph, u16) -> Result<f64>,
 }
 
-/// The `BASE`, `GDEF` and `GPOS` tables of the output, each when it applies.
+/// The `BASE`, `GDEF`, `GPOS` and `GSUB` tables of the output, each when it
+/// applies. `gsub` is given when the output carries the `GSUB` features of
+/// the faces (ADR 0035).
 pub(crate) fn tables(
     regions: &[Region<'_>],
     glyphs: &[LayoutGlyph],
     kanji: &Kanji<'_>,
     measure: &Measure<'_>,
+    gsub: Option<&GsubPlan<'_>>,
 ) -> Result<Vec<([u8; 4], Vec<u8>)>> {
     let mut tables = Vec::new();
     if let Some(base) = base_table(kanji.font, kanji).map_err(|e| in_face(e, kanji.font_id))? {
@@ -83,7 +96,7 @@ pub(crate) fn tables(
     for region in regions {
         faces.insert(region.font_id, region.font);
     }
-    let positions: BTreeMap<&str, Option<SourceGpos>> = faces
+    let positions: BTreeMap<&str, Option<SourceLayout>> = faces
         .iter()
         .map(|(&id, font)| {
             read_gpos(font)
@@ -91,22 +104,43 @@ pub(crate) fn tables(
                 .map_err(|error| in_face(error, id))
         })
         .collect::<Result<_>>()?;
-    if positions.values().all(Option::is_none) {
+    // The GSUB of each face whose regions project it.
+    let substitutions: BTreeMap<&str, Option<SourceLayout>> = faces
+        .iter()
+        .map(|(&id, font)| {
+            let projected = gsub.is_some_and(|plan| {
+                regions.iter().zip(&plan.blocks).any(|(region, block)| {
+                    region.font_id == id && matches!(block, Block::Face { .. })
+                })
+            });
+            if projected {
+                read_layout(font, Table::Gsub)
+                    .map(|layout| (id, layout))
+                    .map_err(|error| in_face(error, id))
+            } else {
+                Ok((id, None))
+            }
+        })
+        .collect::<Result<_>>()?;
+    let has_gpos = positions.values().any(Option::is_some);
+    if !has_gpos && gsub.is_none() {
         return Ok(tables);
     }
-    for glyph in glyphs {
-        let region = &regions[glyph.region];
-        if let Origin::Character(character) = glyph.origin
-            && positions[region.font_id].is_none()
-            && marks::is_mark(character)
-        {
-            return Err(in_face(
-                unsupported(format!(
-                    "U+{:04X} is a mark in a face without GPOS while the output has GPOS; assign it to a face with GPOS.",
-                    character as u32
-                )),
-                region.font_id,
-            ));
+    if has_gpos {
+        for glyph in glyphs {
+            let region = &regions[glyph.region];
+            if let Origin::Character(character) = glyph.origin
+                && positions[region.font_id].is_none()
+                && marks::is_mark(character)
+            {
+                return Err(in_face(
+                    unsupported(format!(
+                        "U+{:04X} is a mark in a face without GPOS while the output has GPOS; assign it to a face with GPOS.",
+                        character as u32
+                    )),
+                    region.font_id,
+                ));
+            }
         }
     }
     let definitions: BTreeMap<&str, Option<SourceGdef>> = faces
@@ -118,7 +152,9 @@ pub(crate) fn tables(
         })
         .collect::<Result<_>>()?;
     let with_gdef = definitions.values().any(Option::is_some);
-    check_script_tags(&positions)?;
+    check_script_tags(&positions, Table::Gpos)?;
+    check_script_tags(&substitutions, Table::Gsub)?;
+    let layouts = [&positions, &substitutions];
 
     // Glyphs of each region by source glyph.
     let mut members: Vec<BTreeMap<u16, Vec<usize>>> = vec![BTreeMap::new(); regions.len()];
@@ -128,7 +164,7 @@ pub(crate) fn tables(
             .or_default()
             .push(index);
     }
-    let classes = MarkClasses::new(regions, &positions, &definitions)?;
+    let classes = MarkClasses::new(regions, &layouts, &definitions)?;
     let mut lookups = Vec::new();
     let mut first_lookup = Vec::new();
     let mut first_set = Vec::new();
@@ -137,7 +173,8 @@ pub(crate) fn tables(
         first_lookup.push(lookups.len());
         first_set.push(sets);
         sets += set_count(
-            positions[region.font_id].as_ref(),
+            &layouts,
+            region.font_id,
             definitions[region.font_id].as_ref(),
         );
         let Some(gpos) = &positions[region.font_id] else {
@@ -171,15 +208,56 @@ pub(crate) fn tables(
                 glyphs,
                 &members,
                 &definitions,
-                &positions,
+                &layouts,
                 &classes,
                 measure,
             )?,
         ));
     }
-    let selection = select(regions, &positions, &first_lookup)?;
-    tables.push((*b"GPOS", write_gpos(&selection, &lookups)?));
+    if has_gpos {
+        let selection = select(regions, &positions, &first_lookup, Table::Gpos)?;
+        let written = lookups
+            .iter()
+            .map(|lookup| -> Result<Written> {
+                let mut parts = Vec::new();
+                for subtable in &lookup.subtables {
+                    parts.extend(
+                        subtable_bytes(subtable)?
+                            .into_iter()
+                            .map(|bytes| (lookup.kind, bytes)),
+                    );
+                }
+                Ok(Written {
+                    flag: lookup.flag,
+                    mark_set: lookup.mark_set,
+                    parts,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        tables.push((*b"GPOS", write_layout(&selection, &written, Table::Gpos)?));
+    }
+    if let Some(plan) = gsub {
+        let flags = |region: usize, lookup: &SourceLookup| {
+            remap_flag(lookup, region, first_set[region], &classes, with_gdef)
+                .map_err(|e| in_face(e, regions[region].font_id))
+        };
+        tables.push((
+            *b"GSUB",
+            gsub::gsub_table(plan, regions, glyphs, &substitutions, &flags)?,
+        ));
+    }
     Ok(tables)
+}
+
+/// The glyph class of a character's glyph in a face without GlyphClassDef
+/// (ADR 0034).
+pub(crate) fn character_class(character: char) -> u16 {
+    if marks::is_mark(character) { 3 } else { 1 }
+}
+
+/// Whether the face's `GDEF` has GlyphClassDef.
+pub(crate) fn has_glyph_classes(font: &FontRef<'_>) -> Result<bool> {
+    Ok(read_gdef(font)?.is_some_and(|gdef| gdef.classes.is_some()))
 }
 
 fn in_face(mut error: Error, font_id: &str) -> Error {
@@ -411,6 +489,9 @@ struct SourceRule {
 
 type PairRecord = (u16, Value, Value);
 
+/// The ligatures of one first glyph: the other components and the ligature.
+type LigatureSet = Vec<(Vec<u16>, u16)>;
+
 #[derive(Clone, Debug)]
 enum SourceSubtable {
     Single(Vec<(u16, Value)>),
@@ -439,6 +520,56 @@ enum SourceSubtable {
         classes: u16,
     },
     Context(Vec<SourceRule>),
+    /// GSUB single substitutions, first rule of a glyph first.
+    Substitute(Vec<(u16, u16)>),
+    /// GSUB multiple or alternate substitutions.
+    Sequences(Vec<(u16, Vec<u16>)>),
+    /// GSUB ligatures of each first glyph: the other components and the ligature.
+    Ligatures(Vec<(u16, LigatureSet)>),
+    /// GSUB reverse chained single substitution.
+    Reverse {
+        backtrack: Vec<BTreeSet<u16>>,
+        lookahead: Vec<BTreeSet<u16>>,
+        rules: Vec<(u16, u16)>,
+    },
+}
+
+/// The table a layout comes from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Table {
+    Gpos,
+    Gsub,
+}
+
+impl Table {
+    fn tag(self) -> &'static [u8; 4] {
+        match self {
+            Table::Gpos => b"GPOS",
+            Table::Gsub => b"GSUB",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Table::Gpos => "GPOS",
+            Table::Gsub => "GSUB",
+        }
+    }
+
+    fn extension(self) -> u16 {
+        match self {
+            Table::Gpos => 9,
+            Table::Gsub => 7,
+        }
+    }
+
+    /// The lookup types of a lookup inside an extension.
+    fn carries(self, kind: u16) -> bool {
+        match self {
+            Table::Gpos => (1..=8).contains(&kind),
+            Table::Gsub => matches!(kind, 1..=6 | 8),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -461,27 +592,33 @@ struct Script {
     languages: BTreeMap<[u8; 4], LangSys>,
 }
 
+/// The scripts, features and lookups of a face's `GPOS` or `GSUB`.
 #[derive(Debug)]
-struct SourceGpos {
+pub(crate) struct SourceLayout {
     scripts: BTreeMap<[u8; 4], Script>,
     features: Vec<([u8; 4], Vec<u16>)>,
     lookups: Vec<SourceLookup>,
 }
 
-fn read_gpos(font: &FontRef<'_>) -> Result<Option<SourceGpos>> {
-    let Some(r) = Reader::of(font, b"GPOS", "GPOS") else {
+fn read_gpos(font: &FontRef<'_>) -> Result<Option<SourceLayout>> {
+    read_layout(font, Table::Gpos)
+}
+
+fn read_layout(font: &FontRef<'_>, table: Table) -> Result<Option<SourceLayout>> {
+    let name = table.name();
+    let Some(r) = Reader::of(font, table.tag(), name) else {
         return Ok(None);
     };
     let (major, minor) = (r.u16(0)?, r.u16(2)?);
     if major != 1 || minor > 1 {
         return Err(unsupported(format!(
-            "GPOS version {major}.{minor} is not supported."
+            "{name} version {major}.{minor} is not supported."
         )));
     }
     if minor == 1 && r.u32(10)? != 0 {
-        return Err(unsupported(
-            "GPOS has FeatureVariations; variable fonts are out of scope.",
-        ));
+        return Err(unsupported(format!(
+            "{name} has FeatureVariations; variable fonts are out of scope."
+        )));
     }
     let scripts = match r.offset(0, 4)? {
         Some(at) => read_scripts(&r, at)?,
@@ -502,7 +639,7 @@ fn read_gpos(font: &FontRef<'_>) -> Result<Option<SourceGpos>> {
     };
     let lookups = match r.offset(0, 8)? {
         Some(at) => (0..usize::from(r.u16(at)?))
-            .map(|index| read_lookup(&r, r.required(at, at + 2 + index * 2)?, index))
+            .map(|index| read_lookup(&r, table, r.required(at, at + 2 + index * 2)?, index))
             .collect::<Result<Vec<_>>>()?,
         None => Vec::new(),
     };
@@ -512,7 +649,7 @@ fn read_gpos(font: &FontRef<'_>) -> Result<Option<SourceGpos>> {
             .any(|index| usize::from(*index) >= lookups.len())
         {
             return Err(unsupported(format!(
-                "GPOS feature {} refers to a missing lookup.",
+                "{name} feature {} refers to a missing lookup.",
                 Tag::new(tag)
             )));
         }
@@ -526,7 +663,7 @@ fn read_gpos(font: &FontRef<'_>) -> Result<Option<SourceGpos>> {
     if scripts.values().any(|script| {
         script.default.iter().any(missing_feature) || script.languages.values().any(missing_feature)
     }) {
-        return Err(unsupported("GPOS refers to a missing feature."));
+        return Err(unsupported(format!("{name} refers to a missing feature.")));
     }
     for lookup in &lookups {
         for subtable in &lookup.subtables {
@@ -536,11 +673,11 @@ fn read_gpos(font: &FontRef<'_>) -> Result<Option<SourceGpos>> {
                     .flat_map(|rule| &rule.records)
                     .any(|(_, called)| usize::from(*called) >= lookups.len())
             {
-                return Err(unsupported("GPOS calls a missing lookup."));
+                return Err(unsupported(format!("{name} calls a missing lookup.")));
             }
         }
     }
-    Ok(Some(SourceGpos {
+    Ok(Some(SourceLayout {
         scripts,
         features,
         lookups,
@@ -577,7 +714,7 @@ fn read_scripts(r: &Reader<'_>, at: usize) -> Result<BTreeMap<[u8; 4], Script>> 
     Ok(scripts)
 }
 
-fn read_lookup(r: &Reader<'_>, at: usize, index: usize) -> Result<SourceLookup> {
+fn read_lookup(r: &Reader<'_>, table: Table, at: usize, index: usize) -> Result<SourceLookup> {
     let kind = r.u16(at)?;
     let flag = r.u16(at + 2)?;
     let count = usize::from(r.u16(at + 4)?);
@@ -588,7 +725,7 @@ fn read_lookup(r: &Reader<'_>, at: usize, index: usize) -> Result<SourceLookup> 
     let mut inner_kind = None;
     for subtable in 0..count {
         let start = r.required(at, at + 6 + subtable * 2)?;
-        let (kind, start) = if kind == 9 {
+        let (kind, start) = if kind == table.extension() {
             if r.u16(start)? != 1 {
                 return Err(r.malformed());
             }
@@ -597,16 +734,20 @@ fn read_lookup(r: &Reader<'_>, at: usize, index: usize) -> Result<SourceLookup> 
         } else {
             (kind, start)
         };
-        if inner_kind.is_some_and(|previous| previous != kind) || !(1..=8).contains(&kind) {
+        if inner_kind.is_some_and(|previous| previous != kind) || !table.carries(kind) {
             return Err(unsupported(format!(
-                "GPOS lookup {index} has lookup type {kind}, which composite fonts do not carry."
+                "{} lookup {index} has lookup type {kind}, which composite fonts do not carry.",
+                table.name()
             )));
         }
         inner_kind = Some(kind);
-        subtables.push(read_subtable(r, kind, start, index)?);
+        subtables.push(match table {
+            Table::Gpos => read_subtable(r, kind, start, index)?,
+            Table::Gsub => read_substitution(r, kind, start, index)?,
+        });
     }
     Ok(SourceLookup {
-        kind: inner_kind.unwrap_or(if kind == 9 { 1 } else { kind }),
+        kind: inner_kind.unwrap_or(if kind == table.extension() { 1 } else { kind }),
         flag,
         mark_set,
         subtables,
@@ -977,6 +1118,105 @@ fn read_chain(r: &Reader<'_>, at: usize, format: u16) -> Result<Vec<SourceRule>>
     Ok(rules)
 }
 
+/// Reads a `GSUB` subtable of lookup type 1 to 6 or 8.
+fn read_substitution(r: &Reader<'_>, kind: u16, at: usize, index: usize) -> Result<SourceSubtable> {
+    let format = r.u16(at)?;
+    let coverage = |field: usize| r.coverage(r.required(at, at + field)?);
+    let glyphs = |at: usize| -> Result<Vec<u16>> {
+        (0..usize::from(r.u16(at)?))
+            .map(|position| r.u16(at + 2 + position * 2))
+            .collect()
+    };
+    let sets = |count_field: usize| -> Result<Vec<(u16, Vec<u16>)>> {
+        coverage(2)?
+            .into_iter()
+            .take(usize::from(r.u16(at + count_field)?))
+            .enumerate()
+            .map(|(position, glyph)| {
+                let set = r.required(at, at + count_field + 2 + position * 2)?;
+                Ok((glyph, glyphs(set)?))
+            })
+            .collect()
+    };
+    Ok(match (kind, format) {
+        (1, 1) => {
+            let delta = r.i16(at + 4)?;
+            SourceSubtable::Substitute(
+                coverage(2)?
+                    .into_iter()
+                    .map(|glyph| (glyph, glyph.wrapping_add_signed(delta)))
+                    .collect(),
+            )
+        }
+        (1, 2) => {
+            let substitutes = glyphs(at + 4)?;
+            let covered = coverage(2)?;
+            if covered.len() != substitutes.len() {
+                return Err(r.malformed());
+            }
+            SourceSubtable::Substitute(covered.into_iter().zip(substitutes).collect())
+        }
+        (2 | 3, 1) => SourceSubtable::Sequences(sets(4)?),
+        (4, 1) => SourceSubtable::Ligatures(
+            coverage(2)?
+                .into_iter()
+                .take(usize::from(r.u16(at + 4)?))
+                .enumerate()
+                .map(|(position, first)| {
+                    let set = r.required(at, at + 6 + position * 2)?;
+                    let ligatures = (0..usize::from(r.u16(set)?))
+                        .map(|entry| {
+                            let ligature = r.required(set, set + 2 + entry * 2)?;
+                            let components = usize::from(r.u16(ligature + 2)?).max(1);
+                            let rest = (1..components)
+                                .map(|component| r.u16(ligature + 2 + component * 2))
+                                .collect::<Result<Vec<u16>>>()?;
+                            Ok((rest, r.u16(ligature)?))
+                        })
+                        .collect::<Result<_>>()?;
+                    Ok((first, ligatures))
+                })
+                .collect::<Result<_>>()?,
+        ),
+        (5, 1..=3) => SourceSubtable::Context(read_context(r, at, format)?),
+        (6, 1..=3) => SourceSubtable::Context(read_chain(r, at, format)?),
+        (8, 1) => {
+            let mut cursor = at + 4;
+            let mut groups = Vec::new();
+            for _ in 0..2 {
+                let count = usize::from(r.u16(cursor)?);
+                groups.push(
+                    (0..count)
+                        .map(|position| {
+                            Ok(r.coverage(r.required(at, cursor + 2 + position * 2)?)?
+                                .into_iter()
+                                .collect())
+                        })
+                        .collect::<Result<Vec<BTreeSet<u16>>>>()?,
+                );
+                cursor += 2 + count * 2;
+            }
+            let substitutes = glyphs(cursor)?;
+            let covered = coverage(2)?;
+            if covered.len() != substitutes.len() {
+                return Err(r.malformed());
+            }
+            let lookahead = groups.pop().unwrap();
+            let backtrack = groups.pop().unwrap();
+            SourceSubtable::Reverse {
+                backtrack,
+                lookahead,
+                rules: covered.into_iter().zip(substitutes).collect(),
+            }
+        }
+        _ => {
+            return Err(unsupported(format!(
+                "GSUB lookup {index} has subtable format {format} of lookup type {kind}, which composite fonts do not carry."
+            )));
+        }
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Caret {
     Coordinate(i16),
@@ -1070,7 +1310,7 @@ const ALTERNATE_ADVANCES: [[u8; 4]; 4] = [*b"palt", *b"vpal", *b"halt", *b"vhal"
 
 /// The lookups of the alternate advance features. Each must be a single
 /// adjustment that no other feature and no contextual rule uses.
-fn alternate_lookups(gpos: &SourceGpos) -> Result<BTreeSet<usize>> {
+fn alternate_lookups(gpos: &SourceLayout) -> Result<BTreeSet<usize>> {
     let mut alternates = BTreeMap::<usize, [u8; 4]>::new();
     let mut others = BTreeSet::new();
     for (tag, indices) in &gpos.features {
@@ -1124,7 +1364,7 @@ const SCRIPT_PAIRS: [([u8; 4], [u8; 4]); 10] = [
     (*b"telu", *b"tel2"),
 ];
 
-fn check_script_tags(positions: &BTreeMap<&str, Option<SourceGpos>>) -> Result<()> {
+fn check_script_tags(positions: &BTreeMap<&str, Option<SourceLayout>>, table: Table) -> Result<()> {
     let users = |tag: &[u8; 4]| -> BTreeSet<&str> {
         positions
             .iter()
@@ -1136,8 +1376,12 @@ fn check_script_tags(positions: &BTreeMap<&str, Option<SourceGpos>>) -> Result<(
         let (olds, news) = (users(&old), users(&new));
         if olds.iter().any(|a| news.iter().any(|b| a != b)) {
             return Err(unsupported(format!(
-                "Faces {} use the script tag {} and faces {} use {}; a composite font cannot select both like each face.",
+                "Faces {} use the {}script tag {} and faces {} use {}; a composite font cannot select both like each face.",
                 olds.into_iter().collect::<Vec<_>>().join(", "),
+                match table {
+                    Table::Gpos => "",
+                    Table::Gsub => "GSUB ",
+                },
                 Tag::new(&old),
                 news.into_iter().collect::<Vec<_>>().join(", "),
                 Tag::new(&new)
@@ -1156,7 +1400,7 @@ struct MarkClasses(BTreeMap<(usize, u16), u16>);
 impl MarkClasses {
     fn new(
         regions: &[Region<'_>],
-        positions: &BTreeMap<&str, Option<SourceGpos>>,
+        layouts: &[&BTreeMap<&str, Option<SourceLayout>>],
         definitions: &BTreeMap<&str, Option<SourceGdef>>,
     ) -> Result<Self> {
         let mut map = BTreeMap::new();
@@ -1166,9 +1410,7 @@ impl MarkClasses {
                 .flat_map(|gdef| gdef.mark_attach.values().copied())
                 .collect();
             classes.extend(
-                positions[region.font_id]
-                    .iter()
-                    .flat_map(|gpos| &gpos.lookups)
+                face_lookups(layouts, region.font_id)
                     .map(|lookup| lookup.flag >> 8)
                     .filter(|class| *class != 0),
             );
@@ -1186,13 +1428,26 @@ impl MarkClasses {
     }
 }
 
+/// The `GPOS` and `GSUB` lookups of a face.
+fn face_lookups<'l>(
+    layouts: &[&'l BTreeMap<&str, Option<SourceLayout>>],
+    font_id: &str,
+) -> impl Iterator<Item = &'l SourceLookup> {
+    layouts
+        .iter()
+        .filter_map(move |layouts| layouts.get(font_id).and_then(Option::as_ref))
+        .flat_map(|layout| &layout.lookups)
+}
+
 /// The number of mark glyph sets a region contributes: those of its face,
 /// and empty ones up to the highest set that a lookup uses.
-fn set_count(gpos: Option<&SourceGpos>, gdef: Option<&SourceGdef>) -> usize {
+fn set_count(
+    layouts: &[&BTreeMap<&str, Option<SourceLayout>>],
+    font_id: &str,
+    gdef: Option<&SourceGdef>,
+) -> usize {
     let defined = gdef.map_or(0, |gdef| gdef.mark_sets.len());
-    let used = gpos
-        .iter()
-        .flat_map(|gpos| &gpos.lookups)
+    let used = face_lookups(layouts, font_id)
         .filter_map(|lookup| lookup.mark_set)
         .map(|set| usize::from(set) + 1)
         .max()
@@ -1262,6 +1517,33 @@ fn round(value: f64) -> Result<i16> {
         ));
     }
     Ok(rounded as i16)
+}
+
+/// The lookup flag and mark glyph set of a lookup of a region, with the
+/// output mark attachment classes and mark glyph sets.
+fn remap_flag(
+    lookup: &SourceLookup,
+    region: usize,
+    first_set: usize,
+    classes: &MarkClasses,
+    with_gdef: bool,
+) -> Result<(u16, Option<u16>)> {
+    let mut flag = lookup.flag;
+    let mut mark_set = lookup.mark_set;
+    if with_gdef {
+        let class = flag >> 8;
+        flag &= 0x00FF;
+        if class != 0 {
+            flag |= classes.0[&(region, class)] << 8;
+        }
+        mark_set = mark_set
+            .map(|set| {
+                u16::try_from(first_set + usize::from(set))
+                    .map_err(|_| unsupported("The output has too many mark glyph sets."))
+            })
+            .transpose()?;
+    }
+    Ok((flag, mark_set))
 }
 
 struct Context<'c, 'a> {
@@ -1341,21 +1623,13 @@ impl Context<'_, '_> {
     }
 
     fn project(&self, lookup: &SourceLookup, alternate: bool) -> Result<OutLookup> {
-        let mut flag = lookup.flag;
-        let mut mark_set = lookup.mark_set;
-        if self.with_gdef {
-            let class = flag >> 8;
-            flag &= 0x00FF;
-            if class != 0 {
-                flag |= self.classes.0[&(self.index, class)] << 8;
-            }
-            mark_set = mark_set
-                .map(|set| {
-                    u16::try_from(self.first_set + usize::from(set))
-                        .map_err(|_| unsupported("The output has too many mark glyph sets."))
-                })
-                .transpose()?;
-        }
+        let (flag, mark_set) = remap_flag(
+            lookup,
+            self.index,
+            self.first_set,
+            self.classes,
+            self.with_gdef,
+        )?;
         let mut subtables = Vec::new();
         for subtable in &lookup.subtables {
             subtables.extend(self.subtable(subtable, alternate)?);
@@ -1617,6 +1891,11 @@ impl Context<'_, '_> {
                     }))
                 })
                 .collect::<Result<_>>()?,
+            // GPOS has no substitutions.
+            SourceSubtable::Substitute(_)
+            | SourceSubtable::Sequences(_)
+            | SourceSubtable::Ligatures(_)
+            | SourceSubtable::Reverse { .. } => Vec::new(),
         })
     }
 
@@ -1650,7 +1929,7 @@ struct OutLangSys {
 /// Each output script: the default language system and the others.
 type Selection = BTreeMap<[u8; 4], (OutLangSys, BTreeMap<[u8; 4], OutLangSys>)>;
 
-fn select_script(gpos: &SourceGpos, tag: [u8; 4]) -> Option<&Script> {
+fn select_script(gpos: &SourceLayout, tag: [u8; 4]) -> Option<&Script> {
     [tag, *b"DFLT", *b"dflt", *b"latn"]
         .iter()
         .find_map(|tag| gpos.scripts.get(tag))
@@ -1665,8 +1944,9 @@ fn select_lang(script: &Script, language: Option<[u8; 4]>) -> Option<&LangSys> {
 
 fn select(
     regions: &[Region<'_>],
-    positions: &BTreeMap<&str, Option<SourceGpos>>,
+    positions: &BTreeMap<&str, Option<SourceLayout>>,
     first_lookup: &[usize],
+    table: Table,
 ) -> Result<Selection> {
     let mut tags: BTreeSet<[u8; 4]> = positions
         .values()
@@ -1701,7 +1981,12 @@ fn select(
                             .iter()
                             .map(|lookup| {
                                 u16::try_from(first_lookup[index] + usize::from(*lookup)).map_err(
-                                    |_| unsupported("The output has too many GPOS lookups."),
+                                    |_| {
+                                        unsupported(format!(
+                                            "The output has too many {} lookups.",
+                                            table.name()
+                                        ))
+                                    },
                                 )
                             })
                             .collect::<Result<_>>()?,
@@ -1751,7 +2036,7 @@ fn gdef_table(
     glyphs: &[LayoutGlyph],
     members: &[BTreeMap<u16, Vec<usize>>],
     definitions: &BTreeMap<&str, Option<SourceGdef>>,
-    positions: &BTreeMap<&str, Option<SourceGpos>>,
+    layouts: &[&BTreeMap<&str, Option<SourceLayout>>],
     classes: &MarkClasses,
     measure: &Measure<'_>,
 ) -> Result<Vec<u8>> {
@@ -1795,6 +2080,7 @@ fn gdef_table(
             }
             (None, Origin::Parent(output)) => parent(output),
             (None, Origin::Added) => 1,
+            (None, Origin::Class(class)) => class,
         };
         if class != 0 {
             glyph_classes.insert(glyph.output, class);
@@ -1823,7 +2109,8 @@ fn gdef_table(
     let mut sets = Vec::new();
     for (index, region) in regions.iter().enumerate() {
         let count = set_count(
-            positions[region.font_id].as_ref(),
+            layouts,
+            region.font_id,
             definitions[region.font_id].as_ref(),
         );
         let defined = definitions[region.font_id]
@@ -2318,12 +2605,24 @@ fn subtable_bytes(subtable: &OutSubtable) -> Result<Vec<Vec<u8>>> {
     Ok(parts)
 }
 
-fn short(value: usize) -> Result<u16> {
-    u16::try_from(value)
-        .map_err(|_| unsupported("The output GPOS exceeds its 16-bit offset limits."))
+/// A lookup ready to write: its flag, mark glyph set, and subtables with
+/// their lookup types.
+struct Written {
+    flag: u16,
+    mark_set: Option<u16>,
+    parts: Vec<(u16, Vec<u8>)>,
 }
 
-fn write_gpos(selection: &Selection, lookups: &[OutLookup]) -> Result<Vec<u8>> {
+/// Writes a `GPOS` or `GSUB` whose lookups are all extension lookups.
+fn write_layout(selection: &Selection, lookups: &[Written], kind: Table) -> Result<Vec<u8>> {
+    let name = kind.name();
+    let short = |value: usize| -> Result<u16> {
+        u16::try_from(value).map_err(|_| {
+            unsupported(format!(
+                "The output {name} exceeds its 16-bit offset limits."
+            ))
+        })
+    };
     // Features: one record per tag and lookups, in tag order.
     let mut records = BTreeSet::<FeatureRecord>::new();
     let record = |tag: &[u8; 4], lookups: &BTreeSet<u16>| (*tag, lookups.iter().copied().collect());
@@ -2368,26 +2667,21 @@ fn write_gpos(selection: &Selection, lookups: &[OutLookup]) -> Result<Vec<u8>> {
             ))
         },
     );
-    let script_bytes = script_list
-        .build()
-        .ok_or_else(|| unsupported("The output GPOS script list exceeds its offset limits."))?;
-    let feature_bytes = feature_list
-        .build()
-        .ok_or_else(|| unsupported("The output GPOS feature list exceeds its offset limits."))?;
+    let script_bytes = script_list.build().ok_or_else(|| {
+        unsupported(format!(
+            "The output {name} script list exceeds its offset limits."
+        ))
+    })?;
+    let feature_bytes = feature_list.build().ok_or_else(|| {
+        unsupported(format!(
+            "The output {name} feature list exceeds its offset limits."
+        ))
+    })?;
 
     // Lookups: every lookup is an extension lookup, so that subtables keep
     // 16-bit offsets inside and 32-bit offsets from the lookup list.
-    let subtables = lookups
-        .iter()
-        .map(|lookup| -> Result<Vec<Vec<u8>>> {
-            let mut parts = Vec::new();
-            for subtable in &lookup.subtables {
-                parts.extend(subtable_bytes(subtable)?);
-            }
-            Ok(parts)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let header_size = |lookup: &OutLookup, count: usize| {
+    let subtables: Vec<&Vec<(u16, Vec<u8>)>> = lookups.iter().map(|lookup| &lookup.parts).collect();
+    let header_size = |lookup: &Written, count: usize| {
         6 + 2 * count + if lookup.mark_set.is_some() { 2 } else { 0 }
     };
     let list_header = 2 + 2 * lookups.len();
@@ -2404,7 +2698,7 @@ fn write_gpos(selection: &Selection, lookups: &[OutLookup]) -> Result<Vec<u8>> {
         list.extend(short(start)?.to_be_bytes());
         let header = header_size(lookup, parts.len());
         let mut table = Obj::new()
-            .u16(9)
+            .u16(kind.extension())
             .u16(lookup.flag)
             .u16(short(parts.len())?)
             .data;
@@ -2414,14 +2708,14 @@ fn write_gpos(selection: &Selection, lookups: &[OutLookup]) -> Result<Vec<u8>> {
         if let Some(set) = lookup.mark_set {
             table.extend(set.to_be_bytes());
         }
-        for (index, part) in parts.iter().enumerate() {
+        for (index, (inner, part)) in parts.iter().enumerate() {
             let extension = start + header + 8 * index;
             let target = list_header + lookup_area + payload.len();
             table.extend(1u16.to_be_bytes());
-            table.extend(lookup.kind.to_be_bytes());
+            table.extend(inner.to_be_bytes());
             table.extend(
                 u32::try_from(target - extension)
-                    .map_err(|_| unsupported("The output GPOS exceeds its size limit."))?
+                    .map_err(|_| unsupported(format!("The output {name} exceeds its size limit.")))?
                     .to_be_bytes(),
             );
             payload.extend(part);

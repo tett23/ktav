@@ -1,6 +1,6 @@
 # ADR 0031: 合成設定に絵文字の文字種を加える
 
-Status: superseded [{"part":"シーケンスの置換","by":["docs/adr/0035-carry-gsub-features-in-composite-fonts.md"]},{"part":"並びの中の絵文字の字形","by":["docs/adr/0035-carry-gsub-features-in-composite-fonts.md"],"kind":"supplement"}]
+Status: superseded [{"part":"シーケンスの置換","by":["docs/adr/0035-carry-gsub-features-in-composite-fonts.md"]},{"part":"並びの中の絵文字の字形","by":["docs/adr/0035-carry-gsub-features-in-composite-fonts.md"],"kind":"supplement"},{"part":"I1","by":["docs/adr/0036-unify-composite-gsub-construction.md"]},{"part":"A3","by":["docs/adr/0036-unify-composite-gsub-construction.md"]},{"part":"シーケンスの置換","by":["docs/adr/0036-unify-composite-gsub-construction.md"]}]
 
 ## 文脈
 
