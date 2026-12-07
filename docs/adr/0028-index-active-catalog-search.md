@@ -1,6 +1,6 @@
 # ADR 0028: 使用中のカタログに検索用インデックスを作る
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

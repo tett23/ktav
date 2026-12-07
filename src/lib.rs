@@ -58,22 +58,42 @@ pub fn search<'a>(
     query: Option<&str>,
     origin: Option<Origin>,
 ) -> Vec<&'a FontInfo> {
-    let query = query.unwrap_or("").trim().to_lowercase();
-
+    let query = SearchQuery::new(query, origin);
     fonts
         .into_iter()
-        .filter(|font| {
-            origin.is_none_or(|origin| {
-                origin == font.origin || (origin == Origin::Local && font.origin == Origin::Import)
-            })
-        })
-        .filter(|font| {
-            query.is_empty()
-                || format!("{} {}", font.family, font.style)
-                    .to_lowercase()
-                    .contains(&query)
-        })
+        .filter(|font| query.matches(font))
         .collect()
+}
+
+pub(crate) struct SearchQuery {
+    text: String,
+    origin: Option<Origin>,
+}
+
+impl SearchQuery {
+    fn new(query: Option<&str>, origin: Option<Origin>) -> Self {
+        Self {
+            text: query.unwrap_or("").trim().to_lowercase(),
+            origin,
+        }
+    }
+
+    fn matches(&self, font: &FontInfo) -> bool {
+        self.origin.is_none_or(|origin| {
+            origin == font.origin || (origin == Origin::Local && font.origin == Origin::Import)
+        }) && (self.text.is_empty()
+            || format!("{} {}", font.family, font.style)
+                .to_lowercase()
+                .contains(&self.text))
+    }
+}
+
+// Advance through one matching row of a nonempty range and report whether to emit it.
+fn take_search_match(range: &mut std::ops::Range<usize>) -> bool {
+    range.end -= 1;
+    let selected = range.start == 0;
+    range.start = range.start.saturating_sub(1);
+    selected
 }
 
 /// A file already selected and verified by the catalog or local font library.

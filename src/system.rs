@@ -1,5 +1,5 @@
 use crate::embedded_license::EmbeddedLicense;
-use crate::{Error, FontInfo, Origin, Result, search, sha256};
+use crate::{Error, FontInfo, Origin, Result, SearchQuery, sha256, take_search_match};
 use sofel_font::{
     inspect::FontInspection,
     read::{
@@ -9,76 +9,91 @@ use sofel_font::{
 };
 use std::collections::BTreeSet;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-pub(crate) fn fonts(
-    query: Option<&str>,
+pub(crate) fn visit_fonts(
+    paths: Vec<PathBuf>,
+    query: &SearchQuery,
     include_text: bool,
-) -> Result<Vec<(FontInfo, EmbeddedLicense)>> {
-    Ok(scan(platform_paths()?, query, include_text))
+    range: Range<usize>,
+    visit: impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
+) -> Result<()> {
+    visit_selected(paths, query, include_text, None, range, visit)
 }
 
 pub(crate) fn font(id: &str, include_text: bool) -> Result<Option<(FontInfo, EmbeddedLicense)>> {
-    Ok(
-        scan_selected(platform_paths()?, None, include_text, Some(id))
-            .into_iter()
-            .next(),
-    )
+    let mut found = None;
+    visit_selected(
+        platform_paths()?,
+        &SearchQuery::new(None, Some(Origin::System)),
+        include_text,
+        Some(id),
+        0..1,
+        |font, license| {
+            found = Some((font, license));
+            Ok(())
+        },
+    )?;
+    Ok(found)
 }
 
-fn scan(
+fn visit_selected(
     paths: Vec<PathBuf>,
-    query: Option<&str>,
-    include_text: bool,
-) -> Vec<(FontInfo, EmbeddedLicense)> {
-    scan_selected(paths, query, include_text, None)
-}
-
-fn scan_selected(
-    paths: Vec<PathBuf>,
-    query: Option<&str>,
+    query: &SearchQuery,
     include_text: bool,
     id: Option<&str>,
-) -> Vec<(FontInfo, EmbeddedLicense)> {
+    mut range: Range<usize>,
+    mut visit: impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
+) -> Result<()> {
+    if range.is_empty() {
+        return Ok(());
+    }
     let paths: BTreeSet<_> = paths
         .into_iter()
         .map(|path| fs::canonicalize(&path).unwrap_or(path))
         .collect();
     #[cfg(unix)]
     let mut files = BTreeSet::new();
-    let mut results = Vec::new();
     for path in paths {
-        if id.is_some() && !results.is_empty() {
-            break;
-        }
-        let Ok(metadata) = fs::metadata(&path) else {
-            add_unavailable(&mut results, &path, query, id);
-            continue;
-        };
-        if !metadata.is_file() {
-            add_unavailable(&mut results, &path, query, id);
-            continue;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if !files.insert((metadata.dev(), metadata.ino())) {
-                continue;
+        let bytes = match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if !files.insert((metadata.dev(), metadata.ino())) {
+                        continue;
+                    }
+                }
+                fs::read(&path).ok()
             }
-        }
-        let Ok(bytes) = fs::read(&path) else {
-            add_unavailable(&mut results, &path, query, id);
-            continue;
+            _ => None,
         };
-        let (Ok(inspection), Ok(file)) = (FontInspection::new(&bytes), FontFile::new(&bytes))
-        else {
-            add_unavailable(&mut results, &path, query, id);
+        let parsed = bytes.as_deref().and_then(|bytes| {
+            Some((
+                bytes,
+                FontInspection::new(bytes).ok()?,
+                FontFile::new(bytes).ok()?,
+            ))
+        });
+        let Some((bytes, inspection, file)) = parsed else {
+            let mut font = row(&path, 0, [None, None, None], false);
+            font.id = identity(&path, "", 0);
+            if query.matches(&font)
+                && id.is_none_or(|id| id == font.id)
+                && take_search_match(&mut range)
+            {
+                visit(font, EmbeddedLicense::unreadable())?;
+                if range.end == 0 {
+                    return Ok(());
+                }
+            }
             continue;
         };
         let mut digest = None;
         for face in 0..inspection.face_count() {
             if let Some(expected) = id {
-                let hash = digest.get_or_insert_with(|| sha256(&bytes));
+                let hash = digest.get_or_insert_with(|| sha256(bytes));
                 if identity(&path, hash, face) != expected {
                     continue;
                 }
@@ -90,36 +105,21 @@ fn scan_selected(
             };
             let label = names(sfnt);
             let mut font = row(&path, face, label, sfnt.is_some());
-            if search([&font], query, Some(Origin::System)).is_empty() {
+            if !query.matches(&font) || !take_search_match(&mut range) {
                 continue;
             }
-            font.sha256 = digest.get_or_insert_with(|| sha256(&bytes)).clone();
+            font.sha256 = digest.get_or_insert_with(|| sha256(bytes)).clone();
             font.id = identity(&path, &font.sha256, face);
-            let license = EmbeddedLicense::inspect(&inspection, &bytes, face, include_text);
+            let license = EmbeddedLicense::inspect(&inspection, bytes, face, include_text);
             font.license_kind = license.kind;
             font.license_unconfirmed = license.kind.is_none();
-            results.push((font, license));
-            if id.is_some() {
-                return results;
+            visit(font, license)?;
+            if range.end == 0 {
+                return Ok(());
             }
         }
     }
-    results
-}
-
-fn add_unavailable(
-    results: &mut Vec<(FontInfo, EmbeddedLicense)>,
-    path: &Path,
-    query: Option<&str>,
-    id: Option<&str>,
-) {
-    let mut item = row(path, 0, [None, None, None], false);
-    if !search([&item], query, Some(Origin::System)).is_empty() {
-        item.id = identity(path, "", 0);
-        if id.is_none_or(|id| id == item.id) {
-            results.push((item, EmbeddedLicense::unreadable()));
-        }
-    }
+    Ok(())
 }
 
 fn identity(path: &Path, file_digest: &str, face: u32) -> String {
@@ -209,7 +209,7 @@ fn unavailable(message: impl Into<String>) -> Error {
 }
 
 #[cfg(target_os = "macos")]
-fn platform_paths() -> Result<Vec<PathBuf>> {
+pub(crate) fn platform_paths() -> Result<Vec<PathBuf>> {
     use core_foundation::{
         array::{CFArray, CFArrayRef},
         base::TCFType,
@@ -232,7 +232,7 @@ fn platform_paths() -> Result<Vec<PathBuf>> {
 }
 
 #[cfg(target_os = "linux")]
-fn platform_paths() -> Result<Vec<PathBuf>> {
+pub(crate) fn platform_paths() -> Result<Vec<PathBuf>> {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt, process::Command};
     let output = Command::new("fc-list")
         .args(["--format", r"%{file}\n"])
@@ -258,7 +258,7 @@ fn platform_paths() -> Result<Vec<PathBuf>> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn platform_paths() -> Result<Vec<PathBuf>> {
+pub(crate) fn platform_paths() -> Result<Vec<PathBuf>> {
     Err(unavailable(
         "System font enumeration is unavailable on this platform.",
     ))
@@ -268,6 +268,36 @@ fn platform_paths() -> Result<Vec<PathBuf>> {
 mod tests {
     use super::*;
     use crate::{LicenseKind, LicenseStatus};
+
+    fn scan(
+        paths: Vec<PathBuf>,
+        query: Option<&str>,
+        include_text: bool,
+    ) -> Vec<(FontInfo, EmbeddedLicense)> {
+        scan_selected(paths, query, include_text, None)
+    }
+
+    fn scan_selected(
+        paths: Vec<PathBuf>,
+        query: Option<&str>,
+        include_text: bool,
+        id: Option<&str>,
+    ) -> Vec<(FontInfo, EmbeddedLicense)> {
+        let mut result = Vec::new();
+        visit_selected(
+            paths,
+            &SearchQuery::new(query, Some(Origin::System)),
+            include_text,
+            id,
+            0..usize::MAX,
+            |font, license| {
+                result.push((font, license));
+                Ok(())
+            },
+        )
+        .unwrap();
+        result
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -314,6 +344,31 @@ mod tests {
         }
         font.extend(names);
         font
+    }
+
+    #[test]
+    fn adr0027_i2_visits_system_rows_before_inspecting_the_next_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("a.ttf");
+        let second = directory.path().join("b.ttf");
+        fs::write(&first, font_bytes(&[(1, "First")])).unwrap();
+        fs::write(&second, font_bytes(&[(1, "Before")])).unwrap();
+        let mut families = Vec::new();
+        visit_fonts(
+            vec![second.clone(), first],
+            &SearchQuery::new(None, Some(Origin::System)),
+            false,
+            0..2,
+            |font, _| {
+                if families.is_empty() {
+                    fs::write(&second, font_bytes(&[(1, "After")]))?;
+                }
+                families.push(font.family);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(families, ["First", "After"]);
     }
 
     #[test]

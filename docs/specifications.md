@@ -30,6 +30,23 @@
 
 OS フォントの検索は [ADR 0018](adr/0018-read-embedded-licenses-for-system-and-imported-fonts.md) に従う。`ktav search` はカタログ、登録、import、OS の四つの出所を検索する。`--source system` は macOS の Core Text と Linux の Fontconfig が返したフォントを読み取る。`--source import` は import のみに絞り、`--source local` は登録と import を含む。OS の列挙に失敗した場合、全出所の検索は取得できた一覧を返し、標準エラーに診断を出す。
 
+`ktav search --range START..END` は一致した結果を 0 始まりで数え、開始位置を含み終了位置を含まない範囲を返す。
+`Library::visit_search_for` は同じ範囲の行をコールバックに一件ずつ渡す。
+CLI の通常表示は、ライセンス情報を含めて一件を一行ずつ書き出す。
+各列の `\`、タブ、CR、LF は、それぞれ `\\`、`\t`、`\r`、`\n` に置き換える。
+`--jsonl` は一行に一件の JSON を出力し、警告とエラーも JSON で標準エラーに出す。
+`--json` と `--jsonl` を同時に指定すると、引数エラーで終了コード 2 を返す。
+範囲を指定せずに一件も一致しなかったとき、通常表示は `No matching fonts.` を出す。
+範囲を指定したときと `--jsonl` のときは、一致しなくても何も出さない。
+[ADR 0027](adr/0027-stream-font-search-and-select-a-range.md)
+
+macOS と Linux の `ktav catalog index` は、使用中のカタログの検索用インデックスを `catalog/search-index.v1` に作る。
+`ktav catalog update` もカタログを切り替えた後にインデックスの作成を試み、失敗しても切り替えは成功とする。
+用途が `project` で `--license-text` を指定しないカタログの検索は、インデックスに記録した識別情報が使用中の ZIP と一致するときだけインデックスを使い、要求された範囲の行を読み出す。
+インデックスが無いか一致しないときは、ZIP から検索する。
+ライセンス本文やフォント本体を使う場合は ZIP から読み出して検証する。
+[ADR 0028](adr/0028-index-active-catalog-search.md)
+
 検索結果にはファイルの可用性と指定用途での選択可否を示す。OS と import では、sofel で各フェイスの埋め込みライセンスを読み取って状態と URL を返す。`--license-text` を指定するとライセンス本文と著作権表示も返す。`show` では OS と import の個別の根拠を確認できる。
 
 ## 手元のフォント

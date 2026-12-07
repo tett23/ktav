@@ -1,6 +1,6 @@
 # ADR 0027: フォント検索を逐次表示し、結果の範囲を選べるようにする
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

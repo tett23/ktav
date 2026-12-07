@@ -1240,7 +1240,99 @@ fn adr0020_i1_i2_i3_a1_pdf_license_check_uses_macos_system_evidence() {
     assert!(stdout.contains("Section 2E"));
 }
 
-#[cfg(target_os = "macos")]
+#[test]
+fn adr0027_i1_i2_search_pages_jsonl_and_human_rows_match() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let first = write_font(temp.path(), "one.ttf", "Page Alpha");
+    let second = write_font(temp.path(), "two.ttf", "Page Beta");
+    let third = write_font(temp.path(), "three.ttf", "Page Gamma");
+    let first = fs::read(first).unwrap();
+    let second = fs::read(second).unwrap();
+    let third = fs::read(third).unwrap();
+    install_editions(
+        &state,
+        &[
+            ("one.ttf", &first, LicenseKind::Mit),
+            ("two.ttf", &second, LicenseKind::Mit),
+            ("three.ttf", &third, LicenseKind::Mit),
+        ],
+        b"First line\r\nSecond\tline\\plain\n",
+    );
+    let search = ["search", "Page", "--source", "catalog", "--license-text"];
+    let full = json(&state, &search);
+    let full = full.as_array().unwrap();
+    assert_eq!(full.len(), 3);
+    let mut pages = Vec::new();
+    for range in ["0..2", "2..8"] {
+        let args = [&search[..], &["--range", range]].concat();
+        let output = json(&state, &args);
+        pages.extend_from_slice(output.as_array().unwrap());
+    }
+    assert_eq!(&pages, full);
+
+    let output = run(
+        &state,
+        &[&search[..], &["--range", "1..3", "--jsonl"]].concat(),
+    );
+    assert!(output.status.success(), "{output:?}");
+    let output = String::from_utf8(output.stdout).unwrap();
+    let jsonl: Vec<Value> = output
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(jsonl, full[1..3]);
+
+    let output = run(&state, &search);
+    assert!(output.status.success(), "{output:?}");
+    let output = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<_> = output.lines().collect();
+    assert_eq!(rows.len(), full.len());
+    for (row, entry) in rows.iter().zip(full) {
+        assert_eq!(
+            row.split('\t').next().unwrap(),
+            entry["id"].as_str().unwrap()
+        );
+        assert!(row.contains("\tLicense: MIT\t"));
+        assert!(row.contains(r"License text: First line\r\nSecond\tline\\plain\n"));
+    }
+
+    for range in ["2..2", "7..9"] {
+        let args = [&search[..], &["--range", range]].concat();
+        assert_eq!(json(&state, &args), serde_json::json!([]));
+        assert!(run(&state, &args).stdout.is_empty());
+        assert!(
+            run(&state, &[&args[..], &["--jsonl"]].concat())
+                .stdout
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn adr0027_i1_search_rejects_invalid_ranges_and_conflicting_output_formats() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("unused");
+    for range in ["3..1", "1", "..1", "1..", "1..-2", "1..2..3"] {
+        let output = run(&state, &["search", "--range", range]);
+        assert_eq!(output.status.code(), Some(2), "{range}: {output:?}");
+        assert!(output.stdout.is_empty());
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostic.contains("START..END"), "{diagnostic}");
+    }
+    for args in [
+        ["--json", "search", "--jsonl"],
+        ["search", "--jsonl", "--json"],
+    ] {
+        let output = run(&state, &args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostic.contains("--jsonl") && diagnostic.contains("--json"));
+    }
+    assert!(!state.exists());
+}
+
 #[test]
 fn adr0023_i1_i2_i3_prepare_macos_pdf_uses_the_checked_edition() {
     use ktav_fonts::{

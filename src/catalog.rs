@@ -17,6 +17,10 @@ use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::FileOptions
 
 #[cfg(not(target_os = "wasi"))]
 mod multipart;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod search_index;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use search_index::SearchIndex;
 
 const SCHEMA: u32 = 1;
 const INDEX: &str = "index.json";
@@ -124,12 +128,22 @@ impl Catalog {
             }
             Err(error) => return Err(error.into()),
         };
+        Self::from_file(file)
+    }
+
+    fn from_file(file: File) -> Result<Self> {
         let mut archive = ZipArchive::new(file).map_err(zip_error)?;
         let index = load_index(&mut archive)?;
         Ok(Self {
             index: Some(index),
             archive: Some(Mutex::new(archive)),
         })
+    }
+
+    /// Build an index for searching the currently selected catalog.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn build_search_index(state_dir: &Path) -> Result<usize> {
+        search_index::build(state_dir)
     }
 
     pub fn fonts(&self) -> &[FontInfo] {
@@ -506,7 +520,9 @@ fn install_with(
     }
     drop(archive);
     staging.as_file_mut().sync_all()?;
-    staging.persist(&target).map_err(|error| error.error)?;
+    let _installed = staging.persist(&target).map_err(|error| error.error)?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let _ = search_index::refresh(state_dir, &_installed, &index.fonts);
     Ok(index.version)
 }
 
@@ -527,21 +543,35 @@ fn load_index(archive: &mut ZipArchive<impl Read + Seek>) -> Result<Index> {
         check_digest(digest)?;
     }
 
-    let mut names = BTreeSet::new();
-    for i in 0..archive.len() {
-        let file = archive.by_index(i).map_err(zip_error)?;
-        let name = file.name();
+    let mut names = 0;
+    // The name index contains unique central-directory names. Check it without
+    // seeking to every member's local header, which is read when using the member.
+    for name in archive.file_names() {
         check_member_name(name)?;
         let expected = match name {
             INDEX => true,
             UPSTREAM => upstream.is_some(),
             name => index.assets.contains_key(Path::new(name)),
         };
-        if !file.is_file() || !names.insert(name.to_owned()) || !expected {
+        if !expected {
             return Err(catalog_error(format!("Unexpected catalog member {name}")));
         }
+        names += 1;
     }
-    if names.len() != index.assets.len() + 1 + usize::from(upstream.is_some()) {
+    if names != archive.len() {
+        let mut seen = BTreeSet::new();
+        for index in 0..archive.len() {
+            let file = archive.by_index(index).map_err(zip_error)?;
+            if !seen.insert(file.name().to_owned()) {
+                return Err(catalog_error(format!(
+                    "Unexpected catalog member {}",
+                    file.name()
+                )));
+            }
+        }
+        return Err(catalog_error("The catalog contains duplicate members"));
+    }
+    if names != index.assets.len() + 1 + usize::from(upstream.is_some()) {
         return Err(catalog_error("The catalog is missing members"));
     }
     if let Some(digest) = upstream {
