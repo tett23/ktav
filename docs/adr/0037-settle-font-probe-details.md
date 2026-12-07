@@ -1,6 +1,6 @@
 # ADR 0037: フォントファイルを調べるコマンドの細部を決める
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

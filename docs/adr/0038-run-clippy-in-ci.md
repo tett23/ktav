@@ -1,6 +1,6 @@
 # ADR 0038: 通常 CI で clippy を動かす
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
