@@ -14,9 +14,11 @@ use ktav_fonts::{
 };
 use serde::Serialize;
 use std::{
+    borrow::Cow,
     fmt::Write as _,
     io::{self, Write as _},
     num::NonZeroU16,
+    ops::Range,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -38,6 +40,7 @@ struct Cli {
 enum Command {
     /// Search catalog, registered, imported and system fonts.
     Search {
+        /// Search terms. Omit to list all fonts from the selected sources.
         query: Option<String>,
         #[arg(long, value_enum)]
         source: Option<Source>,
@@ -49,6 +52,12 @@ enum Command {
         /// Embed the whole font in PDF instead of a subset.
         #[arg(long)]
         whole_font: bool,
+        /// Select zero-based results from START up to, but excluding, END.
+        #[arg(long, value_name = "START..END", value_parser = parse_search_range)]
+        range: Option<Range<usize>>,
+        /// Write one JSON object per matching font.
+        #[arg(long)]
+        jsonl: bool,
     },
     /// Show details and license documents for a font.
     Show {
@@ -307,6 +316,9 @@ enum LocalCommand {
 #[cfg(not(target_os = "wasi"))]
 #[derive(Subcommand)]
 enum CatalogCommand {
+    /// Build the search index for the currently selected local catalog.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Index,
     /// Build a snapshot and checksum from a pinned TOML definition.
     Build {
         #[arg(value_name = "DEFINITION")]
@@ -448,8 +460,34 @@ impl From<FontUse> for Use {
     }
 }
 
+fn parse_search_range(value: &str) -> std::result::Result<Range<usize>, &'static str> {
+    let invalid = "expected START..END with non-negative integer indexes";
+    let (start, end) = value.split_once("..").ok_or(invalid)?;
+    let parse_index = |index: &str| {
+        if !index.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(invalid);
+        }
+        index.parse::<usize>().map_err(|_| invalid)
+    };
+    let (start, end) = (parse_index(start)?, parse_index(end)?);
+    if start > end {
+        return Err("expected START..END with START less than or equal to END");
+    }
+    Ok(start..end)
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let jsonl = matches!(cli.command, Command::Search { jsonl: true, .. });
+    // Validate after clap propagates the global flag to the subcommand.
+    if cli.json && jsonl {
+        Cli::command()
+            .error(
+                ErrorKind::ArgumentConflict,
+                "The arguments '--json' and '--jsonl' cannot be used together.",
+            )
+            .exit();
+    }
     if let Command::License(LicenseCommand::Check {
         font_use,
         fonts,
@@ -481,7 +519,7 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code,
         Err(error) => {
-            if json {
+            if json || jsonl {
                 let error = serde_json::to_string(&error)
                     .expect("an error containing strings can be serialized");
                 eprintln!("{error}");
@@ -507,21 +545,47 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
             license_text,
             purpose,
             whole_font,
+            range,
+            jsonl,
         } => {
-            let result = library.search_details_for(
+            let unrestricted = range.is_none();
+            let mut rows = Vec::new();
+            let mut wrote_row = false;
+            let mut stdout = io::stdout().lock();
+            let diagnostics = library.visit_search_for(
                 query.as_deref(),
                 source.map(Origin::from),
                 license_text,
                 purpose.for_selection(whole_font)?,
+                range.unwrap_or(0..usize::MAX),
+                |entry| {
+                    if json {
+                        rows.push(entry);
+                        return Ok(());
+                    }
+                    if jsonl {
+                        writeln!(stdout, "{}", output_json(&entry)?)?;
+                    } else {
+                        writeln!(stdout, "{}", display_search_row(&entry))?;
+                    }
+                    stdout.flush()?;
+                    wrote_row = true;
+                    Ok(())
+                },
             )?;
-            for warning in result.diagnostics {
-                if json {
+            for warning in diagnostics {
+                if json || jsonl {
                     writeln!(io::stderr().lock(), "{}", serde_json::to_string(&warning)?)?;
                 } else {
                     writeln!(io::stderr().lock(), "Warning: {}", warning.message)?;
                 }
             }
-            emit(json, &result.fonts, |fonts| display_search(fonts))
+            if json {
+                writeln!(stdout, "{}", output_json(&rows)?)?;
+            } else if !jsonl && unrestricted && !wrote_row {
+                writeln!(stdout, "No matching fonts.")?;
+            }
+            Ok(())
         }
         Command::Show { font } => emit(json, &library.font_details(&font)?, display_font_details),
         Command::Copy {
@@ -550,6 +614,12 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
             format!("Removed {count} cached bundles.")
         }),
         Command::Local(command) => execute_local(&library, command, json),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::Catalog(CatalogCommand::Index) => emit(
+            json,
+            &catalog::Catalog::build_search_index(&state_dir)?,
+            |count| format!("Indexed {count} catalog faces."),
+        ),
         #[cfg(not(target_os = "wasi"))]
         Command::Catalog(CatalogCommand::Build { definition, to }) => {
             emit(json, &catalog::build_from(&definition, &to)?, |snapshot| {
@@ -1026,13 +1096,16 @@ fn emit<T: Serialize>(
     human_output: impl FnOnce(&T) -> String,
 ) -> Result<()> {
     let output = if json {
-        serde_json::to_string(value)
-            .map_err(|error| Error::new("output_error", error.to_string()))?
+        output_json(value)?
     } else {
         human_output(value)
     };
     writeln!(io::stdout().lock(), "{output}")?;
     Ok(())
+}
+
+fn output_json(value: &impl Serialize) -> Result<String> {
+    serde_json::to_string(value).map_err(|error| Error::new("output_error", error.to_string()))
 }
 
 fn display_fonts(fonts: &[FontInfo]) -> String {
@@ -1054,38 +1127,43 @@ fn display_fonts(fonts: &[FontInfo]) -> String {
         .join("\n")
 }
 
-fn display_search(entries: &[FontSearchEntry]) -> String {
-    if entries.is_empty() {
-        return "No matching fonts.".into();
+fn display_search_row(entry: &FontSearchEntry) -> String {
+    let selection = selection_label(&entry.selection);
+    let mut text = [
+        entry.font.id.as_str(),
+        entry.font.family.as_str(),
+        entry.font.style.as_str(),
+        origin_name(entry.font.origin),
+        selection.as_str(),
+    ]
+    .map(escape_search_column)
+    .join("\t");
+    if let Some(purpose) = entry.purpose {
+        let _ = write!(text, "\t{}", purpose.name());
     }
-    entries
-        .iter()
-        .map(|entry| {
-            let mut text = format!(
-                "{}\t{}\t{}\t{}\t{}",
-                entry.font.id,
-                entry.font.family,
-                entry.font.style,
-                origin_name(entry.font.origin),
-                selection_label(&entry.selection)
-            );
-            if let Some(purpose) = entry.purpose {
-                let _ = write!(text, "\t{}", purpose.name());
-            }
-            if entry.selection_basis == Some(FontSelectionBasis::MacosSla) {
-                let _ = write!(text, "\tmacos_sla");
-            }
-            append_license_details(&mut text, entry);
-            text
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    if entry.selection_basis == Some(FontSelectionBasis::MacosSla) {
+        text.push_str("\tmacos_sla");
+    }
+    append_license_details(&mut text, entry, '\t');
+    text
+}
+
+fn escape_search_column(column: &str) -> Cow<'_, str> {
+    if !column.contains(['\\', '\t', '\r', '\n']) {
+        return Cow::Borrowed(column);
+    }
+    column
+        .replace('\\', "\\\\")
+        .replace('\t', "\\t")
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
+        .into()
 }
 
 fn display_font_details(entry: &FontSearchEntry) -> String {
     let mut text = display_font(&entry.font);
     let _ = write!(text, "\nSelection: {}", selection_label(&entry.selection));
-    append_license_details(&mut text, entry);
+    append_license_details(&mut text, entry, '\n');
     text
 }
 
@@ -1096,12 +1174,23 @@ fn selection_label(selection: &FontSelection) -> String {
     }
 }
 
-fn append_license_details(text: &mut String, entry: &FontSearchEntry) {
-    if let Some(embedded) = &entry.embedded_license {
-        let _ = write!(text, "\nEmbedded license: {}", embedded.status.name());
-        if let Some(kind) = embedded.kind {
-            let _ = write!(text, " ({})", license_kind_label(kind));
+fn append_license_details(text: &mut String, entry: &FontSearchEntry, separator: char) {
+    let mut append = |label: &str, value: &str| {
+        text.push(separator);
+        text.push_str(label);
+        text.push_str(": ");
+        if separator == '\t' {
+            text.push_str(&escape_search_column(value));
+        } else {
+            text.push_str(value);
         }
+    };
+    if let Some(embedded) = &entry.embedded_license {
+        let mut status = embedded.status.name().to_owned();
+        if let Some(kind) = embedded.kind {
+            let _ = write!(status, " ({})", license_kind_label(kind));
+        }
+        append("Embedded license", &status);
         for (label, records) in [
             ("License URL", &embedded.url),
             ("Copyright", &embedded.copyright),
@@ -1109,15 +1198,15 @@ fn append_license_details(text: &mut String, entry: &FontSearchEntry) {
         ] {
             for record in records {
                 if let EmbeddedText::Decoded(value) = &record.text {
-                    let _ = write!(text, "\n{label}: {value}");
+                    append(label, value);
                 }
             }
         }
     } else if let Some(kind) = entry.font.license_kind {
-        let _ = write!(text, "\nLicense: {}", license_kind_label(kind));
+        append("License", license_kind_label(kind));
     }
     for license in &entry.license_texts {
-        let _ = write!(text, "\nLicense text: {license}");
+        append("License text", license);
     }
 }
 

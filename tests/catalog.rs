@@ -530,3 +530,124 @@ fn adr0021_i2_rejects_asset_provenance_with_a_changed_url() {
     assert_eq!(error.code, "invalid_catalog");
     assert!(error.message.contains(&path), "{error}");
 }
+
+#[test]
+fn adr0027_i3_catalog_open_checks_members_without_reading_member_data() {
+    let state = tempfile::tempdir().unwrap();
+    let upstream = distribution(&font_fixture(), LICENSE);
+    let output = state.path().join("fixture.zip");
+    let snapshot = build_with(&inputs("1", "upstream-1", &upstream), &output, |_| {
+        Ok(upstream.clone())
+    })
+    .unwrap();
+    install(state.path(), "1", &snapshot.path, &snapshot.sha256).unwrap();
+    let font_path = Catalog::open(state.path()).unwrap().fonts()[0].path.clone();
+    let current = state.path().join("catalog/current.zip");
+    let mut bytes = fs::read(&current).unwrap();
+    let header = ZipArchive::new(Cursor::new(&bytes))
+        .unwrap()
+        .by_name(font_path.to_str().unwrap())
+        .unwrap()
+        .header_start() as usize;
+    bytes[header..header + 4].fill(0);
+    fs::write(&current, &bytes).unwrap();
+
+    let catalog = Catalog::open(state.path()).unwrap();
+    assert_eq!(catalog.fonts().len(), 1);
+    assert!(catalog.bytes(&font_path).is_err());
+    assert!(install(state.path(), "1", &current, &sha256(&bytes)).is_err());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0028_i1_i2_search_index_matches_catalog_and_rejects_the_old_edition() {
+    use ktav_fonts::{FontPurpose, Library, Origin};
+
+    let state = tempfile::tempdir().unwrap();
+    let upstream = distribution(&font_fixture(), LICENSE);
+    let library = Library::open(state.path()).unwrap();
+    let write = |version, release, path| {
+        let snapshot = build_with(&inputs(version, release, &upstream), path, |_| {
+            Ok(upstream.clone())
+        })
+        .unwrap();
+        install(state.path(), version, &snapshot.path, &snapshot.sha256).unwrap();
+    };
+    let search = |query, range| {
+        let mut fonts = Vec::new();
+        library
+            .visit_search_for(
+                query,
+                Some(Origin::Catalog),
+                false,
+                FontPurpose::Project,
+                range,
+                |entry| {
+                    fonts.push(entry);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        serde_json::to_value(fonts).unwrap()
+    };
+
+    let first_path = state.path().join("one.zip");
+    let next_path = state.path().join("two.zip");
+    write("1", "upstream-1", &first_path);
+    assert_eq!(Catalog::build_search_index(state.path()).unwrap(), 1);
+    let index_path = state.path().join("catalog/search-index.v1");
+    let first_index = fs::read(&index_path).unwrap();
+    let indexed = search(Some("  EXA  "), 0..1);
+    assert_eq!(indexed.as_array().unwrap().len(), 1);
+    assert!(search(None, 1..2).as_array().unwrap().is_empty());
+    fs::write(&index_path, b"invalid cache header").unwrap();
+    assert_eq!(search(Some("EXA"), 0..1), indexed);
+    fs::remove_file(&index_path).unwrap();
+    assert_eq!(search(Some("EXA"), 0..1), indexed);
+
+    write("2", "upstream-2", &next_path);
+    assert!(index_path.is_file(), "install should build the index");
+    let next = search(None, 0..1);
+    assert_ne!(next[0]["id"], indexed[0]["id"]);
+    fs::write(&index_path, first_index).unwrap();
+    assert_eq!(search(None, 0..1), next);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0028_i3_font_bytes_are_verified_against_the_catalog_with_an_index() {
+    let state = tempfile::tempdir().unwrap();
+    let upstream = distribution(&font_fixture(), LICENSE);
+    let output = state.path().join("fixture.zip");
+    let snapshot = build_with(&inputs("1", "upstream-1", &upstream), &output, |_| {
+        Ok(upstream.clone())
+    })
+    .unwrap();
+    install(state.path(), "1", &snapshot.path, &snapshot.sha256).unwrap();
+    assert_eq!(Catalog::build_search_index(state.path()).unwrap(), 1);
+    assert!(state.path().join("catalog/search-index.v1").is_file());
+    let font_path = Catalog::open(state.path()).unwrap().fonts()[0].path.clone();
+    assert!(
+        Catalog::open(state.path())
+            .unwrap()
+            .bytes(&font_path)
+            .is_ok()
+    );
+
+    let current = state.path().join("catalog/current.zip");
+    let mut bytes = fs::read(&current).unwrap();
+    let data = ZipArchive::new(Cursor::new(&bytes))
+        .unwrap()
+        .by_name(font_path.to_str().unwrap())
+        .unwrap()
+        .data_start() as usize;
+    bytes[data] ^= 0xff;
+    fs::write(&current, &bytes).unwrap();
+
+    assert!(
+        Catalog::open(state.path())
+            .unwrap()
+            .bytes(&font_path)
+            .is_err()
+    );
+}

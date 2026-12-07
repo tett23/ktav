@@ -29,6 +29,10 @@ For HTML and EPUB, ktav checks bundling for single-face font files.
 System and imported fonts report the license evidence from the exact font face.
 Use `--license-text` to include the available text or `ktav show FONT_ID` to inspect one edition.
 
+`ktav search --range 0..50` returns the first 50 matches.
+Add `--jsonl` to read one result at a time.
+On macOS and Linux, run `ktav catalog index` to build a search index for the active catalog.
+
 On a Mac, `ktav search --source system --for print Helvetica` checks whether a font can be displayed or printed on that Mac.
 For fonts bundled with macOS, search allows local display and printing and checks the font’s embedding flags for print PDF subsets.
 When the search relies on the macOS agreement, it marks HTML and EPUB font bundling and whole-font PDF embedding as unavailable.

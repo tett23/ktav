@@ -12,11 +12,12 @@ use crate::matching::{Match, resolve, verified_license};
 use crate::permissions::{self, Permission, PermissionUse, ProjectFont};
 use crate::{
     CopyResult, DocumentRole, Error, FontInfo, FontPurpose, FontSelection, FontSelectionBasis,
-    LicenseDocument, LicenseKind, Origin, Result, search, sha256,
+    LicenseDocument, LicenseKind, Origin, Result, SearchQuery, sha256, take_search_match,
 };
 use serde::Serialize;
 use std::{
     fs,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -142,88 +143,128 @@ impl Library {
         purpose: FontPurpose,
     ) -> Result<FontSearchResult> {
         let mut fonts = Vec::new();
+        let diagnostics = self.visit_search_for(
+            query,
+            origin,
+            license_text,
+            purpose,
+            0..usize::MAX,
+            |font| {
+                fonts.push(font);
+                Ok(())
+            },
+        )?;
+        Ok(FontSearchResult { fonts, diagnostics })
+    }
+
+    /// Visits matching rows in the requested zero-based, end-exclusive range.
+    /// Returns system enumeration diagnostics for an all-source search. A visitor
+    /// error stops the search and is returned unchanged.
+    pub fn visit_search_for(
+        &self,
+        query: Option<&str>,
+        origin: Option<Origin>,
+        license_text: bool,
+        purpose: FontPurpose,
+        mut range: Range<usize>,
+        mut visit: impl FnMut(FontSearchEntry) -> Result<()>,
+    ) -> Result<Vec<Error>> {
+        if range.start > range.end {
+            return Err(Error::new(
+                "invalid_search_range",
+                "The search range end must be at least its start.",
+            ));
+        }
+        if range.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let filter = SearchQuery::new(query, origin);
+        let mut emit = |mut entry: FontSearchEntry| {
+            entry.purpose = Some(purpose);
+            visit(entry)
+        };
+        let mut catalog = None;
         if matches!(origin, None | Some(Origin::Catalog)) {
-            let catalog = Catalog::open(&self.state_dir)?;
-            for font in search(catalog.fonts(), query, origin) {
-                let license_texts = catalog_license_texts(&catalog, font, license_text)?;
-                fonts.push(search_entry(&catalog, font.clone(), license_texts, purpose));
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let used_index = false;
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let used_index = if purpose == FontPurpose::Project
+                && !license_text
+                && let Some(mut index) = crate::catalog::SearchIndex::open(&self.state_dir)
+            {
+                let consumed = index.visit(query, range.clone(), |font| {
+                    emit(FontSearchEntry::new(font, None, Vec::new()))
+                })?;
+                range.start = range.start.saturating_sub(consumed);
+                range.end -= consumed;
+                true
+            } else {
+                false
+            };
+            if !used_index {
+                let current = Catalog::open(&self.state_dir)?;
+                for font in current.fonts().iter().filter(|font| filter.matches(font)) {
+                    if take_search_match(&mut range) {
+                        let texts = catalog_license_texts(&current, font, license_text)?;
+                        emit(search_entry(&current, font.clone(), texts, purpose))?;
+                        if range.end == 0 {
+                            return Ok(Vec::new());
+                        }
+                    }
+                }
+                catalog = Some(current);
+            }
+            if range.end == 0 {
+                return Ok(Vec::new());
             }
         }
         if matches!(origin, None | Some(Origin::Local)) {
-            let local = self.local.fonts()?;
-            let catalog = Catalog::open(&self.state_dir)?;
-            fonts.extend(search(&local, query, origin).into_iter().map(|font| {
-                let reviewed = verified_license(font, catalog.fonts());
-                search_entry(
-                    &catalog,
-                    reviewed.unwrap_or_else(|| font.clone()),
-                    Vec::new(),
-                    purpose,
-                )
-            }));
-        }
-        if matches!(origin, None | Some(Origin::Local | Origin::Import)) {
-            let imports = self.imports.fonts()?;
-            fonts.extend(
-                search(&imports, query, origin)
-                    .into_iter()
-                    .cloned()
-                    .map(|font| {
-                        let bytes = checked_file(&font);
-                        let license = match &bytes {
-                            Ok(bytes) => {
-                                EmbeddedLicense::from_bytes(bytes, font.face, license_text)
-                            }
-                            Err(_) => EmbeddedLicense::unreadable(),
-                        };
-                        let mut entry = FontSearchEntry::new(font, Some(license), Vec::new());
-                        entry.selection = match bytes {
-                            Ok(_) => crate::purpose::select(
-                                &entry.font,
-                                entry.embedded_license.as_ref(),
-                                None,
-                                purpose,
-                            ),
-                            Err(error) => FontSelection::Disabled(error.code),
-                        };
-                        entry
-                    }),
-            );
-        }
-        let mut diagnostics = Vec::new();
-        if matches!(origin, None | Some(Origin::System)) {
-            match crate::system::fonts(query, license_text) {
-                Ok(system_fonts) => {
-                    fonts.extend(system_fonts.into_iter().map(|(font, license)| {
-                        let macos_selection =
-                            if font.available && crate::system::is_macos_bundled(&font.path) {
-                                crate::purpose::macos_search_selection(purpose, license.fs_type)
-                            } else {
-                                None
-                            };
-                        let mut entry = FontSearchEntry::new(font, Some(license), Vec::new());
-                        if let Some(selection) = macos_selection {
-                            entry.selection = selection;
-                            entry.selection_basis = Some(FontSelectionBasis::MacosSla);
-                        } else {
-                            entry.selection = crate::purpose::select(
-                                &entry.font,
-                                entry.embedded_license.as_ref(),
-                                None,
-                                purpose,
-                            );
-                        }
-                        entry
-                    }))
+            for font in self
+                .local
+                .fonts()?
+                .into_iter()
+                .filter(|font| filter.matches(font))
+            {
+                if take_search_match(&mut range) {
+                    let current = match &mut catalog {
+                        Some(current) => current,
+                        None => catalog.insert(Catalog::open(&self.state_dir)?),
+                    };
+                    let font = verified_license(&font, current.fonts()).unwrap_or(font);
+                    emit(search_entry(current, font, Vec::new(), purpose))?;
+                    if range.end == 0 {
+                        return Ok(Vec::new());
+                    }
                 }
-                Err(error) if origin.is_none() => diagnostics.push(error),
-                Err(error) => return Err(error),
             }
         }
-        for font in &mut fonts {
-            font.purpose = Some(purpose);
+        if matches!(origin, None | Some(Origin::Local | Origin::Import)) {
+            for font in self
+                .imports
+                .fonts()?
+                .into_iter()
+                .filter(|font| filter.matches(font))
+            {
+                if take_search_match(&mut range) {
+                    emit(import_search_entry(font, license_text, purpose))?;
+                    if range.end == 0 {
+                        return Ok(Vec::new());
+                    }
+                }
+            }
         }
-        Ok(FontSearchResult { fonts, diagnostics })
+        if matches!(origin, None | Some(Origin::System)) {
+            let paths = match crate::system::platform_paths() {
+                Ok(paths) => paths,
+                Err(error) if origin.is_none() => return Ok(vec![error]),
+                Err(error) => return Err(error),
+            };
+            crate::system::visit_fonts(paths, &filter, license_text, range, |font, license| {
+                emit(system_search_entry(font, license, purpose))
+            })?;
+        }
+        Ok(Vec::new())
     }
 
     /// Inspect the precise font edition and include the embedded text on system and imported fonts.
@@ -890,6 +931,47 @@ fn search_entry(
             ),
             Err(error) => FontSelection::Disabled(error.code),
         };
+    }
+    entry
+}
+
+fn import_search_entry(
+    font: FontInfo,
+    license_text: bool,
+    purpose: FontPurpose,
+) -> FontSearchEntry {
+    let bytes = checked_file(&font);
+    let license = match &bytes {
+        Ok(bytes) => EmbeddedLicense::from_bytes(bytes, font.face, license_text),
+        Err(_) => EmbeddedLicense::unreadable(),
+    };
+    let mut entry = FontSearchEntry::new(font, Some(license), Vec::new());
+    entry.selection = match bytes {
+        Ok(_) => {
+            crate::purpose::select(&entry.font, entry.embedded_license.as_ref(), None, purpose)
+        }
+        Err(error) => FontSelection::Disabled(error.code),
+    };
+    entry
+}
+
+fn system_search_entry(
+    font: FontInfo,
+    license: EmbeddedLicense,
+    purpose: FontPurpose,
+) -> FontSearchEntry {
+    let macos_selection = if font.available && crate::system::is_macos_bundled(&font.path) {
+        crate::purpose::macos_search_selection(purpose, license.fs_type)
+    } else {
+        None
+    };
+    let mut entry = FontSearchEntry::new(font, Some(license), Vec::new());
+    if let Some(selection) = macos_selection {
+        entry.selection = selection;
+        entry.selection_basis = Some(FontSelectionBasis::MacosSla);
+    } else {
+        entry.selection =
+            crate::purpose::select(&entry.font, entry.embedded_license.as_ref(), None, purpose);
     }
     entry
 }
