@@ -17,6 +17,9 @@ use std::{
 };
 use zip::{ZipWriter, write::FileOptions};
 
+#[path = "support/color_faces.rs"]
+mod color_faces;
+
 fn run(state: &Path, arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ktav"))
         .arg("--state-dir")
@@ -239,13 +242,18 @@ fn composition_fixture(directory: &Path) -> Vec<u8> {
     composition_face(directory, "Compositable", b'A', 400)
 }
 
-fn composition_face(_directory: &Path, family: &str, character: u8, advance: u16) -> Vec<u8> {
+fn composition_face(
+    _directory: &Path,
+    family: &str,
+    character: impl Into<u32>,
+    advance: u16,
+) -> Vec<u8> {
     composition_face_with_terms(family, character, advance, None)
 }
 
 fn composition_face_with_terms(
     family: &str,
-    character: u8,
+    character: impl Into<u32>,
     advance: u16,
     embedded_terms: Option<&str>,
 ) -> Vec<u8> {
@@ -264,14 +272,17 @@ fn composition_face_with_terms(
         ]);
         names.sort_by_key(|(id, _)| *id);
     }
-    let codepoint = u16::from(character);
+    let scalar: u32 = character.into();
+    let codepoint = scalar.min(0xFFFF) as u16;
     let mut os2 = vec![0; 78];
     os2[4..8].copy_from_slice(&words(&[400, 5]));
     os2[62..78].copy_from_slice(&words(&[
         0x40, codepoint, codepoint, 800, 0xFF38, 0, 800, 200,
     ]));
     let mut cmap = words(&[0, 1, 3, 10, 0, 12, 12, 0, 0, 28, 0, 0, 0, 1]);
-    cmap.extend(words(&[0, codepoint, 0, codepoint, 0, 1]));
+    cmap.extend(scalar.to_be_bytes());
+    cmap.extend(scalar.to_be_bytes());
+    cmap.extend(1u32.to_be_bytes());
     let mut glyf = words(&[1, 0, 0, 120, 200, 2, 0]);
     glyf.extend([0x31, 0x21, 1]);
     glyf.extend(words(&[120, -120i16 as u16, 200]));
@@ -390,6 +401,129 @@ fn adr0011_i1_a1_compose_cli_selects_distinct_faces_by_character_class() {
         metrics.advance(cmap.map_codepoint(u32::from('0')).unwrap()),
         Some(700)
     );
+}
+
+#[test]
+fn adr0031_a1_compose_cli_assigns_emoji_to_the_emoji_face() {
+    use read_fonts::{FontRef, TableProvider};
+
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let latin = composition_face(temp.path(), "Fixture Letters", b'A', 400);
+    let emoji = composition_face(temp.path(), "Fixture Emoji", 0x1F600u32, 900);
+    install_editions(
+        &state,
+        &[
+            ("Letters.ttf", &latin, LicenseKind::Mit),
+            ("Emoji.ttf", &emoji, LicenseKind::Mit),
+        ],
+        b"Copyright Fixture Press. MIT permission notice.",
+    );
+    let library = Library::open(&state).unwrap();
+    let find = |family| {
+        library
+            .search(Some(family), Some(Origin::Catalog))
+            .unwrap()
+            .remove(0)
+            .id
+    };
+    let (letters, emoji) = (find("Fixture Letters"), find("Fixture Emoji"));
+    let recipe = format!(
+        "{}emoji = {{ font = \"{emoji}\" }}\n",
+        composition_recipe(&letters)
+    );
+    let settings = temp.path().join("recipe.toml");
+    fs::write(&settings, recipe).unwrap();
+    let to = temp.path().join("composite");
+    json(
+        &state,
+        &[
+            "compose",
+            settings.to_str().unwrap(),
+            "--to",
+            to.to_str().unwrap(),
+        ],
+    );
+    let bytes = fs::read(to.join("font.ttf")).unwrap();
+    let font = FontRef::new(&bytes).unwrap();
+    let cmap = font.cmap().unwrap();
+    let metrics = font.hmtx().unwrap();
+    assert_eq!(
+        metrics.advance(cmap.map_codepoint(u32::from('A')).unwrap()),
+        Some(400)
+    );
+    assert_eq!(
+        metrics.advance(cmap.map_codepoint(0x1F600u32).unwrap()),
+        Some(900)
+    );
+    let composition: Value =
+        serde_json::from_slice(&fs::read(to.join("composition.json")).unwrap()).unwrap();
+    assert_eq!(composition["recipe"]["emoji"]["font"], emoji.as_str());
+    assert_eq!(composition["emoji_unicode_version"], "18.0.0");
+}
+
+#[test]
+fn adr0032_a1_compose_cli_writes_each_color_format() {
+    use read_fonts::{FontRef, TableProvider, types::Tag};
+
+    for (format, face, expected) in color_faces::each_format() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let latin = composition_face(temp.path(), "Fixture Letters", b'A', 400);
+        install_editions(
+            &state,
+            &[
+                ("Letters.ttf", &latin, LicenseKind::Mit),
+                ("Color.ttf", &face, LicenseKind::Mit),
+            ],
+            b"Copyright Fixture Press. MIT permission notice.",
+        );
+        let library = Library::open(&state).unwrap();
+        let find = |family| {
+            library
+                .search(Some(family), Some(Origin::Catalog))
+                .unwrap()
+                .remove(0)
+                .id
+        };
+        let letters = find("Fixture Letters");
+        let color = library
+            .search(None, Some(Origin::Catalog))
+            .unwrap()
+            .into_iter()
+            .find(|font| font.id != letters)
+            .unwrap()
+            .id;
+        let recipe = format!(
+            "{}emoji = {{ font = \"{color}\" }}\n",
+            composition_recipe(&letters)
+        );
+        let settings = temp.path().join("recipe.toml");
+        fs::write(&settings, recipe).unwrap();
+        let to = temp.path().join("composite");
+        json(
+            &state,
+            &[
+                "compose",
+                settings.to_str().unwrap(),
+                "--to",
+                to.to_str().unwrap(),
+            ],
+        );
+        let bytes = fs::read(to.join("font.ttf")).unwrap();
+        let font = FontRef::new(&bytes).unwrap();
+        for tag in expected {
+            assert!(
+                font.table_data(Tag::new_checked(tag.as_bytes()).unwrap())
+                    .is_some(),
+                "{format}: {tag}"
+            );
+        }
+        assert!(font.cmap().unwrap().map_codepoint(0x1F600u32).is_some());
+        let composition: Value =
+            serde_json::from_slice(&fs::read(to.join("composition.json")).unwrap()).unwrap();
+        assert_eq!(composition["color"]["font"], color.as_str(), "{format}");
+    }
 }
 
 #[test]

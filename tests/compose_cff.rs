@@ -269,3 +269,25 @@ fn adr0011_a1_exports_two_cff_faces_without_losing_fractional_controls() {
         }
     });
 }
+
+#[test]
+fn adr0031_i1_a3_cff_outputs_without_emoji_keep_their_bytes() {
+    with_sources(false, |sources| {
+        let folder = tempfile::tempdir().unwrap();
+        let report = export(
+            &Recipe::parse(RECIPE).unwrap(),
+            sources,
+            &ALLOCATIONS,
+            &folder.path().join("mixed"),
+        )
+        .unwrap();
+        // Recorded from the composer before ADR 0031 (commits 33c396f and 4c5d3a0).
+        assert_eq!(
+            [report.font, report.composition].map(|path| sha256(&std::fs::read(path).unwrap())),
+            [
+                "ff1a41a8c3937742517f7fbb07119a43e0bc6a94616ce158e50bc5512d6ab46c",
+                "13afe5a1a311cea837ece080c7ab84d3861eebebbcc6c8ef2652ee1d13169885",
+            ]
+        );
+    });
+}

@@ -296,12 +296,12 @@ pub fn build_with(
                 license_unconfirmed: false,
                 available: true,
             };
-            if let Some(previous) = fonts.insert(id, entry.clone()) {
-                if previous != entry {
-                    return Err(catalog_error(
-                        "Conflicting metadata for the same catalog font",
-                    ));
-                }
+            if let Some(previous) = fonts.insert(id, entry.clone())
+                && previous != entry
+            {
+                return Err(catalog_error(
+                    "Conflicting metadata for the same catalog font",
+                ));
             }
         }
     }

@@ -406,6 +406,7 @@ dependencies = [
  "sofel-color",
  "sofel-font",
  "sofel-glyph-render",
+ "sofel-inflate",
  "sofel-outline",
  "sofel-png",
  "sofel-raster",

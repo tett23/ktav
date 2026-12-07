@@ -190,16 +190,16 @@ fn adr0002_a2_copy_writes_both_files_and_reuses_identical_bytes() {
                     .starts_with("LICENSE")
             })
             .unwrap();
-        assert_eq!(fs::read(&notice).unwrap(), b"Original terms");
+        assert_eq!(fs::read(notice).unwrap(), b"Original terms");
 
         let copied = store.copy(&id, &destination).unwrap();
         assert_eq!(copied.reused.len(), 2);
         assert!(copied.saved.is_empty());
 
         fs::remove_file(destination.join("example.ttf")).unwrap();
-        fs::write(&notice, b"Other license").unwrap();
+        fs::write(notice, b"Other license").unwrap();
         assert!(store.copy(&id, &destination).is_err());
         assert!(!destination.join("example.ttf").exists());
-        assert_eq!(fs::read(&notice).unwrap(), b"Other license");
+        assert_eq!(fs::read(notice).unwrap(), b"Other license");
     }
 }

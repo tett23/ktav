@@ -1,6 +1,12 @@
 //! Composite font recipes and checks for redistribution of derived fonts.
 
+#[cfg_attr(
+    not(any(target_vendor = "apple", target_os = "linux")),
+    allow(dead_code)
+)]
+pub(crate) mod emoji_18;
 mod indesign_2027;
+mod indesign_2027_emoji;
 
 use crate::{DocumentRole, Error, FontInfo, LicenseKind, Result, license::Reference, sha256};
 
@@ -18,12 +24,27 @@ pub enum CharacterClass {
     FullwidthSymbols,
     HalfwidthLatin,
     HalfwidthDigits,
+    /// The optional emoji class of ADR 0031. InDesign has no such class.
+    Emoji,
 }
 
 impl CharacterClass {
     /// Looks up characters measured in InDesign 2027 (22.0.0.104).
     pub fn from_indesign_2027(character: char) -> Option<Self> {
         indesign_2027::classify(character)
+    }
+
+    /// Looks up emoji measured in InDesign 2027 (22.0.0.104) with an emoji
+    /// face assigned. These characters are absent from the six-class table.
+    pub fn from_indesign_2027_emoji(character: char) -> Option<Self> {
+        indesign_2027_emoji::classify(character)
+    }
+
+    /// Whether the character belongs to the emoji class of ADR 0031: it has
+    /// `Emoji` or `Emoji_Component` in Unicode 18.0.0 and is absent from the
+    /// six-class table.
+    pub fn in_emoji_class(character: char) -> bool {
+        emoji_18::in_emoji_class(character)
     }
 }
 
@@ -59,6 +80,8 @@ pub struct Recipe {
     pub fullwidth_symbols: Adjustment,
     pub halfwidth_latin: Adjustment,
     pub halfwidth_digits: Adjustment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<Adjustment>,
     #[serde(default)]
     pub special: Vec<Adjustment>,
 }
@@ -77,7 +100,7 @@ impl Recipe {
                 "Choose a family name without control characters.",
             ));
         }
-        for (name, adjustment) in self.classes() {
+        for (name, adjustment) in self.classes().into_iter().chain(self.emoji_class()) {
             validate_adjustment(name, adjustment, name == "kana")?;
             if adjustment.characters.is_some() {
                 return Err(invalid_recipe(format!(
@@ -100,6 +123,7 @@ impl Recipe {
         let mut seen = BTreeSet::new();
         self.classes()
             .into_iter()
+            .chain(self.emoji_class())
             .map(|(_, adjustment)| adjustment)
             .chain(&self.special)
             .map(|adjustment| adjustment.font.as_str())
@@ -124,7 +148,27 @@ impl Recipe {
             CharacterClass::FullwidthSymbols => &self.fullwidth_symbols,
             CharacterClass::HalfwidthLatin => &self.halfwidth_latin,
             CharacterClass::HalfwidthDigits => &self.halfwidth_digits,
+            CharacterClass::Emoji => self
+                .emoji
+                .as_ref()
+                .ok_or_else(|| invalid_recipe("The recipe has no emoji class."))?,
         })
+    }
+
+    /// Whether only the emoji class selects the emoji face.
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    pub(crate) fn emoji_face_is_dedicated(&self) -> bool {
+        self.emoji.as_ref().is_some_and(|emoji| {
+            self.classes()
+                .into_iter()
+                .map(|(_, adjustment)| adjustment)
+                .chain(&self.special)
+                .all(|adjustment| adjustment.font != emoji.font)
+        })
+    }
+
+    fn emoji_class(&self) -> Option<(&'static str, &Adjustment)> {
+        self.emoji.as_ref().map(|emoji| ("emoji", emoji))
     }
 
     fn classes(&self) -> [(&'static str, &Adjustment); 6] {

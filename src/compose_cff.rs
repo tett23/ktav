@@ -72,6 +72,14 @@ pub(crate) fn outline(font: &FontRef<'_>, id: GlyphId, transform: Transform) -> 
     to_cubic_path(path, |x, y| transform.point(x, y).into())
 }
 
+/// An empty glyph, for a bitmap face without outlines (ADR 0032).
+pub(crate) fn empty() -> CffGlyph {
+    CffGlyph {
+        path_bytes: Vec::new(),
+        bounds: None,
+    }
+}
+
 fn fixed_value(value: Fixed) -> f64 {
     f64::from(value.to_bits()) / 65536.0
 }
@@ -380,7 +388,13 @@ fn dict_real(bytes: &mut Vec<u8>, value: f64) {
     nibbles.push(15);
     nibbles.resize(nibbles.len().next_multiple_of(2), 15);
     bytes.push(30);
-    bytes.extend(nibbles.chunks_exact(2).map(|pair| pair[0] << 4 | pair[1]));
+    bytes.extend(
+        nibbles
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[high, low]| high << 4 | low),
+    );
 }
 
 fn dict_offset(bytes: &mut Vec<u8>, operator: &[u8]) -> usize {
