@@ -1,6 +1,6 @@
 [package]
 name = "ktav-fonts"
-version = "1.0.0-rc6"
+version = "1.0.0-rc7"
 edition = "2024"
 license = "MIT"
 description = "Font catalog and project font management"
