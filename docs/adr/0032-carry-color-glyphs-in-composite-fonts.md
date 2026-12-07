@@ -1,6 +1,6 @@
 # ADR 0032: 合成フォントにカラーグリフを持たせる
 
-Status: accepted
+Status: superseded [{"part":"出力に含めるグリフ","by":["docs/adr/0035-carry-gsub-features-in-composite-fonts.md"],"kind":"supplement"}]
 
 ## 文脈
 

@@ -19,6 +19,8 @@ use zip::{ZipWriter, write::FileOptions};
 
 #[path = "support/color_faces.rs"]
 mod color_faces;
+#[path = "support/layout_faces.rs"]
+mod layout_faces;
 
 fn run(state: &Path, arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ktav"))
@@ -523,6 +525,60 @@ fn adr0032_a1_compose_cli_writes_each_color_format() {
         let composition: Value =
             serde_json::from_slice(&fs::read(to.join("composition.json")).unwrap()).unwrap();
         assert_eq!(composition["color"]["font"], color.as_str(), "{format}");
+    }
+}
+
+#[test]
+fn adr0034_a1_compose_cli_writes_base_gdef_and_gpos() {
+    use read_fonts::{FontRef, types::Tag};
+
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let latin = layout_faces::latin_face().bytes();
+    let japanese = layout_faces::japanese_face().bytes();
+    install_editions(
+        &state,
+        &[
+            ("Latin.ttf", &latin, LicenseKind::Mit),
+            ("Japanese.ttf", &japanese, LicenseKind::Mit),
+        ],
+        b"Copyright Fixture Press. MIT permission notice.",
+    );
+    let library = Library::open(&state).unwrap();
+    let find = |family| {
+        library
+            .search(Some(family), Some(Origin::Catalog))
+            .unwrap()
+            .remove(0)
+            .id
+    };
+    let (latin, japanese) = (find("Fixture Latin"), find("Fixture Japanese"));
+    let recipe = composition_recipe(&japanese)
+        .replace(
+            &format!("halfwidth-latin = {{ font = \"{japanese}\" }}"),
+            &format!("halfwidth-latin = {{ font = \"{latin}\" }}"),
+        )
+        .replace(
+            &format!("halfwidth-digits = {{ font = \"{japanese}\" }}"),
+            &format!("halfwidth-digits = {{ font = \"{latin}\" }}"),
+        )
+        + &format!("[[special]]\ncharacters = \"\u{301}\u{308}\"\nfont = \"{latin}\"\n");
+    let settings = temp.path().join("recipe.toml");
+    fs::write(&settings, recipe).unwrap();
+    let to = temp.path().join("composite");
+    json(
+        &state,
+        &[
+            "compose",
+            settings.to_str().unwrap(),
+            "--to",
+            to.to_str().unwrap(),
+        ],
+    );
+    let bytes = fs::read(to.join("font.ttf")).unwrap();
+    let font = FontRef::new(&bytes).unwrap();
+    for tag in [b"BASE", b"GDEF", b"GPOS"] {
+        assert!(font.table_data(Tag::new(tag)).is_some(), "{tag:?}");
     }
 }
 

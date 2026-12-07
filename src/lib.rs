@@ -12,6 +12,8 @@ mod compose_emoji;
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 mod compose_identity;
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+mod compose_layout;
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub mod compose_ttf;
 mod embedded_license;
 pub mod imports;
