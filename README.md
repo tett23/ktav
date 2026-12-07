@@ -114,6 +114,7 @@ Rust clients can call the same operations in `ktav_fonts::probe`.
 ## Contributing
 
 Run `cargo build --workspace --locked --all-targets` to build the CLI and library, and `cargo test --workspace --locked --all-targets` to run the tests.
+Run `cargo +stable clippy --workspace --locked --all-targets -- -D warnings` before opening a pull request; CI fails on any clippy warning.
 GitHub Actions runs `adr` for every pull request. Changes limited to documentation need only that job. Changes to Rust code, CI configuration, and test inputs such as `LICENSE` also run `rust`.
 
 Install [adr-guard](https://github.com/tett23/adr-guard) and enable the repository's Git hooks after cloning.
