@@ -1,6 +1,6 @@
 # ADR 0035: 合成フォントに GSUB の機能を持たせる
 
-Status: accepted
+Status: superseded [{"part":"使う場面","by":["docs/adr/0036-unify-composite-gsub-construction.md"]},{"part":"I6","by":["docs/adr/0036-unify-composite-gsub-construction.md"]},{"part":"A3","by":["docs/adr/0036-unify-composite-gsub-construction.md"]},{"part":"GDEF","by":["docs/adr/0036-unify-composite-gsub-construction.md"]},{"part":"区画に属するグリフ","by":["docs/adr/0036-unify-composite-gsub-construction.md"]},{"part":"前の ADR の記録","by":["docs/adr/0036-unify-composite-gsub-construction.md"]}]
 
 ## 文脈
 

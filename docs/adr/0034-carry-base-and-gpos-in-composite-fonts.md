@@ -1,6 +1,6 @@
 # ADR 0034: 合成フォントに BASE と GPOS を持たせる
 
-Status: superseded [{"part":"GDEF","by":["docs/adr/0035-carry-gsub-features-in-composite-fonts.md"]},{"part":"区画","by":["docs/adr/0035-carry-gsub-features-in-composite-fonts.md"],"kind":"supplement"}]
+Status: superseded [{"part":"GDEF","by":["docs/adr/0035-carry-gsub-features-in-composite-fonts.md"]},{"part":"区画","by":["docs/adr/0035-carry-gsub-features-in-composite-fonts.md"],"kind":"supplement"},{"part":"A3","by":["docs/adr/0036-unify-composite-gsub-construction.md"]},{"part":"GDEF","by":["docs/adr/0036-unify-composite-gsub-construction.md"]}]
 
 ## 文脈
 

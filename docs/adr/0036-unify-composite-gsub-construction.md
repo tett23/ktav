@@ -1,6 +1,6 @@
 # ADR 0036: 合成フォントの GSUB を一つの作り方にまとめる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
