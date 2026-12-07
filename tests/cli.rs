@@ -17,6 +17,9 @@ use std::{
 };
 use zip::{ZipWriter, write::FileOptions};
 
+#[path = "support/color_faces.rs"]
+mod color_faces;
+
 fn run(state: &Path, arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ktav"))
         .arg("--state-dir")
@@ -457,6 +460,70 @@ fn adr0031_a1_compose_cli_assigns_emoji_to_the_emoji_face() {
         serde_json::from_slice(&fs::read(to.join("composition.json")).unwrap()).unwrap();
     assert_eq!(composition["recipe"]["emoji"]["font"], emoji.as_str());
     assert_eq!(composition["emoji_unicode_version"], "18.0.0");
+}
+
+#[test]
+fn adr0032_a1_compose_cli_writes_each_color_format() {
+    use read_fonts::{FontRef, TableProvider, types::Tag};
+
+    for (format, face, expected) in color_faces::each_format() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let latin = composition_face(temp.path(), "Fixture Letters", b'A', 400);
+        install_editions(
+            &state,
+            &[
+                ("Letters.ttf", &latin, LicenseKind::Mit),
+                ("Color.ttf", &face, LicenseKind::Mit),
+            ],
+            b"Copyright Fixture Press. MIT permission notice.",
+        );
+        let library = Library::open(&state).unwrap();
+        let find = |family| {
+            library
+                .search(Some(family), Some(Origin::Catalog))
+                .unwrap()
+                .remove(0)
+                .id
+        };
+        let letters = find("Fixture Letters");
+        let color = library
+            .search(None, Some(Origin::Catalog))
+            .unwrap()
+            .into_iter()
+            .find(|font| font.id != letters)
+            .unwrap()
+            .id;
+        let recipe = format!(
+            "{}emoji = {{ font = \"{color}\" }}\n",
+            composition_recipe(&letters)
+        );
+        let settings = temp.path().join("recipe.toml");
+        fs::write(&settings, recipe).unwrap();
+        let to = temp.path().join("composite");
+        json(
+            &state,
+            &[
+                "compose",
+                settings.to_str().unwrap(),
+                "--to",
+                to.to_str().unwrap(),
+            ],
+        );
+        let bytes = fs::read(to.join("font.ttf")).unwrap();
+        let font = FontRef::new(&bytes).unwrap();
+        for tag in expected {
+            assert!(
+                font.table_data(Tag::new_checked(tag.as_bytes()).unwrap())
+                    .is_some(),
+                "{format}: {tag}"
+            );
+        }
+        assert!(font.cmap().unwrap().map_codepoint(0x1F600u32).is_some());
+        let composition: Value =
+            serde_json::from_slice(&fs::read(to.join("composition.json")).unwrap()).unwrap();
+        assert_eq!(composition["color"]["font"], color.as_str(), "{format}");
+    }
 }
 
 #[test]
