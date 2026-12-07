@@ -1,6 +1,6 @@
 # ADR 0034: 合成フォントに BASE と GPOS を持たせる
 
-Status: accepted
+Status: superseded [{"part":"GDEF","by":["docs/adr/0035-carry-gsub-features-in-composite-fonts.md"]},{"part":"区画","by":["docs/adr/0035-carry-gsub-features-in-composite-fonts.md"],"kind":"supplement"}]
 
 ## 文脈
 
