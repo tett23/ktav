@@ -191,8 +191,13 @@ struct FileTarget {
 
 #[derive(Args)]
 struct ShapeOptions {
-    /// Comma-separated features such as kern,-liga.
-    #[arg(long, value_name = "LIST", requires = "text")]
+    /// Features such as kern,-liga, separated by commas or spaces.
+    #[arg(
+        long,
+        value_name = "LIST",
+        requires = "text",
+        allow_hyphen_values = true
+    )]
     features: Option<String>,
     /// ltr, rtl, ttb or btt.
     #[arg(long, value_name = "DIRECTION", requires = "text")]
@@ -752,12 +757,29 @@ fn or_none<T: ToString>(value: &Option<T>) -> String {
         .map_or_else(|| "none".to_owned(), ToString::to_string)
 }
 
+/// A tag for the human-readable output, without trailing spaces (ADR 0037).
+fn tag(value: &str) -> &str {
+    value.trim_end_matches(' ')
+}
+
 fn display_inspection(inspection: &Inspection) -> String {
     inspection
         .faces
         .iter()
         .flat_map(|face| {
-            let list = |values: &[String]| values.join(", ");
+            let list = |values: &[String]| {
+                if values.is_empty() {
+                    "none".to_owned()
+                } else {
+                    values.join(", ")
+                }
+            };
+            let tags = |values: &[String]| {
+                values
+                    .iter()
+                    .map(|value| tag(value).to_owned())
+                    .collect::<Vec<_>>()
+            };
             let mut lines = vec![
                 format!("Face {}", face.face),
                 format!("  family: {}", or_none(&face.family)),
@@ -771,8 +793,8 @@ fn display_inspection(inspection: &Inspection) -> String {
                 format!("  line_gap: {}", or_none(&face.line_gap)),
                 format!("  fs_type: {}", or_none(&face.fs_type)),
                 format!("  character_count: {}", or_none(&face.character_count)),
-                format!("  outlines: {}", list(&face.outlines)),
-                format!("  color: {}", list(&face.color)),
+                format!("  outlines: {}", list(&tags(&face.outlines))),
+                format!("  color: {}", list(&tags(&face.color))),
                 format!(
                     "  axes: {}",
                     list(
@@ -781,7 +803,10 @@ fn display_inspection(inspection: &Inspection) -> String {
                             .iter()
                             .map(|axis| format!(
                                 "{} {}/{}/{}",
-                                axis.tag, axis.min, axis.default, axis.max
+                                tag(&axis.tag),
+                                axis.min,
+                                axis.default,
+                                axis.max
                             ))
                             .collect::<Vec<_>>()
                     )
@@ -792,7 +817,7 @@ fn display_inspection(inspection: &Inspection) -> String {
                         &face
                             .tables
                             .iter()
-                            .map(|table| format!("{} ({})", table.tag, table.length))
+                            .map(|table| format!("{} ({})", tag(&table.tag), table.length))
                             .collect::<Vec<_>>()
                     )
                 ),
@@ -811,23 +836,38 @@ fn display_inspection(inspection: &Inspection) -> String {
                 lines.push(format!("  {name}: {status}{incomplete}"));
                 for script in &layout.scripts {
                     for language in &script.languages {
-                        let tag = |feature: &probe::FeatureRef| {
-                            feature
-                                .tag
-                                .clone()
-                                .unwrap_or_else(|| format!("#{}", feature.index))
+                        let feature_tag = |feature: &probe::FeatureRef| {
+                            feature.tag.as_deref().map_or_else(
+                                || format!("#{}", feature.index),
+                                |value| tag(value).to_owned(),
+                            )
                         };
                         let required = language
                             .required
                             .as_ref()
-                            .map(|feature| format!("required {}; ", tag(feature)))
-                            .unwrap_or_default();
-                        let features = language.features.iter().map(tag).collect::<Vec<_>>();
+                            .map(|feature| format!("required {}", feature_tag(feature)));
+                        let features = Some(
+                            language
+                                .features
+                                .iter()
+                                .map(feature_tag)
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        )
+                        .filter(|features| !features.is_empty());
+                        let described = [required, features]
+                            .into_iter()
+                            .flatten()
+                            .collect::<Vec<_>>();
                         lines.push(format!(
-                            "  {name} {}/{}: {required}{}",
-                            script.script,
-                            language.language.as_deref().unwrap_or("dflt"),
-                            features.join(", ")
+                            "  {name} {}/{}: {}",
+                            tag(&script.script),
+                            tag(language.language.as_deref().unwrap_or("dflt")),
+                            if described.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                described.join("; ")
+                            }
                         ));
                     }
                 }

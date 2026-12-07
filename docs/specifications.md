@@ -435,6 +435,15 @@ WOFF、WOFF2、gzip などの入れ物と dfont を受けつけるのは `valida
 加えて、`gsub` と `gpos` のスクリプト、言語システム、機能の参照を返す。
 出どころのテーブルが無いか読めない値は、`null` か空の配列にし、操作は止めない。
 
+`inspect` の人が読める出力は、`--json` の出力と違い、タグの終わりの空白を書かず、値が無いことを `none` で表す。
+テーブル、スクリプト、言語、機能のタグは、終わりの空白を除いて書く (`CFF ` は `CFF` と書く)。
+値が `null` か空の配列のキーの行は `  <キー>: none` と書くので、人が読める出力では `null` と空の配列を区別しない。
+`axes` の要素は `<tag> <min>/<default>/<max>` と書き、数は Rust の `f64` の `Display` の形 (`100`、`0.5` など) にする。
+言語システムの行は、必須の機能を `required <tag>` と、機能の配列を `<tag>, <tag>` と書き、両方があれば `; ` でつなぐ。
+両方とも無い言語システムの行は `none` で終わるので、どの行も空白で終わらない。
+`--json` の出力は、タグを 4 バイトのまま書き、空の配列と `null` を区別する。
+[ADR 0037](adr/0037-settle-font-probe-details.md)
+
 `validate` は、指摘ごとにフェイスの番号、テーブル、位置、重大度 (`error` か `warning`)、種類、文、詳しい値を返し、レイアウトの損傷のまとめを添える。
 `error` の指摘があれば、結果を標準出力に書いたうえで終了コード `3` を返す。
 終了コードは、`0` が成功、`1` が操作を完了できなかった、`2` が使い方の誤り、`3` が検証を終えて `error` の指摘があった、を表す。
@@ -443,8 +452,16 @@ WOFF、WOFF2、gzip などの入れ物と dfont を受けつけるのは `valida
 `shape` は、`--text` の文字列を既定のインスタンスで、フォントのユニットでシェーピングする。
 各グリフについて、グリフ ID、クラスター (文字の番号)、送り、ずれ、配置位置、グリフの範囲を返す。
 配置位置は、前にあるグリフの送りの和にずれを足した値である。
+グリフの範囲 `extents` は sofel の `Outlines::glyph_extents` が返した値であり、値が返らないときに限り `null` になる。
+そのため、`glyf` のスペースのようにアウトラインを持たないグリフの範囲は、0 のオブジェクトになる。
+[ADR 0037](adr/0037-settle-font-probe-details.md)
+
 `--features`、`--direction`、`--script`、`--language` で機能と区切りの性質を指定でき、読めない値は推し量らずに `invalid_shape_option` で止める。
-ただし、機能の項目は sofel の `Feature::parse` が受けつける形をすべて受けつける。
+機能の一覧は、`sofel shape --features` と同じく、両端の対になった引用符を外し、`,` と空白で区切り、空の項目を捨てる。
+残った各項目を sofel の `Feature::parse` で読み、読めない項目 (`toolong`、`liga=x` など) が一つでもあれば `invalid_shape_option` で止める。
+ktav はタグの中身の文字を確かめないので、`!!!` のようにどのルックアップにも当たらないタグも止めない。
+CLI の `--features` は、`-liga` のように `-` で始まる値も値として受けつける。
+[ADR 0037](adr/0037-settle-font-probe-details.md)
 
 `render` は、`--ppem` の大きさで、`--text`、`--glyph`、`--char` のどれか一つを `--output` の PNG に描く。
 `--color` を付けないとアウトラインをグレースケールで描き、インクを黒、地を白にする。
@@ -457,7 +474,14 @@ PNG は同じディレクトリの一時ファイルに書いてから名前を�
 `Target::from_file` と `Library::probe_target` が調べる対象を作り、`inspect`、`validate`、`shape`、`render` がそれを受け取る。
 `inspect`、`validate`、`shape` の結果を JSON にすると、CLI の `--json` の出力と同じになる。
 `render` はファイルを書かず、`Image` を返し、`Image::png` が PNG のバイト列を返す。
-CLI と同じ順で入力を確かめるため、`ShapeRequest::check` と `RenderRequest::check` は、フォントを読まずに文字列とオプションを確かめる。
+`Image::pixels` は、`is_color` が `false` なら行の順の被覆率 (0 が地、255 がインク) を、`true` なら行の順の乗算していない RGBA を返す。
+その長さは、グレースケールで `width × height`、RGBA で `width × height × 4` である。
+
+CLI と同じ順で入力を確かめるため、`ShapeRequest::check` と `RenderRequest::check` は、`shape` と `render` がフォントを読む前に行う確かめを、フォントを読まずに行う。
+二つの `check` は `Target` を引数に取らないので、フォントを読まないことは型で決まる。
+返す誤りは、同じ要求を受けた `shape` か `render` がフォントを読む前に返すものと同じであり、誤りが無ければ `Ok(())` を返す。
+`shape` と `render` は、`check` を呼ばなくても同じ確かめを行う。
+[ADR 0037](adr/0037-settle-font-probe-details.md)
 
 ## リリース
 

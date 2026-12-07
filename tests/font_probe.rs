@@ -1413,3 +1413,237 @@ fn adr0033_a6_commands_accept_a_composed_font() {
     assert!(rendered["width"].as_u64().unwrap() > 0);
     assert!(output.is_file());
 }
+
+// ADR 0037: font probe details.
+
+/// A GSUB table with script `latn` whose default language system has no
+/// features and whose `KOR ` language system has only the required feature
+/// `liga`.
+fn empty_language_gsub() -> Vec<u8> {
+    let mut gsub = words(&[1, 0, 10, 40, 52]);
+    gsub.extend(words(&[1]));
+    gsub.extend(*b"latn");
+    gsub.extend(words(&[8]));
+    gsub.extend(words(&[10, 1]));
+    gsub.extend(*b"KOR ");
+    gsub.extend(words(&[16]));
+    gsub.extend(words(&[0, 0xFFFF, 0]));
+    gsub.extend(words(&[0, 0, 0]));
+    gsub.extend(words(&[1]));
+    gsub.extend(*b"liga");
+    gsub.extend(words(&[8]));
+    gsub.extend(words(&[0, 0]));
+    gsub.extend(words(&[0]));
+    gsub
+}
+
+/// The glyph font with a `CFF ` table and [`empty_language_gsub`].
+fn cff_layout_font(family: &str) -> Vec<u8> {
+    let mut tables = glyph_tables(family, false);
+    tables.push((*b"CFF ", vec![1, 0, 4, 1]));
+    tables.push((*b"GSUB", empty_language_gsub()));
+    sfnt(&tables)
+}
+
+/// Runs the human-readable `inspect` and returns its lines.
+fn inspect_lines(state: &Path, font: &Path) -> Vec<String> {
+    let output = ktav(state, &["font", "inspect", "--file", text(font)]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for line in stdout.lines() {
+        assert_eq!(line, line.trim_end(), "line ends with a space: {line:?}");
+    }
+    stdout.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn adr0037_i1_feature_lists_split_on_commas_and_spaces() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let font = write(temp.path(), "probe.ttf", &glyph_font("Probe Sans"));
+    let shape = |features: &[&'static str]| -> Vec<&str> {
+        [
+            &["font", "shape", "--file", text(&font), "--text", "AB"][..],
+            features,
+        ]
+        .concat()
+    };
+    for features in [
+        &["--features", "!!!"][..],
+        &["--features", "kern"],
+        &["--features", "-liga"],
+        &["--features", "kern,,liga"],
+        &["--features", "kern liga"],
+    ] {
+        let result = json(&state, &shape(features));
+        assert_eq!(
+            result["glyphs"].as_array().unwrap().len(),
+            2,
+            "{features:?}"
+        );
+    }
+    for features in ["kern,toolong", "liga=x"] {
+        assert_eq!(
+            failure(&state, &shape(&["--features", features])),
+            "invalid_shape_option",
+            "{features}"
+        );
+    }
+}
+
+#[test]
+fn adr0037_i1_the_api_reads_the_same_feature_lists() {
+    let target = file_target(&glyph_font("Probe Sans"), None);
+    let request = |features: &str| ShapeRequest {
+        features: Some(features.into()),
+        ..shape_request("AB")
+    };
+    for features in [
+        "!!!",
+        "kern",
+        "-liga",
+        "kern,,liga",
+        "kern liga",
+        " kern , liga ",
+        "'kern liga'",
+        "\"kern\"",
+    ] {
+        assert!(request(features).check().is_ok(), "{features}");
+        assert!(
+            probe::shape(&target, &request(features)).is_ok(),
+            "{features}"
+        );
+    }
+    for features in ["kern,toolong", "liga=x", "kern toolong"] {
+        assert_eq!(
+            request(features).check().unwrap_err().code,
+            "invalid_shape_option",
+            "{features}"
+        );
+        assert_eq!(
+            probe::shape(&target, &request(features)).unwrap_err().code,
+            "invalid_shape_option",
+            "{features}"
+        );
+    }
+}
+
+#[test]
+fn adr0037_i2_an_empty_glyf_glyph_has_zero_extents() {
+    let target = file_target(&glyph_font("Probe Sans"), None);
+    let shaping = probe::shape(&target, &shape_request(" ")).unwrap();
+    assert_eq!(shaping.glyphs.len(), 1);
+    assert_eq!(shaping.glyphs[0].glyph_id, 4);
+    let extents = api_json(&shaping.glyphs[0])["extents"].clone();
+    assert_eq!(
+        extents,
+        serde_json::json!({"x_bearing": 0, "y_bearing": 0, "width": 0, "height": 0})
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let font = write(temp.path(), "probe.ttf", &glyph_font("Probe Sans"));
+    let result = json(
+        &state,
+        &["font", "shape", "--file", text(&font), "--text", " "],
+    );
+    assert_eq!(result["glyphs"][0]["extents"], extents);
+}
+
+#[test]
+fn adr0037_i3_check_returns_what_shape_and_render_return_before_reading_the_font() {
+    let target = file_target(&glyph_font("Probe Sans"), None);
+    let unreadable = file_target(&[0; 10], None);
+    for text in ["AB", "A\nB"] {
+        let request = shape_request(text);
+        let checked = request.check().map_err(|error| error.code);
+        let shaped = probe::shape(&target, &request)
+            .map(|_| ())
+            .map_err(|error| error.code);
+        assert_eq!(checked, shaped, "{text:?}");
+        let rendering = render_request(12, Subject::Text(request.clone()), None);
+        let rendered = probe::render(&target, &rendering)
+            .map(|_| ())
+            .map_err(|error| error.code);
+        assert_eq!(
+            rendering.check().map_err(|error| error.code),
+            rendered,
+            "{text:?}"
+        );
+        if checked.is_err() {
+            assert_eq!(
+                probe::shape(&unreadable, &request).unwrap_err().code,
+                checked.clone().unwrap_err()
+            );
+        }
+    }
+    assert_eq!(
+        shape_request("A\nB").check().unwrap_err().code,
+        "invalid_text"
+    );
+
+    assert_eq!(shape_request("").check(), Ok(()));
+    let empty = render_request(12, Subject::Text(shape_request("")), None);
+    assert_eq!(empty.check().unwrap_err().code, "invalid_text");
+    assert_eq!(
+        probe::render(&unreadable, &empty).unwrap_err().code,
+        "invalid_text"
+    );
+}
+
+#[test]
+fn adr0037_i4_pixels_hold_one_or_four_bytes_per_pixel() {
+    let plain = file_target(&glyph_font("Probe Sans"), None);
+    let gray = probe::render(&plain, &render_request(12, Subject::Glyph(1), None)).unwrap();
+    assert!(!gray.is_color());
+    assert_eq!(gray.pixels().len(), (gray.width() * gray.height()) as usize);
+
+    let color = file_target(&color_font("Probe Color"), None);
+    let rgba = probe::render(&color, &render_request(12, Subject::Glyph(1), Some(0))).unwrap();
+    assert!(rgba.is_color());
+    assert_eq!(
+        rgba.pixels().len(),
+        (rgba.width() * rgba.height() * 4) as usize
+    );
+}
+
+#[test]
+fn adr0037_i5_human_inspect_writes_none_and_no_trailing_spaces() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+
+    let plain = write(temp.path(), "plain.ttf", &glyph_font("Probe Sans"));
+    let lines = inspect_lines(&state, &plain);
+    assert!(lines.contains(&"  color: none".to_owned()), "{lines:#?}");
+    assert!(lines.contains(&"  axes: none".to_owned()), "{lines:#?}");
+    assert!(lines.contains(&"  outlines: glyf".to_owned()), "{lines:#?}");
+
+    let cff = write(temp.path(), "cff.ttf", &cff_layout_font("Probe Layout"));
+    let lines = inspect_lines(&state, &cff);
+    assert!(
+        lines.contains(&"  outlines: glyf, CFF".to_owned()),
+        "{lines:#?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("  tables: ") && line.contains("CFF ("))
+    );
+    assert!(
+        lines.contains(&"  gsub latn/dflt: none".to_owned()),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.contains(&"  gsub latn/KOR: required liga".to_owned()),
+        "{lines:#?}"
+    );
+
+    let result = json(&state, &["font", "inspect", "--file", text(&cff)]);
+    assert_eq!(tags(&result["faces"][0]["outlines"]), ["glyf", "CFF "]);
+    assert_eq!(result["faces"][0]["color"], Value::Array(Vec::new()));
+}

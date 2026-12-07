@@ -208,7 +208,7 @@ impl ShapeRequest {
             .features
             .as_deref()
             .map(|list| {
-                list.split(',')
+                feature_items(list)
                     .map(|item| {
                         Feature::parse(item.as_bytes())
                             .ok_or_else(|| invalid_option(format!("Unknown feature {item:?}.")))
@@ -261,6 +261,17 @@ impl ShapeRequest {
             },
         })
     }
+}
+
+/// Splits a feature list as `sofel shape --features` does: drops one pair of
+/// matching quotes around the list, splits on `,` and space, and drops empty
+/// items (ADR 0037).
+fn feature_items(list: &str) -> impl Iterator<Item = &str> {
+    let unquoted = ['"', '\'']
+        .into_iter()
+        .find(|quote| list.starts_with(*quote) && list.ends_with(*quote))
+        .map_or(list, |_| list.get(1..list.len() - 1).unwrap_or_default());
+    unquoted.split([',', ' ']).filter(|item| !item.is_empty())
 }
 
 struct ShapeOptions {
