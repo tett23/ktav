@@ -243,6 +243,12 @@ impl Library {
         Ok(FontSearchEntry::new(font, embedded, Vec::new()))
     }
 
+    /// Reads the verified bytes and face of a library font for [`crate::probe`].
+    pub fn probe_target(&self, id: &str) -> Result<crate::probe::Target> {
+        let _ = id;
+        Err(Error::new("not_implemented", "font probing"))
+    }
+
     pub fn font(&self, id: &str) -> Result<FontInfo> {
         if id.starts_with("system-") {
             return Ok(system_font(id, false)?.font);
