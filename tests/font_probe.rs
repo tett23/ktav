@@ -1510,6 +1510,8 @@ fn adr0037_i1_the_api_reads_the_same_feature_lists() {
         "kern,,liga",
         "kern liga",
         " kern , liga ",
+        "'kern liga'",
+        "\"kern\"",
     ] {
         assert!(request(features).check().is_ok(), "{features}");
         assert!(
