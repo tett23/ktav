@@ -1333,6 +1333,7 @@ fn adr0027_i1_search_rejects_invalid_ranges_and_conflicting_output_formats() {
     assert!(!state.exists());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn adr0023_i1_i2_i3_prepare_macos_pdf_uses_the_checked_edition() {
     use ktav_fonts::{
