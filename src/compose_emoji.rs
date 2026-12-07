@@ -110,13 +110,24 @@ pub(crate) struct ContextRule {
 /// The ligatures of one first glyph: the other components and the ligature.
 type LigatureSet = Vec<(Vec<u16>, u16)>;
 
+/// A reverse chained single substitution with glyph sets in each context
+/// position, closest backtrack first.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReverseRule {
+    pub(crate) backtrack: Vec<BTreeSet<u16>>,
+    pub(crate) lookahead: Vec<BTreeSet<u16>>,
+    pub(crate) rules: BTreeMap<u16, u16>,
+}
+
 /// An output lookup. Every rule refers to output glyphs and lookups.
 #[derive(Clone, Debug)]
 pub(crate) enum Lookup {
     Single(BTreeMap<u16, u16>),
     Multiple(BTreeMap<u16, Vec<u16>>),
+    Alternate(BTreeMap<u16, Vec<u16>>),
     Ligature(BTreeMap<u16, Vec<(Vec<u16>, u16)>>),
     Context(Vec<ContextRule>),
+    Reverse(Vec<ReverseRule>),
 }
 
 /// The `ccmp` lookups of the emoji face and the lookups they call.
@@ -219,6 +230,41 @@ impl EmojiLayout {
             }
             set = next;
         }
+    }
+
+    /// The lookup type, inputs and outputs of each single, multiple and
+    /// ligature rule, for the synthesized glyph classes (ADR 0035).
+    pub(crate) fn rules(&self) -> Vec<(u16, Vec<u16>, Vec<u16>)> {
+        self.lookups
+            .values()
+            .flat_map(|lookup| -> Vec<(u16, Vec<u16>, Vec<u16>)> {
+                match lookup {
+                    SourceLookup::Single(rules) => rules
+                        .iter()
+                        .map(|(from, to)| (1, vec![*from], vec![*to]))
+                        .collect(),
+                    SourceLookup::Multiple(rules) => rules
+                        .iter()
+                        .map(|(from, to)| (2, vec![*from], to.clone()))
+                        .collect(),
+                    SourceLookup::Ligature(rules) => rules
+                        .iter()
+                        .flat_map(|(first, entries)| {
+                            entries.iter().map(|(rest, ligature)| {
+                                (
+                                    4,
+                                    std::iter::once(*first)
+                                        .chain(rest.iter().copied())
+                                        .collect(),
+                                    vec![*ligature],
+                                )
+                            })
+                        })
+                        .collect(),
+                    SourceLookup::Context(_) => Vec::new(),
+                }
+            })
+            .collect()
     }
 
     /// The kept rules of the lookups, renumbered from `first` in source
@@ -700,7 +746,8 @@ pub(crate) fn write_gsub(
     Ok(table)
 }
 
-fn lookup_subtables(lookup: &Lookup) -> Result<Vec<(u16, Vec<u8>)>> {
+/// The subtables of an output lookup, each with its lookup type.
+pub(crate) fn lookup_subtables(lookup: &Lookup) -> Result<Vec<(u16, Vec<u8>)>> {
     Ok(match lookup {
         Lookup::Single(rules) => chunks(rules.iter().collect(), |part| {
             Ok(4 + 4 * part.len() + coverage_size(part.iter().map(|(from, _)| **from)))
@@ -721,6 +768,19 @@ fn lookup_subtables(lookup: &Lookup) -> Result<Vec<(u16, Vec<u8>)>> {
         .into_iter()
         .map(|part| (2, multiple(&part)))
         .collect(),
+        Lookup::Alternate(rules) => chunks(rules.iter().collect(), |part| {
+            let fixed = 6 + 2 * part.len() + coverage_size(part.iter().map(|(from, _)| **from));
+            Ok(fixed
+                + part
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .map(|(_, to)| 2 + 2 * to.len())
+                    .sum::<usize>())
+        })?
+        .into_iter()
+        .map(|part| (3, multiple(&part)))
+        .collect(),
         Lookup::Ligature(rules) => chunks(rules.iter().collect(), |part| {
             let fixed = 6 + 2 * part.len() + coverage_size(part.iter().map(|(first, _)| **first));
             Ok(fixed
@@ -737,6 +797,11 @@ fn lookup_subtables(lookup: &Lookup) -> Result<Vec<(u16, Vec<u8>)>> {
         Lookup::Context(rules) => rules
             .iter()
             .map(|rule| chain(rule).map(|data| (6, data)))
+            .collect::<Result<_>>()?,
+        Lookup::Reverse(rules) => rules
+            .iter()
+            .filter(|rule| !rule.rules.is_empty())
+            .map(|rule| reverse(rule).map(|data| (8, data)))
             .collect::<Result<_>>()?,
     })
 }
@@ -827,6 +892,24 @@ fn chain(rule: &ContextRule) -> Result<Vec<u8>> {
     for (sequence, lookup) in &rule.records {
         table.extend(words(&[*sequence, *lookup]));
     }
+    table.extend(data);
+    Ok(table)
+}
+
+fn reverse(rule: &ReverseRule) -> Result<Vec<u8>> {
+    let positions = rule.backtrack.len() + rule.lookahead.len();
+    let header = 10 + 2 * positions + 2 * rule.rules.len();
+    let mut table = words(&[1, short(header)?]);
+    let mut data = coverage(rule.rules.keys().copied());
+    for group in [&rule.backtrack, &rule.lookahead] {
+        table.extend(short(group.len())?.to_be_bytes());
+        for glyphs in group {
+            table.extend(short(header + data.len())?.to_be_bytes());
+            data.extend(coverage(glyphs.iter().copied()));
+        }
+    }
+    table.extend(short(rule.rules.len())?.to_be_bytes());
+    table.extend(rule.rules.values().flat_map(|to| to.to_be_bytes()));
     table.extend(data);
     Ok(table)
 }
