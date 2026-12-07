@@ -380,7 +380,13 @@ fn dict_real(bytes: &mut Vec<u8>, value: f64) {
     nibbles.push(15);
     nibbles.resize(nibbles.len().next_multiple_of(2), 15);
     bytes.push(30);
-    bytes.extend(nibbles.chunks_exact(2).map(|pair| pair[0] << 4 | pair[1]));
+    bytes.extend(
+        nibbles
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[high, low]| high << 4 | low),
+    );
 }
 
 fn dict_offset(bytes: &mut Vec<u8>, operator: &[u8]) -> usize {

@@ -172,7 +172,7 @@ impl Face {
         f14.extend(header);
         f14.extend(body);
         let mut table = words(&[0, 2, 0, 5, 0, 20, 3, 10]);
-        table.extend((20 + f14.len() as u32).to_be_bytes());
+        table.extend((20 + f14.len().next_multiple_of(2) as u32).to_be_bytes());
         table.extend(f14);
         table.resize(table.len().next_multiple_of(2), 0);
         table.extend(f12);
@@ -308,8 +308,14 @@ fn multiple(rules: &[(u16, Vec<u16>)]) -> Vec<u8> {
     table
 }
 
-/// Ligatures by first glyph: (first, [(rest, ligature)]).
-fn ligature(sets: &[(u16, Vec<(Vec<u16>, u16)>)]) -> Vec<u8> {
+/// Ligatures of one first glyph: (first, [(rest, ligature)]).
+type LigatureSet = (u16, Vec<(Vec<u16>, u16)>);
+
+/// Rules of one class: (input classes, lookup records).
+type ClassRules = Vec<(Vec<u16>, Vec<(u16, u16)>)>;
+
+/// Ligature substitution format 1.
+fn ligature(sets: &[LigatureSet]) -> Vec<u8> {
     let mut sets = sets.to_vec();
     sets.sort_by_key(|(first, _)| *first);
     let cover = coverage(&sets.iter().map(|(first, _)| *first).collect::<Vec<_>>());
@@ -334,11 +340,7 @@ fn ligature(sets: &[(u16, Vec<(Vec<u16>, u16)>)]) -> Vec<u8> {
 }
 
 /// Contextual substitution format 2 with a single class definition.
-fn context_classes(
-    cover: &[u16],
-    classes: &[(u16, u16)],
-    sets: &[Vec<(Vec<u16>, Vec<(u16, u16)>)>],
-) -> Vec<u8> {
+fn context_classes(cover: &[u16], classes: &[(u16, u16)], sets: &[ClassRules]) -> Vec<u8> {
     let header = 8 + 2 * sets.len();
     let mut table = words(&[2]);
     let mut data = coverage(cover);
@@ -882,7 +884,7 @@ enum Rules {
 fn rules(font: &FontRef<'_>, index: u16) -> Rules {
     let w = |glyph: GlyphId| width(font, glyph);
     let lookup = &lookup_list(font)[usize::from(index)];
-    let set = |table: CoverageTable<'_>| table.iter().map(|g| w(g.into())).collect::<BTreeSet<_>>();
+    let set = |table: CoverageTable<'_>| table.iter().map(w).collect::<BTreeSet<_>>();
     match lookup.subtables().unwrap() {
         SubstitutionSubtables::Single(tables) => Rules::Single(
             tables
@@ -897,7 +899,7 @@ fn rules(font: &FontRef<'_>, index: u16) -> Rules {
                         .unwrap()
                         .iter()
                         .zip(table.substitute_glyph_ids())
-                        .map(|(from, to)| (w(from.into()), w(to.get().into())))
+                        .map(|(from, to)| (w(from), w(to.get().into())))
                         .collect::<Vec<_>>()
                 })
                 .collect(),
@@ -917,7 +919,7 @@ fn rules(font: &FontRef<'_>, index: u16) -> Rules {
                         .zip(table.sequences().iter().map(Result::unwrap))
                         .map(|(from, sequence)| {
                             (
-                                w(from.into()),
+                                w(from),
                                 sequence
                                     .substitute_glyph_ids()
                                     .iter()
@@ -947,7 +949,7 @@ fn rules(font: &FontRef<'_>, index: u16) -> Rules {
                                 .iter()
                                 .map(Result::unwrap)
                                 .map(|entry| {
-                                    let mut input = vec![w(first.into())];
+                                    let mut input = vec![w(first)];
                                     input.extend(
                                         entry
                                             .component_glyph_ids()
@@ -1041,7 +1043,7 @@ const SEQUENCE_CMAP: [(u32, u16); 14] = [
     (0x2764, 14),
 ];
 
-fn sequence_ligatures() -> Vec<(u16, Vec<(Vec<u16>, u16)>)> {
+fn sequence_ligatures() -> Vec<LigatureSet> {
     vec![
         (1, vec![(vec![3, 2], 20)]),
         (2, vec![(vec![3, 10], 18)]),

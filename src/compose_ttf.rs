@@ -1,7 +1,10 @@
 //! Static OpenType writer for compositions with explicitly classified characters.
 
-use crate::compose::{Adjustment, CharacterClass, PreflightReport, Recipe, Source, preflight};
+use crate::compose::{
+    Adjustment, CharacterClass, PreflightReport, Recipe, Source, emoji_18, preflight,
+};
 use crate::compose_cff::{self, CffGlyph};
+use crate::compose_emoji::{self, ContextRule, EmojiLayout, Lookup};
 use crate::{Error, LicenseKind, Result};
 use read_fonts::{
     FontRef, TableProvider,
@@ -25,9 +28,17 @@ pub struct Allocation {
 }
 
 /// Collects the characters of the recipe faces and the special entries and
-/// decides the class of each one.
+/// decides the class of each one (ADR 0011, ADR 0031).
+///
+/// A special entry decides the face first, then the six-class table, the
+/// emoji class when the emoji face has the glyph, the InDesign emoji
+/// measurements, and the kanji class when the six classes are equal. A
+/// dedicated emoji face contributes only characters of the emoji class.
 pub fn allocate(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocation>> {
+    let emoji_font = recipe.emoji.as_ref().map(|emoji| emoji.font.as_str());
+    let dedicated = recipe.emoji_face_is_dedicated();
     let mut characters = BTreeSet::new();
+    let mut emoji_characters = BTreeSet::new();
     for source in sources {
         let read_error = |error: read_fonts::ReadError| {
             crate::library::edition_error(
@@ -49,12 +60,22 @@ pub fn allocate(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocatio
                     ),
                 )
             })?;
-        characters.extend(
-            table
-                .iter_with_limits(CmapIterLimits::default_for_font(&font))
-                .filter(|&(_, id)| id != GlyphId::NOTDEF)
-                .filter_map(|(point, _)| char::from_u32(point)),
-        );
+        let mapped: BTreeSet<char> = table
+            .iter_with_limits(CmapIterLimits::default_for_font(&font))
+            .filter(|&(_, id)| id != GlyphId::NOTDEF)
+            .filter_map(|(point, _)| char::from_u32(point))
+            .collect();
+        if Some(source.font.id.as_str()) == emoji_font {
+            characters.extend(
+                mapped
+                    .iter()
+                    .copied()
+                    .filter(|&character| !dedicated || CharacterClass::in_emoji_class(character)),
+            );
+            emoji_characters = mapped;
+        } else {
+            characters.extend(mapped);
+        }
     }
     let uniform = [
         &recipe.kana,
@@ -75,10 +96,22 @@ pub fn allocate(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocatio
     characters
         .into_iter()
         .map(|character| {
-            CharacterClass::from_indesign_2027(character)
-                .or_else(|| {
-                    (uniform || special.contains(&character)).then_some(CharacterClass::Kanji)
-                })
+            let listed = CharacterClass::from_indesign_2027(character);
+            let class = if special.contains(&character) {
+                // The special entry selects the face; the class is only recorded.
+                listed.or(Some(CharacterClass::Kanji))
+            } else {
+                listed
+                    .or_else(|| {
+                        (emoji_font.is_some()
+                            && CharacterClass::in_emoji_class(character)
+                            && emoji_characters.contains(&character))
+                        .then_some(CharacterClass::Emoji)
+                    })
+                    .or_else(|| CharacterClass::from_indesign_2027_emoji(character))
+                    .or_else(|| uniform.then_some(CharacterClass::Kanji))
+            };
+            class
                 .map(|class| Allocation { character, class })
                 .ok_or_else(|| {
                     Error::new(
@@ -148,17 +181,30 @@ pub fn export(
     })
 }
 
+/// One output glyph copied from a face with the adjustment of its class.
+struct Job<'a> {
+    font: &'a str,
+    glyph: GlyphId,
+    adjustment: &'a Adjustment,
+    character: Option<char>,
+}
+
+/// A record of the output format 14 for `<character, U+FE0F>`: `None` is
+/// the default record, `Some` the emoji glyph of a non-default record.
+type VariationRecord = (char, Option<u16>);
+
 fn build_composite(
     recipe: &Recipe,
     sources: &[Source<'_>],
     ordered: &[Allocation],
 ) -> Result<(&'static str, Vec<u8>)> {
+    let emoji_font = recipe.emoji.as_ref().map(|emoji| emoji.font.as_str());
     let faces: BTreeMap<_, _> = recipe
         .font_ids()
         .into_iter()
         .map(|id| {
             let source = sources.iter().find(|source| source.font.id == id).unwrap();
-            open_face(source)
+            open_face(source, Some(id) == emoji_font)
                 .map(|face| (id, face))
                 .map_err(|error| attributed_error(error, id, None))
         })
@@ -168,6 +214,151 @@ fn build_composite(
     let cff = faces
         .values()
         .any(|font| font.table_data(Tag::new(b"CFF ")).is_some());
+    let vertical_layout: BTreeMap<_, _> = faces
+        .iter()
+        .map(|(&id, font)| {
+            read_vertical_substitutions(font, Some(id) == emoji_font)
+                .map(|layout| (id, layout))
+                .map_err(|error| attributed_error(error, id, None))
+        })
+        .collect::<Result<_>>()?;
+    let emoji = recipe
+        .emoji
+        .as_ref()
+        .map(|adjustment| {
+            let face = &faces[adjustment.font.as_str()];
+            EmojiLayout::read(face)
+                .map(|layout| (adjustment, face, layout))
+                .map_err(|error| attributed_error(error, &adjustment.font, None))
+        })
+        .transpose()?;
+    let emoji_glyph = |character: char| -> Result<Option<u16>> {
+        let Some((_, face, _)) = &emoji else {
+            return Ok(None);
+        };
+        Ok(face
+            .cmap()
+            .map_err(read_error)?
+            .map_codepoint(character as u32)
+            .filter(|id| *id != GlyphId::NOTDEF)
+            .map(compose_emoji::glyph_u16))
+    };
+
+    // Horizontal glyphs: one per character, and one per emoji glyph.
+    let mut jobs = Vec::new();
+    let mut emoji_jobs = BTreeMap::<u16, u16>::new();
+    let mut mapping = Vec::with_capacity(ordered.len());
+    let mut emoji_characters = BTreeSet::new();
+    for allocation in ordered {
+        let character = allocation.character;
+        let adjustment = recipe.for_character(character, allocation.class)?;
+        // A special entry still wins over an emoji class given by the caller.
+        if recipe
+            .emoji
+            .as_ref()
+            .is_some_and(|emoji| std::ptr::eq(emoji, adjustment))
+            && allocation.class == CharacterClass::Emoji
+        {
+            let source = emoji_glyph(character)?
+                .ok_or_else(|| missing_character(&adjustment.font, character))?;
+            let next = (jobs.len() + 1) as u16;
+            let id = *emoji_jobs.entry(source).or_insert_with(|| {
+                jobs.push(Job {
+                    font: &adjustment.font,
+                    glyph: GlyphId::new(u32::from(source)),
+                    adjustment,
+                    character: Some(character),
+                });
+                next
+            });
+            mapping.push((character, id));
+            emoji_characters.insert(character);
+            continue;
+        }
+        let glyph = faces[adjustment.font.as_str()]
+            .cmap()
+            .map_err(read_error)?
+            .map_codepoint(character as u32)
+            .filter(|id| *id != GlyphId::NOTDEF)
+            .ok_or_else(|| missing_character(&adjustment.font, character))?;
+        jobs.push(Job {
+            font: &adjustment.font,
+            glyph,
+            adjustment,
+            character: Some(character),
+        });
+        mapping.push((character, jobs.len() as u16));
+    }
+
+    // Variation sequences, and the emoji glyphs that rules can reach.
+    let mut variations = Vec::<(char, Option<u16>)>::new();
+    for allocation in ordered {
+        let character = allocation.character;
+        if !emoji_18::has_emoji_property(character) {
+            continue;
+        }
+        if let Some(source) = emoji_glyph(character)? {
+            variations.push((
+                character,
+                (!emoji_characters.contains(&character)).then_some(source),
+            ));
+        }
+    }
+    let mut emoji_glyphs = BTreeMap::<u16, u16>::new();
+    let mut lookups = Vec::new();
+    let mut ccmp = Vec::new();
+    if let Some((adjustment, _, layout)) = &emoji {
+        let initial = emoji_jobs
+            .keys()
+            .copied()
+            .chain(variations.iter().filter_map(|(_, source)| *source))
+            .collect();
+        let reachable = layout.closure(initial);
+        for &source in &reachable {
+            let id = match emoji_jobs.get(&source) {
+                Some(&id) => id,
+                None => {
+                    jobs.push(Job {
+                        font: &adjustment.font,
+                        glyph: GlyphId::new(u32::from(source)),
+                        adjustment,
+                        character: None,
+                    });
+                    jobs.len().min(usize::from(u16::MAX)) as u16
+                }
+            };
+            emoji_glyphs.insert(source, id);
+        }
+        if jobs.len() + 1 > usize::from(u16::MAX) {
+            return Err(glyph_limit(jobs.len() + 1));
+        }
+        let made = sequence_lookups(
+            ordered,
+            &mapping,
+            &emoji_characters,
+            &variations,
+            &emoji_glyphs,
+        );
+        let first = made.len() as u16;
+        let (kept, feature) = layout.output(&emoji_glyphs, first);
+        if !made.is_empty() {
+            ccmp.push(0);
+        }
+        ccmp.extend(feature);
+        lookups.extend(made);
+        lookups.extend(kept);
+    }
+    if jobs.len() + 1 > usize::from(u16::MAX) {
+        return Err(glyph_limit(jobs.len() + 1));
+    }
+    let records: Vec<VariationRecord> = variations
+        .iter()
+        .map(|&(character, source)| (character, source.map(|source| emoji_glyphs[&source])))
+        .collect();
+
+    let has_vrt2 = vertical_layout
+        .values()
+        .any(|layout| layout.0.contains_key(b"vrt2"));
     let mut glyphs = vec![copy_glyph(
         primary,
         GlyphId::NOTDEF,
@@ -176,44 +367,17 @@ fn build_composite(
         false,
         cff,
     )?];
-    let vertical_layout: BTreeMap<_, _> = faces
-        .iter()
-        .map(|(&id, font)| {
-            read_vertical_substitutions(font)
-                .map(|layout| (id, layout))
-                .map_err(|error| attributed_error(error, id, None))
-        })
-        .collect::<Result<_>>()?;
-    let has_vrt2 = vertical_layout
-        .values()
-        .any(|layout| layout.0.contains_key(b"vrt2"));
     let mut alternates = Vec::new();
-    for allocation in ordered {
-        let adjustment = recipe.for_character(allocation.character, allocation.class)?;
-        let face = &faces[adjustment.font.as_str()];
-        let glyph = face
-            .cmap()
-            .map_err(read_error)?
-            .map_codepoint(allocation.character as u32)
-            .filter(|id| *id != GlyphId::NOTDEF)
-            .ok_or_else(|| {
-                let mut error = Error::new(
-                    "composite_glyph_missing",
-                    format!(
-                        "Face {} has no glyph for U+{:04X}.",
-                        adjustment.font, allocation.character as u32
-                    ),
-                );
-                error.font_id = Some(adjustment.font.clone());
-                error
-            })?;
+    for job in &jobs {
+        let face = &faces[job.font];
+        let adjustment = job.adjustment;
+        let glyph = job.glyph;
         let horizontal_id = glyphs.len() as u16;
-        let glyph_error =
-            |error| attributed_error(error, &adjustment.font, Some(allocation.character));
+        let glyph_error = |error| attributed_error(error, job.font, job.character);
         glyphs.push(
             copy_glyph(face, glyph, units, Some(adjustment), false, cff).map_err(glyph_error)?,
         );
-        let verticals = &vertical_layout[adjustment.font.as_str()];
+        let verticals = &vertical_layout[job.font];
         let adjustment_needs_variant = adjustment.baseline != 0.0
             || (adjustment.scale_from_center
                 && (adjustment.size != 100.0
@@ -246,9 +410,7 @@ fn build_composite(
     }
 
     if glyphs.len() + alternates.len() > usize::from(u16::MAX) {
-        return Err(unsupported(
-            "Vertical alternates exceed the OpenType glyph count limit.",
-        ));
+        return Err(glyph_limit(glyphs.len() + alternates.len()));
     }
     let mut substitutions = BTreeMap::<[u8; 4], Vec<(u16, u16)>>::new();
     for (normal, features, vertical) in alternates {
@@ -260,9 +422,133 @@ fn build_composite(
         }
         glyphs.push(vertical);
     }
+    let gsub = if lookups.is_empty() {
+        (!substitutions.is_empty())
+            .then(|| vertical_gsub(&substitutions))
+            .transpose()?
+    } else {
+        let mut features = BTreeMap::from([(*b"ccmp", ccmp)]);
+        for (tag, rules) in substitutions {
+            features.insert(tag, vec![lookups.len() as u16]);
+            lookups.push(Lookup::Single(rules.into_iter().collect()));
+        }
+        Some(compose_emoji::write_gsub(&lookups, &features)?)
+    };
     let filename = if cff { "font.otf" } else { "font.ttf" };
-    let font = build_font(recipe, primary, ordered, glyphs, &substitutions, cff)?;
+    let font = build_font(recipe, primary, &mapping, &records, glyphs, gsub, cff)?;
     Ok((filename, font))
+}
+
+/// The lookups that give a six-class or special character the glyph of the
+/// emoji face inside an emoji sequence without U+FE0F (ADR 0031): a chained
+/// lookup for `ccmp` and the single substitution it calls.
+fn sequence_lookups(
+    ordered: &[Allocation],
+    mapping: &[(char, u16)],
+    emoji_characters: &BTreeSet<char>,
+    variations: &[(char, Option<u16>)],
+    emoji_glyphs: &BTreeMap<u16, u16>,
+) -> Vec<Lookup> {
+    let output = |character: char| -> Option<u16> {
+        ordered
+            .binary_search_by_key(&character, |allocation| allocation.character)
+            .ok()
+            .filter(|_| emoji_characters.contains(&character))
+            .map(|index| mapping[index].1)
+    };
+    let text = |character: char| -> u16 {
+        let index = ordered
+            .binary_search_by_key(&character, |allocation| allocation.character)
+            .unwrap();
+        mapping[index].1
+    };
+    let targets: Vec<(char, u16, u16)> = variations
+        .iter()
+        .filter_map(|&(character, source)| {
+            source.map(|source| (character, text(character), emoji_glyphs[&source]))
+        })
+        .collect();
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let elements: BTreeSet<u16> = variations
+        .iter()
+        .filter(|(_, source)| source.is_none())
+        .filter_map(|&(character, _)| output(character))
+        .chain(targets.iter().flat_map(|&(_, text, emoji)| [text, emoji]))
+        .collect();
+    let inputs = |condition: &dyn Fn(char) -> bool| -> BTreeSet<u16> {
+        targets
+            .iter()
+            .filter(|(character, _, _)| condition(*character))
+            .map(|(_, text, _)| *text)
+            .collect()
+    };
+    let all = inputs(&|_| true);
+    let call = vec![(0, 1)];
+    let mut rules = Vec::new();
+    if let Some(zwj) = output('\u{200D}') {
+        rules.push(ContextRule {
+            input: vec![all.clone()],
+            lookahead: vec![BTreeSet::from([zwj]), elements.clone()],
+            records: call.clone(),
+            ..ContextRule::default()
+        });
+        rules.push(ContextRule {
+            backtrack: vec![BTreeSet::from([zwj]), elements.clone()],
+            input: vec![all],
+            records: call.clone(),
+            ..ContextRule::default()
+        });
+    }
+    if let Some(keycap) = output('\u{20E3}') {
+        let bases = inputs(&|character| matches!(character, '#' | '*' | '0'..='9'));
+        if !bases.is_empty() {
+            rules.push(ContextRule {
+                input: vec![bases],
+                lookahead: vec![BTreeSet::from([keycap])],
+                records: call.clone(),
+                ..ContextRule::default()
+            });
+        }
+    }
+    let modifiers: BTreeSet<u16> = ('\u{1F3FB}'..='\u{1F3FF}').filter_map(output).collect();
+    let bases = inputs(&emoji_18::is_modifier_base);
+    if !modifiers.is_empty() && !bases.is_empty() {
+        rules.push(ContextRule {
+            input: vec![bases],
+            lookahead: vec![modifiers],
+            records: call,
+            ..ContextRule::default()
+        });
+    }
+    if rules.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        Lookup::Context(rules),
+        Lookup::Single(
+            targets
+                .iter()
+                .map(|&(_, text, emoji)| (text, emoji))
+                .collect(),
+        ),
+    ]
+}
+
+fn missing_character(font: &str, character: char) -> Error {
+    let mut error = Error::new(
+        "composite_glyph_missing",
+        format!("Face {font} has no glyph for U+{:04X}.", character as u32),
+    );
+    error.font_id = Some(font.to_owned());
+    error
+}
+
+fn glyph_limit(count: usize) -> Error {
+    unsupported(format!(
+        "The output needs {count} glyphs, more than the OpenType limit of 65535."
+    ))
 }
 
 fn attributed_error(mut error: Error, font_id: &str, character: Option<char>) -> Error {
@@ -353,7 +639,9 @@ fn order_allocations(allocations: &[Allocation]) -> Result<Vec<Allocation>> {
     Ok(ordered)
 }
 
-fn open_face<'a>(source: &Source<'a>) -> Result<FontRef<'a>> {
+/// Opens a static face. Only the emoji face may have a format 14 cmap
+/// subtable, with default records of U+FE0E and U+FE0F (ADR 0031).
+fn open_face<'a>(source: &Source<'a>, emoji: bool) -> Result<FontRef<'a>> {
     let font = FontRef::from_index(source.bytes, source.font.face).map_err(read_error)?;
     let mut seen = BTreeSet::new();
     for table in font.table_directory().table_records() {
@@ -396,11 +684,14 @@ fn open_face<'a>(source: &Source<'a>) -> Result<FontRef<'a>> {
     let cmap = font.cmap().map_err(read_error)?;
     for encoding in cmap.encoding_records() {
         let subtable = encoding.subtable(cmap.offset_data()).map_err(read_error)?;
-        if matches!(subtable, CmapSubtable::Format14(_)) {
+        if !emoji && matches!(subtable, CmapSubtable::Format14(_)) {
             return Err(unsupported(
                 "Unicode variation sequence mappings require a different backend.",
             ));
         }
+    }
+    if emoji {
+        compose_emoji::check_variation_sequences(&font)?;
     }
     head_units(&font)?;
     Ok(font)
@@ -852,7 +1143,9 @@ impl VerticalSubstitutions {
     }
 }
 
-fn read_vertical_substitutions(font: &FontRef<'_>) -> Result<VerticalSubstitutions> {
+/// Reads `vert` and `vrt2`. The emoji face may also have `ccmp`, which
+/// `EmojiLayout` reads.
+fn read_vertical_substitutions(font: &FontRef<'_>, emoji: bool) -> Result<VerticalSubstitutions> {
     let mut sequences = BTreeMap::<[u8; 4], Vec<Vec<Substitution>>>::new();
     if font.table_data(Tag::new(b"GSUB")).is_none() {
         return Ok(VerticalSubstitutions(sequences));
@@ -866,6 +1159,9 @@ fn read_vertical_substitutions(font: &FontRef<'_>) -> Result<VerticalSubstitutio
     let lookups = gsub.lookup_list().map_err(bad_gsub)?.lookups();
     for record in features.feature_records() {
         let tag = record.feature_tag();
+        if emoji && tag.to_be_bytes() == *b"ccmp" {
+            continue;
+        }
         if !matches!(&tag.to_be_bytes(), b"vert" | b"vrt2") {
             return Err(unsupported(format!("Cannot preserve GSUB feature {tag}.")));
         }
@@ -974,9 +1270,10 @@ fn vertical_gsub(substitutions: &BTreeMap<[u8; 4], Vec<(u16, u16)>>) -> Result<V
 fn build_font(
     recipe: &Recipe,
     primary: &FontRef<'_>,
-    allocations: &[Allocation],
+    mapping: &[(char, u16)],
+    variations: &[VariationRecord],
     glyphs: Vec<CopiedGlyph>,
-    substitutions: &BTreeMap<[u8; 4], Vec<(u16, u16)>>,
+    gsub: Option<Vec<u8>>,
     cff: bool,
 ) -> Result<Vec<u8>> {
     let mut glyf = Vec::new();
@@ -1059,8 +1356,8 @@ fn build_font(
         maxp
     };
 
-    let os2 = os2(primary, allocations, &glyphs, bounds)?;
-    let cmap = cmap(allocations);
+    let os2 = os2(primary, mapping, &glyphs, bounds)?;
+    let cmap = cmap(mapping, variations);
     let postscript = postscript_name(&recipe.family);
     let name = name(&recipe.family, &postscript)?;
     let mut post = vec![0; 32];
@@ -1084,8 +1381,8 @@ fn build_font(
         (*b"vhea", vhea),
         (*b"vmtx", vmtx),
     ];
-    if !substitutions.is_empty() {
-        tables.push((*b"GSUB", vertical_gsub(substitutions)?));
+    if let Some(gsub) = gsub {
+        tables.push((*b"GSUB", gsub));
     }
     if cff {
         tables.push((*b"VORG", vertical_origins(&glyphs)));
@@ -1178,7 +1475,7 @@ fn vertical_tables(primary: &FontRef<'_>, glyphs: &[CopiedGlyph]) -> Result<(Vec
 
 fn os2(
     primary: &FontRef<'_>,
-    allocations: &[Allocation],
+    mapping: &[(char, u16)],
     glyphs: &[CopiedGlyph],
     bounds: [i16; 4],
 ) -> Result<Vec<u8>> {
@@ -1188,21 +1485,19 @@ fn os2(
         .ok_or_else(|| unsupported("Incomplete OS/2 table."))?
         .to_vec();
     set_word(&mut result, 0, 0);
-    let advances: u32 = glyphs
+    let advances: u32 = mapping
         .iter()
-        .skip(1)
-        .take(allocations.len())
-        .map(|glyph| u32::from(glyph.advance))
+        .map(|(_, id)| u32::from(glyphs[usize::from(*id)].advance))
         .sum();
-    let average = advances / allocations.len() as u32;
+    let average = advances / mapping.len() as u32;
     set_word(&mut result, 2, average.min(i16::MAX as u32) as u16);
     set_word(&mut result, 4, 400);
     set_word(&mut result, 6, 5);
     result[30..58].fill(0);
     result[58..62].copy_from_slice(b"KTAV");
     set_word(&mut result, 62, 0x40);
-    let first = (allocations[0].character as u32).min(u16::MAX as u32) as u16;
-    let last = (allocations[allocations.len() - 1].character as u32).min(u16::MAX as u32) as u16;
+    let first = (mapping[0].0 as u32).min(u16::MAX as u32) as u16;
+    let last = (mapping[mapping.len() - 1].0 as u32).min(u16::MAX as u32) as u16;
     set_word(&mut result, 64, first);
     set_word(&mut result, 66, last);
     let ascent = u16::from_be_bytes([result[74], result[75]]).max(bounds[3].max(0) as u16);
@@ -1212,18 +1507,86 @@ fn os2(
     Ok(result)
 }
 
-fn cmap(allocations: &[Allocation]) -> Vec<u8> {
-    // Share a full-Unicode format 12 subtable between Unicode and Windows.
-    let mut bytes = words(&[0, 2, 0, 4, 0, 20, 3, 10, 0, 20, 12, 0]);
-    bytes.extend((16 + allocations.len() as u32 * 12).to_be_bytes());
-    bytes.extend(0u32.to_be_bytes());
-    bytes.extend((allocations.len() as u32).to_be_bytes());
-    for (i, allocation) in allocations.iter().enumerate() {
-        let character = allocation.character as u32;
-        bytes.extend(character.to_be_bytes());
-        bytes.extend(character.to_be_bytes());
-        bytes.extend((i as u32 + 1).to_be_bytes());
+fn cmap(mapping: &[(char, u16)], variations: &[VariationRecord]) -> Vec<u8> {
+    let mut groups = words(&[12, 0]);
+    groups.extend((16 + mapping.len() as u32 * 12).to_be_bytes());
+    groups.extend(0u32.to_be_bytes());
+    groups.extend((mapping.len() as u32).to_be_bytes());
+    for &(character, id) in mapping {
+        let character = character as u32;
+        groups.extend(character.to_be_bytes());
+        groups.extend(character.to_be_bytes());
+        groups.extend(u32::from(id).to_be_bytes());
     }
+    if variations.is_empty() {
+        // Share a full-Unicode format 12 subtable between Unicode and Windows.
+        let mut bytes = words(&[0, 2, 0, 4, 0, 20, 3, 10, 0, 20]);
+        bytes.extend(groups);
+        return bytes;
+    }
+    // Unicode full repertoire and Windows share format 12; Unicode variation
+    // sequences have format 14.
+    let sequences_offset = 28 + groups.len() as u32;
+    let mut bytes = words(&[0, 3, 0, 4, 0, 28, 0, 5]);
+    bytes.extend(sequences_offset.to_be_bytes());
+    bytes.extend(words(&[3, 10, 0, 28]));
+    bytes.extend(groups);
+    bytes.extend(variation_sequences(variations));
+    bytes
+}
+
+/// A format 14 subtable with the records of U+FE0F only.
+fn variation_sequences(variations: &[VariationRecord]) -> Vec<u8> {
+    let defaults = variations
+        .iter()
+        .filter(|(_, glyph)| glyph.is_none())
+        .map(|(character, _)| *character as u32)
+        .fold(Vec::<(u32, u8)>::new(), |mut ranges, character| {
+            match ranges.last_mut() {
+                Some((start, extra))
+                    if *start + u32::from(*extra) + 1 == character && *extra < u8::MAX =>
+                {
+                    *extra += 1
+                }
+                _ => ranges.push((character, 0)),
+            }
+            ranges
+        });
+    let mapped: Vec<(u32, u16)> = variations
+        .iter()
+        .filter_map(|(character, glyph)| glyph.map(|glyph| (*character as u32, glyph)))
+        .collect();
+    let u24 = |value: u32| value.to_be_bytes()[1..].to_vec();
+    let header = 21u32;
+    let mut tables = Vec::new();
+    let default_offset = if defaults.is_empty() {
+        0
+    } else {
+        tables.extend((defaults.len() as u32).to_be_bytes());
+        for (start, extra) in &defaults {
+            tables.extend(u24(*start));
+            tables.push(*extra);
+        }
+        header
+    };
+    let mapped_offset = if mapped.is_empty() {
+        0
+    } else {
+        let offset = header + tables.len() as u32;
+        tables.extend((mapped.len() as u32).to_be_bytes());
+        for (character, glyph) in &mapped {
+            tables.extend(u24(*character));
+            tables.extend(glyph.to_be_bytes());
+        }
+        offset
+    };
+    let mut bytes = words(&[14]);
+    bytes.extend((header + tables.len() as u32).to_be_bytes());
+    bytes.extend(1u32.to_be_bytes());
+    bytes.extend(u24(0xFE0F));
+    bytes.extend(default_offset.to_be_bytes());
+    bytes.extend(mapped_offset.to_be_bytes());
+    bytes.extend(tables);
     bytes
 }
 
@@ -1330,6 +1693,9 @@ fn safe_offset(value: usize) -> Result<u32> {
 #[derive(Serialize)]
 struct Composition<'a> {
     recipe: &'a Recipe,
+    /// The Unicode version of the emoji class table, recorded with an emoji class.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    emoji_unicode_version: Option<&'static str>,
     allocations: &'a [Allocation],
     font_sha256: String,
     preflight: PreflightReport,
@@ -1374,6 +1740,7 @@ fn publish(
     }
     let composition = Composition {
         recipe,
+        emoji_unicode_version: recipe.emoji.as_ref().map(|_| emoji_18::UNICODE_VERSION),
         allocations,
         font_sha256: crate::sha256(bytes),
         preflight: report,

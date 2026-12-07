@@ -802,7 +802,7 @@ fn adr0011_i5_all_output_bytes_are_independent_of_source_location() {
 #[test]
 fn adr0031_i1_a3_outputs_without_emoji_keep_their_bytes() {
     let vertical = RECIPE.replace("font = \"second\"", "font = \"second\"\nbaseline = 10");
-    // Recorded from the composer before ADR 0031 (commit 33c396f).
+    // Recorded from the composer before ADR 0031 (commits 33c396f and 4c5d3a0).
     let plain = [
         "245770544351de78927a03e9de34f7db153a922e1840053e1c3ce0941679126f",
         "a1428802ce25a861263486cbdd2e8ad3a29a884b81bbf2f05aebbef0353a0bec",

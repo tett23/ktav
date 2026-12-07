@@ -6,6 +6,8 @@ pub mod compose;
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 mod compose_cff;
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+mod compose_emoji;
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 mod compose_identity;
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub mod compose_ttf;

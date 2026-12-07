@@ -1156,4 +1156,3 @@ pub(crate) fn edition_error(font: &FontInfo, mut error: Error) -> Error {
     error.message = format!("{} (edition {edition}): {}", font.id, error.message);
     error
 }
-

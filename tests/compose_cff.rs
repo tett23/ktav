@@ -281,7 +281,7 @@ fn adr0031_i1_a3_cff_outputs_without_emoji_keep_their_bytes() {
             &folder.path().join("mixed"),
         )
         .unwrap();
-        // Recorded from the composer before ADR 0031 (commit 33c396f).
+        // Recorded from the composer before ADR 0031 (commits 33c396f and 4c5d3a0).
         assert_eq!(
             [report.font, report.composition].map(|path| sha256(&std::fs::read(path).unwrap())),
             [

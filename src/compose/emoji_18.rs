@@ -18,14 +18,6 @@ pub(crate) fn is_modifier_base(character: char) -> bool {
     contains(MODIFIER_BASES, character)
 }
 
-/// Every scalar of the emoji class, in ascending order.
-pub(crate) fn emoji_class() -> impl Iterator<Item = char> {
-    TARGETS
-        .iter()
-        .flat_map(|&(first, last)| first..=last)
-        .filter_map(char::from_u32)
-}
-
 fn contains(ranges: &[(u32, u32)], character: char) -> bool {
     let scalar = u32::from(character);
     let index = ranges.partition_point(|&(_, last)| last < scalar);

@@ -262,9 +262,8 @@ fn adr0011_i4_preserves_full_layout_and_names_referenced_in_the_font() {
             "en"
         );
         assert_eq!(
-            bytes.chunks_exact(4).fold(0u32, |sum, word| {
-                sum.wrapping_add(u32::from_be_bytes(word.try_into().unwrap()))
-            }),
+            bytes.as_chunks::<4>().0.iter().fold(0u32, |sum, word| sum
+                .wrapping_add(u32::from_be_bytes(*word))),
             0xB1B0_AFBA
         );
         assert_eq!(

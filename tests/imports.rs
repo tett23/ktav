@@ -45,7 +45,11 @@ fn adr0007_i1_i2_a1_import_keeps_font_and_documents_after_the_original_moves() {
     fs::write(&notice, b"2000 Copyright").unwrap();
 
     let imported = store
-        .import(&font, &[receipt.clone()], &[notice.clone()])
+        .import(
+            &font,
+            std::slice::from_ref(&receipt),
+            std::slice::from_ref(&notice),
+        )
         .unwrap();
     let item = &imported[0];
     assert_eq!(item.origin, Origin::Import);
@@ -73,7 +77,11 @@ fn adr0007_i1_i2_a1_import_keeps_font_and_documents_after_the_original_moves() {
     );
 
     let again = store
-        .import(&font, &[receipt.clone()], &[notice.clone()])
+        .import(
+            &font,
+            std::slice::from_ref(&receipt),
+            std::slice::from_ref(&notice),
+        )
         .unwrap();
     assert_eq!(item.id, again[0].id);
     let different_role = store
@@ -82,7 +90,11 @@ fn adr0007_i1_i2_a1_import_keeps_font_and_documents_after_the_original_moves() {
     assert_ne!(item.id, different_role[0].id);
     fs::write(&notice, b"Different terms").unwrap();
     let changed = store
-        .import(&font, &[receipt.clone()], &[notice.clone()])
+        .import(
+            &font,
+            std::slice::from_ref(&receipt),
+            std::slice::from_ref(&notice),
+        )
         .unwrap();
     assert_ne!(item.id, changed[0].id);
 

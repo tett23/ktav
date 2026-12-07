@@ -28,6 +28,7 @@ pub(crate) fn try_build(
         &recipe.halfwidth_digits,
     ]
     .into_iter()
+    .chain(&recipe.emoji)
     .chain(&recipe.special)
     .all(|entry| {
         entry.font == source.font.id
