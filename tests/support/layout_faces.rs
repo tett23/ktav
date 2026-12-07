@@ -818,6 +818,15 @@ impl LayoutFace {
             (*b"glyf", glyf),
             (*b"loca", loca),
         ];
+        // Vertical metrics: an advance of one em and the origin at the
+        // ascender, so that every shaper reads the same vertical origin.
+        let vmtx = (0..count)
+            .flat_map(|index| words(&[units, if index == 0 { ascender } else { ascender - 200 }]))
+            .collect();
+        let mut vhea = words(&[1, 0x1000, units / 2, 0u16.wrapping_sub(units / 2), 0, units]);
+        vhea.extend(words(&[0, 0, 200, 1, 0, 0, 0, 0, 0, 0, 0, count]));
+        tables.push((*b"vhea", vhea));
+        tables.push((*b"vmtx", vmtx));
         tables.extend(self.tables.iter().cloned());
         pack(tables)
     }

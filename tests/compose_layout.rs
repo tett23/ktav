@@ -328,7 +328,7 @@ fn read_subtable(kind: u16, data: &[u8], at: usize, out: &mut OutLookup) {
             }
             out.glyphs.extend(glyphs);
         }
-        (4 | 5 | 6, 1) => {
+        (4..=6, 1) => {
             let marks = coverage_glyphs(data, at + word(data, at + 2) as usize);
             let bases = coverage_glyphs(data, at + word(data, at + 4) as usize);
             let classes = usize::from(word(data, at + 6));
@@ -470,12 +470,16 @@ fn gdef(font: &[u8]) -> OutGdef {
     let data = table(font, b"GDEF").expect("GDEF");
     assert_eq!((word(&data, 0), word(&data, 2)), (1, 2), "GDEF version 1.2");
     let at = |field: usize| word(&data, field) as usize;
-    let classes = (at(4) != 0)
-        .then(|| class_glyphs(&data, at(4)))
-        .unwrap_or_default();
-    let mark_attach = (at(10) != 0)
-        .then(|| class_glyphs(&data, at(10)))
-        .unwrap_or_default();
+    let classes = if at(4) != 0 {
+        class_glyphs(&data, at(4))
+    } else {
+        Default::default()
+    };
+    let mark_attach = if at(10) != 0 {
+        class_glyphs(&data, at(10))
+    } else {
+        Default::default()
+    };
     let mark_sets = if at(12) == 0 {
         Vec::new()
     } else {

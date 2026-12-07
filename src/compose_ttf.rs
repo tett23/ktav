@@ -6,6 +6,7 @@ use crate::compose::{
 use crate::compose_cff::{self, CffGlyph};
 use crate::compose_color::{self, ColorFace, Placement};
 use crate::compose_emoji::{self, ContextRule, EmojiLayout, Lookup};
+use crate::compose_layout::{self, AdvanceBox, Kanji, LayoutGlyph, Measure, Origin, Region};
 use crate::{Error, LicenseKind, Result};
 use read_fonts::{
     FontRef, TableProvider,
@@ -440,6 +441,11 @@ fn build_composite(
         .iter()
         .map(|job| (job.font, job.glyph, job.adjustment, false))
         .collect();
+    // ADR 0034: how each output glyph was reached, for synthesized classes.
+    let mut reached: Vec<Origin> = jobs
+        .iter()
+        .map(|job| job.character.map_or(Origin::Added, Origin::Character))
+        .collect();
     let mut substitutions = BTreeMap::<[u8; 4], Vec<(u16, u16)>>::new();
     for (normal, features, vertical, (font, glyph, adjustment)) in alternates {
         for feature in features {
@@ -450,6 +456,7 @@ fn build_composite(
         }
         glyphs.push(vertical);
         origins.push((font, glyph, adjustment, true));
+        reached.push(Origin::Parent(normal));
     }
     let color = match &color_face {
         None => None,
@@ -519,8 +526,19 @@ fn build_composite(
         }
         Some(compose_emoji::write_gsub(&lookups, &features)?)
     };
+    let layout_tables = if faces.values().any(|font| {
+        [b"BASE", b"GDEF", b"GPOS"]
+            .into_iter()
+            .any(|tag| font.table_data(Tag::new(tag)).is_some())
+    }) {
+        layout_tables(
+            recipe, &faces, primary, units, cff, &origins, &reached, &glyphs,
+        )?
+    } else {
+        Vec::new()
+    };
     let filename = if cff { "font.otf" } else { "font.ttf" };
-    let (record, color_tables) = match color {
+    let (record, mut extra_tables) = match color {
         Some((font, tables)) if !tables.is_empty() => (
             Some(ColorRecord {
                 font,
@@ -533,6 +551,7 @@ fn build_composite(
         ),
         _ => (None, Vec::new()),
     };
+    extra_tables.extend(layout_tables);
     let font = build_font(
         recipe,
         primary,
@@ -541,9 +560,150 @@ fn build_composite(
         glyphs,
         gsub,
         cff,
-        color_tables,
+        extra_tables,
     )?;
     Ok((filename, font, record))
+}
+
+/// The region of an output glyph: its face and the values of its adjustment.
+type RegionKey<'a> = (&'a str, [u64; 4], bool);
+
+fn region_key<'a>(font: &'a str, adjustment: &Adjustment) -> RegionKey<'a> {
+    (
+        font,
+        [
+            adjustment.size.to_bits(),
+            adjustment.baseline.to_bits(),
+            adjustment.vertical_scale.to_bits(),
+            adjustment.horizontal_scale.to_bits(),
+        ],
+        adjustment.scale_from_center,
+    )
+}
+
+/// `BASE`, `GDEF` and `GPOS` of the output (ADR 0034).
+#[allow(clippy::too_many_arguments)]
+fn layout_tables(
+    recipe: &Recipe,
+    faces: &BTreeMap<&str, FontRef<'_>>,
+    primary: &FontRef<'_>,
+    units: u16,
+    cff: bool,
+    origins: &[(&str, GlyphId, &Adjustment, bool)],
+    reached: &[Origin],
+    glyphs: &[CopiedGlyph],
+) -> Result<Vec<([u8; 4], Vec<u8>)>> {
+    let mut keys = Vec::new();
+    let mut regions = Vec::new();
+    let mut layout_glyphs = Vec::new();
+    for (index, (&(font, glyph, adjustment, vertical), origin)) in
+        origins.iter().zip(reached).enumerate()
+    {
+        let face = &faces[font];
+        let key = region_key(font, adjustment);
+        let region = match keys.iter().position(|known| *known == key) {
+            Some(region) => region,
+            None => {
+                let transform = placed(face, units, Some(adjustment), false)?.transform;
+                keys.push(key);
+                regions.push(Region {
+                    font_id: font,
+                    font: face,
+                    x_scale: transform.x_scale,
+                    y_scale: transform.y_scale,
+                });
+                regions.len() - 1
+            }
+        };
+        layout_glyphs.push(LayoutGlyph {
+            output: (index + 1) as u16,
+            region,
+            source: compose_emoji::glyph_u16(glyph),
+            transform: placed(face, units, Some(adjustment), vertical)?.transform,
+            origin: *origin,
+        });
+    }
+    let source = |glyph: &LayoutGlyph| {
+        let (font, id, _, _) = origins[usize::from(glyph.output) - 1];
+        (&faces[font], id)
+    };
+    let advance_box = |glyph: &LayoutGlyph| -> Result<AdvanceBox> {
+        let (font, id) = source(glyph);
+        let output = &glyphs[usize::from(glyph.output)];
+        let advance = font
+            .hmtx()
+            .map_err(read_error)?
+            .advance(id)
+            .ok_or_else(|| missing_glyph(id))?;
+        let ascender = font.hhea().map_err(read_error)?.ascender().to_i16();
+        let (vertical_advance, vertical_origin) = source_vertical_metrics(
+            font,
+            id,
+            head_units(font)?,
+            ascender,
+            source_y_max(font, id, cff)?,
+        )?;
+        Ok(AdvanceBox {
+            advance: f64::from(advance),
+            vertical_advance: f64::from(vertical_advance),
+            vertical_origin,
+            output_advance: f64::from(output.advance),
+            output_vertical_advance: f64::from(output.vertical.advance),
+            output_vertical_origin: f64::from(output.vertical.origin),
+        })
+    };
+    let point_x = |glyph: &LayoutGlyph, point: u16| -> Result<f64> {
+        let (font, id) = source(glyph);
+        if cff || font.table_data(Tag::new(b"glyf")).is_none() {
+            return Err(unsupported(
+                "GDEF has a caret at a contour point, which needs TrueType outlines.",
+            ));
+        }
+        expanded_outline(font, id, 0, &mut u32::from(u16::MAX))?
+            .points
+            .get(usize::from(point))
+            .map(|(x, _, _)| *x)
+            .ok_or_else(|| unsupported("GDEF has a caret at a missing contour point."))
+    };
+    let kanji = Kanji {
+        font_id: &recipe.kanji.font,
+        font: primary,
+        horizontal: placed(primary, units, Some(&recipe.kanji), false)?.transform,
+        vertical: placed(primary, units, Some(&recipe.kanji), true)?.transform,
+    };
+    compose_layout::tables(
+        &regions,
+        &layout_glyphs,
+        &kanji,
+        &Measure {
+            advance_box: &advance_box,
+            point_x: &point_x,
+        },
+    )
+}
+
+/// The highest y of a source glyph, as `copy_glyph` measures it for the
+/// vertical origin.
+fn source_y_max(font: &FontRef<'_>, id: GlyphId, cff: bool) -> Result<f64> {
+    let outlines = font.table_data(Tag::new(b"glyf")).is_some()
+        || font.table_data(Tag::new(b"CFF ")).is_some();
+    if !cff && outlines {
+        return Ok(expanded_outline(font, id, 0, &mut u32::from(u16::MAX))?
+            .points
+            .iter()
+            .map(|(_, y, _)| *y)
+            .reduce(f64::max)
+            .unwrap_or(0.0));
+    }
+    if outlines
+        && font.table_data(Tag::new(b"vmtx")).is_some()
+        && font.table_data(Tag::new(b"VORG")).is_none()
+    {
+        return Ok(compose_cff::outline(font, id, Transform::IDENTITY)?
+            .bounds
+            .map_or(0.0, |bounds| f64::from(bounds[3])));
+    }
+    Ok(0.0)
 }
 
 /// The color face and the color glyph tables of the output (ADR 0032).
@@ -786,6 +946,9 @@ fn open_face<'a>(source: &Source<'a>, emoji: bool) -> Result<FontRef<'a>> {
                     | b"loca"
                     | b"CFF "
                     | b"GSUB"
+                    | b"BASE"
+                    | b"GDEF"
+                    | b"GPOS"
                     | b"vhea"
                     | b"vmtx"
                     | b"VORG"
@@ -1467,7 +1630,7 @@ fn build_font(
     glyphs: Vec<CopiedGlyph>,
     gsub: Option<Vec<u8>>,
     cff: bool,
-    color_tables: Vec<([u8; 4], Vec<u8>)>,
+    extra_tables: Vec<([u8; 4], Vec<u8>)>,
 ) -> Result<Vec<u8>> {
     let mut glyf = Vec::new();
     let mut loca = Vec::new();
@@ -1577,7 +1740,7 @@ fn build_font(
     if let Some(gsub) = gsub {
         tables.push((*b"GSUB", gsub));
     }
-    tables.extend(color_tables);
+    tables.extend(extra_tables);
     if cff {
         tables.push((*b"VORG", vertical_origins(&glyphs)));
         let advances = glyphs.iter().map(|glyph| glyph.advance).collect::<Vec<_>>();
