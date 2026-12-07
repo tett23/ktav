@@ -28,6 +28,12 @@ use std::collections::{BTreeMap, BTreeSet};
 // ---------------------------------------------------------------------------
 // GSUB assembly
 
+/// The ligatures of one first glyph: the other components and the ligature.
+type LigatureSet = Vec<(Vec<u16>, u16)>;
+
+/// The features of a language system: (tag, lookups).
+type FeatureList = Vec<([u8; 4], Vec<u16>)>;
+
 /// One source lookup of a test face: its bytes and its rules for the closure.
 #[derive(Clone)]
 enum Sub {
@@ -38,7 +44,7 @@ enum Sub {
     Multiple(Vec<(u16, Vec<u16>)>),
     Alternate(Vec<(u16, Vec<u16>)>),
     /// (first, [(rest, ligature)]).
-    Ligature(Vec<(u16, Vec<(Vec<u16>, u16)>)>),
+    Ligature(Vec<(u16, LigatureSet)>),
     /// Context format 3: input coverages and (sequence, lookup) records.
     Context(Vec<Vec<u16>>, Vec<(u16, u16)>),
     /// Chained context format 3: backtrack, input, lookahead, records.
@@ -833,7 +839,7 @@ fn assert_extensions(font: &[u8]) {
 }
 
 /// The features of the output: (script, language) to [(tag, lookups)].
-fn features(font: &[u8]) -> BTreeMap<([u8; 4], Option<[u8; 4]>), Vec<([u8; 4], Vec<u16>)>> {
+fn features(font: &[u8]) -> BTreeMap<([u8; 4], Option<[u8; 4]>), FeatureList> {
     let font = FontRef::new(font).unwrap();
     let gsub = font.gsub().unwrap();
     let list = gsub.feature_list().unwrap();
@@ -1304,9 +1310,7 @@ fn keycap_recipe() -> Recipe {
             latin,
             "font = \"digits\", baseline = 10",
         ],
-        &format!(
-            "emoji = {{ font = \"emoji\" }}\n[[special]]\ncharacters = \"\u{301}\"\nfont = \"latin\"\n"
-        ),
+        "emoji = { font = \"emoji\" }\n[[special]]\ncharacters = \"\u{301}\"\nfont = \"latin\"\n",
     )
 }
 
