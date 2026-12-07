@@ -1,6 +1,6 @@
 # ADR 0035: 合成フォントに GSUB の機能を持たせる
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
