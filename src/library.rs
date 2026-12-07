@@ -1,10 +1,8 @@
 use crate::cache::{Cache, FetchResult};
 use crate::catalog::Catalog;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-use crate::compose::CharacterClass;
 use crate::compose::{self, PreflightReport, Recipe, Source, SourceDocument};
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-use crate::compose_ttf::{self, Allocation, Export};
+use crate::compose_ttf::{self, Export};
 use crate::embedded_license::EmbeddedLicense;
 use crate::imports::Imports;
 use crate::license::{self, Format, LicenseReport, Use};
@@ -16,11 +14,7 @@ use crate::{
     CopyResult, DocumentRole, Error, FontInfo, FontPurpose, FontSelection, FontSelectionBasis,
     LicenseDocument, LicenseKind, Origin, Result, search, sha256,
 };
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-use read_fonts::{FontRef, TableProvider, tables::cmap::CmapIterLimits, types::GlyphId};
 use serde::Serialize;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-use std::collections::BTreeSet;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -329,7 +323,7 @@ impl Library {
                     },
                 );
             }
-            let assignments = character_assignments(recipe, sources)?;
+            let assignments = compose_ttf::allocate(recipe, sources)?;
             compose_ttf::export(recipe, sources, &assignments, to)
         })
     }
@@ -1156,77 +1150,10 @@ fn verified_reserved_names(font: &FontInfo) -> Option<Vec<String>> {
     Some(names.iter().map(|&name| name.to_owned()).collect())
 }
 
-fn edition_error(font: &FontInfo, mut error: Error) -> Error {
+pub(crate) fn edition_error(font: &FontInfo, mut error: Error) -> Error {
     let edition = font.version.as_deref().unwrap_or("unknown");
     error.font_id = Some(font.id.clone());
     error.message = format!("{} (edition {edition}): {}", font.id, error.message);
     error
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-fn character_assignments(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocation>> {
-    let mut characters = BTreeSet::new();
-    for source in sources {
-        let read_error = |error: read_fonts::ReadError| {
-            edition_error(
-                source.font,
-                Error::new("invalid_composition_font", error.to_string()),
-            )
-        };
-        let font = FontRef::from_index(source.bytes, source.font.face).map_err(read_error)?;
-        let cmap = font.cmap().map_err(read_error)?;
-        let (_, _, table) = cmap
-            .best_subtable()
-            .filter(|(_, record, _)| !record.is_symbol() && !record.is_mac_roman())
-            .ok_or_else(|| {
-                edition_error(
-                    source.font,
-                    Error::new(
-                        "unsupported_composition_cmap",
-                        "The selected face has no supported Unicode cmap.",
-                    ),
-                )
-            })?;
-        characters.extend(
-            table
-                .iter_with_limits(CmapIterLimits::default_for_font(&font))
-                .filter(|&(_, id)| id != GlyphId::NOTDEF)
-                .filter_map(|(point, _)| char::from_u32(point)),
-        );
-    }
-    let uniform = [
-        &recipe.kana,
-        &recipe.fullwidth_punctuation,
-        &recipe.fullwidth_symbols,
-        &recipe.halfwidth_latin,
-        &recipe.halfwidth_digits,
-    ]
-    .into_iter()
-    .all(|adjustment| *adjustment == recipe.kanji);
-    let special: BTreeSet<_> = recipe
-        .special
-        .iter()
-        .filter_map(|adjustment| adjustment.characters.as_deref())
-        .flat_map(str::chars)
-        .collect();
-    characters.extend(special.iter().copied());
-    characters
-        .into_iter()
-        .map(|character| {
-            CharacterClass::from_indesign_2027(character)
-                .or_else(|| {
-                    (uniform || special.contains(&character)).then_some(CharacterClass::Kanji)
-                })
-                .map(|class| Allocation { character, class })
-                .ok_or_else(|| {
-                    Error::new(
-                        "composition_class_unverified",
-                        format!(
-                            "The InDesign character class for U+{:04X} has not been verified.",
-                            character as u32
-                        ),
-                    )
-                })
-        })
-        .collect()
-}
