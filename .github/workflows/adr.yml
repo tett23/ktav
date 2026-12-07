@@ -108,7 +108,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - name: Identify the Rust cache
         id: rust_cache_key
         shell: bash
@@ -117,7 +117,8 @@ jobs:
         run: |
           target=$(rustc +stable --version --verbose | awk '/^host:/ { print $2 }')
           compiler=$(rustc +stable --version | tr ' ' '-')
-          printf 'key=ktav-ci-v2-%s-%s-%s-%s\n' "$ImageOS" "$target" "$compiler" "$CARGO_LOCK_HASH" >> "$GITHUB_OUTPUT"
+          printf 'key=ktav-ci-v3-%s-%s-%s-%s\n' "$ImageOS" "$target" "$compiler" "$CARGO_LOCK_HASH" >> "$GITHUB_OUTPUT"
+          printf 'restore_key=ktav-ci-v2-%s-%s-%s-%s\n' "$ImageOS" "$target" "$compiler" "$CARGO_LOCK_HASH" >> "$GITHUB_OUTPUT"
       - name: Restore Rust build cache
         id: rust_cache
         continue-on-error: true
@@ -129,8 +130,11 @@ jobs:
             ~/.cargo/git/db
             target
           key: ${{ steps.rust_cache_key.outputs.key }}
+          restore-keys: ${{ steps.rust_cache_key.outputs.restore_key }}
       - name: Check Rust formatting
         run: cargo +stable fmt --all -- --check
+      - name: Run Clippy
+        run: cargo +stable clippy --workspace --locked --all-targets -- -D warnings
       - name: Build Rust targets
         run: cargo +stable build --workspace --locked --all-targets
       - name: Run Rust tests
