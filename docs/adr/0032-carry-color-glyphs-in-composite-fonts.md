@@ -1,6 +1,6 @@
 # ADR 0032: 合成フォントにカラーグリフを持たせる
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

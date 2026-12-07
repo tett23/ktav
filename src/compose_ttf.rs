@@ -4,6 +4,7 @@ use crate::compose::{
     Adjustment, CharacterClass, PreflightReport, Recipe, Source, emoji_18, preflight,
 };
 use crate::compose_cff::{self, CffGlyph};
+use crate::compose_color::{self, ColorFace, Placement};
 use crate::compose_emoji::{self, ContextRule, EmojiLayout, Lookup};
 use crate::{Error, LicenseKind, Result};
 use read_fonts::{
@@ -160,8 +161,8 @@ pub fn export(
         [source] => crate::compose_identity::try_build(recipe, source, &ordered)?,
         _ => None,
     };
-    let (filename, font) = match identity {
-        Some(output) => output,
+    let (filename, font, color) = match identity {
+        Some((filename, font)) => (filename, font, None),
         None => build_composite(recipe, sources, &ordered)?,
     };
     validate_output(&font, &ordered, &report)?;
@@ -173,6 +174,7 @@ pub fn export(
         sources,
         &ordered,
         report,
+        color,
     )?;
     Ok(Export {
         font: destination.join(filename),
@@ -197,7 +199,7 @@ fn build_composite(
     recipe: &Recipe,
     sources: &[Source<'_>],
     ordered: &[Allocation],
-) -> Result<(&'static str, Vec<u8>)> {
+) -> Result<(&'static str, Vec<u8>, Option<ColorRecord>)> {
     let emoji_font = recipe.emoji.as_ref().map(|emoji| emoji.font.as_str());
     let faces: BTreeMap<_, _> = recipe
         .font_ids()
@@ -211,6 +213,26 @@ fn build_composite(
         .collect::<Result<_>>()?;
     let primary = &faces[recipe.kanji.font.as_str()];
     let units = head_units(primary)?;
+    // ADR 0032: at most one face of a recipe has color glyph tables.
+    let color_ids: Vec<&str> = faces
+        .iter()
+        .filter(|(_, font)| compose_color::has_color_tables(font))
+        .map(|(&id, _)| id)
+        .collect();
+    if color_ids.len() > 1 {
+        return Err(unsupported(format!(
+            "Faces {} have color glyph tables; a recipe can use only one color face.",
+            color_ids.join(", ")
+        )));
+    }
+    let color_face = color_ids
+        .first()
+        .map(|&id| {
+            ColorFace::read(&faces[id])
+                .map(|color| (id, color))
+                .map_err(|error| attributed_error(error, id, None))
+        })
+        .transpose()?;
     let cff = faces
         .values()
         .any(|font| font.table_data(Tag::new(b"CFF ")).is_some());
@@ -405,6 +427,7 @@ fn build_composite(
                 features,
                 copy_glyph(face, vertical_glyph, units, Some(adjustment), true, cff)
                     .map_err(glyph_error)?,
+                (job.font, vertical_glyph, adjustment),
             ));
         }
     }
@@ -412,8 +435,13 @@ fn build_composite(
     if glyphs.len() + alternates.len() > usize::from(u16::MAX) {
         return Err(glyph_limit(glyphs.len() + alternates.len()));
     }
+    // The face, source glyph, adjustment and orientation of each output glyph.
+    let mut origins: Vec<(&str, GlyphId, &Adjustment, bool)> = jobs
+        .iter()
+        .map(|job| (job.font, job.glyph, job.adjustment, false))
+        .collect();
     let mut substitutions = BTreeMap::<[u8; 4], Vec<(u16, u16)>>::new();
-    for (normal, features, vertical) in alternates {
+    for (normal, features, vertical, (font, glyph, adjustment)) in alternates {
         for feature in features {
             substitutions
                 .entry(feature)
@@ -421,7 +449,64 @@ fn build_composite(
                 .push((normal, glyphs.len() as u16));
         }
         glyphs.push(vertical);
+        origins.push((font, glyph, adjustment, true));
     }
+    let color = match &color_face {
+        None => None,
+        Some((id, color)) => {
+            let face = &faces[id];
+            let reached: Vec<_> = origins
+                .iter()
+                .zip(1u16..)
+                .filter(|((font, ..), _)| font == id)
+                .map(
+                    |(&(_, glyph, adjustment, vertical), output)| compose_color::Reached {
+                        output,
+                        source: compose_emoji::glyph_u16(glyph),
+                        placement: Placement::Like(adjustment, vertical),
+                    },
+                )
+                .collect();
+            let source_units = head_units(face)?;
+            fn target<'p>(
+                placement: Placement<'p>,
+                units: u16,
+                source_units: u16,
+            ) -> (u16, Option<&'p Adjustment>, bool) {
+                match placement {
+                    Placement::Like(adjustment, vertical) => (units, Some(adjustment), vertical),
+                    Placement::Source => (source_units, None, false),
+                    Placement::Em => (units, None, false),
+                }
+            }
+            let color_error = |error| attributed_error(error, id, None);
+            let plan = color
+                .plan(&reached, glyphs.len(), units, &|placement| {
+                    let (units, adjustment, vertical) = target(placement, units, source_units);
+                    Ok(placed(face, units, adjustment, vertical)?.transform)
+                })
+                .map_err(color_error)?;
+            if glyphs.len() + plan.added.len() > usize::from(u16::MAX) {
+                return Err(glyph_limit(glyphs.len() + plan.added.len()));
+            }
+            for &(glyph, placement) in &plan.added {
+                let (units, adjustment, vertical) = target(placement, units, source_units);
+                glyphs.push(
+                    copy_glyph(
+                        face,
+                        GlyphId::new(u32::from(glyph)),
+                        units,
+                        adjustment,
+                        vertical,
+                        cff,
+                    )
+                    .map_err(color_error)?,
+                );
+            }
+            let tables = color.write(&plan, glyphs.len()).map_err(color_error)?;
+            Some((id.to_string(), tables))
+        }
+    };
     let gsub = if lookups.is_empty() {
         (!substitutions.is_empty())
             .then(|| vertical_gsub(&substitutions))
@@ -435,8 +520,37 @@ fn build_composite(
         Some(compose_emoji::write_gsub(&lookups, &features)?)
     };
     let filename = if cff { "font.otf" } else { "font.ttf" };
-    let font = build_font(recipe, primary, &mapping, &records, glyphs, gsub, cff)?;
-    Ok((filename, font))
+    let (record, color_tables) = match color {
+        Some((font, tables)) if !tables.is_empty() => (
+            Some(ColorRecord {
+                font,
+                tables: tables
+                    .iter()
+                    .map(|(tag, _)| String::from_utf8_lossy(tag).into_owned())
+                    .collect(),
+            }),
+            tables,
+        ),
+        _ => (None, Vec::new()),
+    };
+    let font = build_font(
+        recipe,
+        primary,
+        &mapping,
+        &records,
+        glyphs,
+        gsub,
+        cff,
+        color_tables,
+    )?;
+    Ok((filename, font, record))
+}
+
+/// The color face and the color glyph tables of the output (ADR 0032).
+#[derive(Clone, Debug, Serialize)]
+struct ColorRecord {
+    font: String,
+    tables: Vec<String>,
 }
 
 /// The lookups that give a six-class or special character the glyph of the
@@ -581,6 +695,17 @@ fn validate_output(
     if checksum(bytes) != 0xB1B0_AFBA {
         return Err(unsupported("The output has an invalid sfnt checksum."));
     }
+    // ADR 0032: every glyph that a color glyph table refers to exists.
+    if compose_color::has_color_tables(&font)
+        && let Some(glyph) = ColorFace::read(&font)?
+            .references()?
+            .into_iter()
+            .find(|&glyph| glyph >= count)
+    {
+        return Err(unsupported(format!(
+            "A color glyph table of the output refers to the missing glyph {glyph}."
+        )));
+    }
 
     let names = font.name().map_err(read_error)?;
     for record in names.name_record() {
@@ -647,7 +772,14 @@ fn open_face<'a>(source: &Source<'a>, emoji: bool) -> Result<FontRef<'a>> {
     for table in font.table_directory().table_records() {
         let tag = table.tag();
         let raw_tag = tag.to_be_bytes();
+        if compose_color::MONOCHROME_TABLES.contains(&raw_tag) {
+            return Err(unsupported(format!(
+                "Face {} has the monochrome bitmap table {tag}, which composite fonts do not carry.",
+                source.font.id
+            )));
+        }
         let supported = REQUIRED.contains(&raw_tag)
+            || compose_color::COLOR_TABLES.contains(&raw_tag)
             || matches!(
                 &raw_tag,
                 b"glyf"
@@ -672,8 +804,22 @@ fn open_face<'a>(source: &Source<'a>, emoji: bool) -> Result<FontRef<'a>> {
         }
     }
     let true_type = seen.contains(b"glyf") && seen.contains(b"loca");
+    // ADR 0032: a face with CBDT or sbix may have no outlines.
+    let bitmaps = seen.contains(b"CBDT") || seen.contains(b"sbix");
+    let no_outlines =
+        !true_type && !seen.contains(b"glyf") && !seen.contains(b"loca") && !seen.contains(b"CFF ");
+    for (present, missing) in [(b"COLR", b"CPAL"), (b"CBDT", b"CBLC"), (b"CBLC", b"CBDT")] {
+        if seen.contains(present) && !seen.contains(missing) {
+            return Err(unsupported(format!(
+                "Face {} has a {} table without a {} table.",
+                source.font.id,
+                Tag::new(present),
+                Tag::new(missing)
+            )));
+        }
+    }
     if !REQUIRED.iter().all(|tag| seen.contains(tag))
-        || true_type == seen.contains(b"CFF ")
+        || (true_type == seen.contains(b"CFF ") && !(bitmaps && no_outlines))
         || (seen.contains(b"vhea") != seen.contains(b"vmtx"))
     {
         return Err(unsupported(format!(
@@ -706,10 +852,10 @@ struct Outline {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Transform {
-    x_scale: f64,
-    y_scale: f64,
-    x_offset: f64,
-    y_offset: f64,
+    pub(crate) x_scale: f64,
+    pub(crate) y_scale: f64,
+    pub(crate) x_offset: f64,
+    pub(crate) y_offset: f64,
 }
 
 impl Transform {
@@ -764,25 +910,26 @@ fn copy_glyph(
 ) -> Result<CopiedGlyph> {
     let source_units = head_units(font)?;
     let source_ascender = font.hhea().map_err(read_error)?.ascender().to_i16();
-    let ratios = adjustment
-        .map(|value| {
-            (
-                value.size / 100.0 * (value.horizontal_scale / 100.0),
-                value.size / 100.0 * (value.vertical_scale / 100.0),
-            )
-        })
-        .unwrap_or((1.0, 1.0));
-    let centered = adjustment.is_some_and(|value| value.scale_from_center);
-    let em_scale = f64::from(target_units) / f64::from(source_units);
-    let center_x = f64::from(target_units) / 2.0;
-    let source_outline = if cff {
+    let Placed {
+        transform,
+        ratios,
+        centered,
+        em_scale,
+        center_x,
+    } = placed(font, target_units, adjustment, vertical_orientation)?;
+    let x_offset = transform.x_offset;
+    // A bitmap face of ADR 0032 may have no outlines; its glyphs are empty.
+    let outlines = font.table_data(Tag::new(b"glyf")).is_some()
+        || font.table_data(Tag::new(b"CFF ")).is_some();
+    let source_outline = if cff || !outlines {
         None
     } else {
         Some(expanded_outline(font, id, 0, &mut u32::from(u16::MAX))?)
     };
     let y_max = source_outline.as_ref().map_or_else(
         || -> Result<f64> {
-            if font.table_data(Tag::new(b"vmtx")).is_some()
+            if outlines
+                && font.table_data(Tag::new(b"vmtx")).is_some()
                 && font.table_data(Tag::new(b"VORG")).is_none()
             {
                 Ok(compose_cff::outline(font, id, Transform::IDENTITY)?
@@ -801,32 +948,6 @@ fn copy_glyph(
                 .unwrap_or(0.0))
         },
     )?;
-    let center_y = f64::from(source_ascender) * em_scale - center_x;
-    let (x_offset, y_offset) = if centered {
-        (
-            center_x * (1.0 - ratios.0),
-            if vertical_orientation {
-                0.0
-            } else {
-                center_y * (1.0 - ratios.1)
-            },
-        )
-    } else {
-        let shift = adjustment.map_or(0.0, |value| {
-            f64::from(target_units) * value.baseline / 100.0
-        });
-        if vertical_orientation {
-            (shift, 0.0)
-        } else {
-            (0.0, shift)
-        }
-    };
-    let transform = Transform {
-        x_scale: em_scale * ratios.0,
-        y_scale: em_scale * ratios.1,
-        x_offset,
-        y_offset,
-    };
     let hmtx = font.hmtx().map_err(read_error)?;
     let advance = hmtx.advance(id).ok_or_else(|| missing_glyph(id))?;
     let lsb = hmtx.side_bearing(id).ok_or_else(|| missing_glyph(id))?;
@@ -843,6 +964,13 @@ fn copy_glyph(
     let (data, outline) = if let Some(source) = source_outline {
         let (data, bounds) = encode_outline(source, transform)?;
         (GlyphData::TrueType(data), bounds)
+    } else if !outlines {
+        let data = if cff {
+            GlyphData::Cff(compose_cff::empty())
+        } else {
+            GlyphData::TrueType(Vec::new())
+        };
+        (data, None)
     } else {
         let glyph = compose_cff::outline(font, id, transform)?;
         let outline = glyph.bounds.map(|bounds| Outline {
@@ -877,6 +1005,69 @@ fn copy_glyph(
         side_bearing,
         vertical,
         outline,
+    })
+}
+
+struct Placed {
+    transform: Transform,
+    ratios: (f64, f64),
+    centered: bool,
+    em_scale: f64,
+    center_x: f64,
+}
+
+/// The glyph transform: the conversion to the kanji face's em and the
+/// adjustment, in the horizontal or vertical orientation.
+fn placed(
+    font: &FontRef<'_>,
+    target_units: u16,
+    adjustment: Option<&Adjustment>,
+    vertical_orientation: bool,
+) -> Result<Placed> {
+    let source_units = head_units(font)?;
+    let source_ascender = font.hhea().map_err(read_error)?.ascender().to_i16();
+    let ratios = adjustment
+        .map(|value| {
+            (
+                value.size / 100.0 * (value.horizontal_scale / 100.0),
+                value.size / 100.0 * (value.vertical_scale / 100.0),
+            )
+        })
+        .unwrap_or((1.0, 1.0));
+    let centered = adjustment.is_some_and(|value| value.scale_from_center);
+    let em_scale = f64::from(target_units) / f64::from(source_units);
+    let center_x = f64::from(target_units) / 2.0;
+    let center_y = f64::from(source_ascender) * em_scale - center_x;
+    let (x_offset, y_offset) = if centered {
+        (
+            center_x * (1.0 - ratios.0),
+            if vertical_orientation {
+                0.0
+            } else {
+                center_y * (1.0 - ratios.1)
+            },
+        )
+    } else {
+        let shift = adjustment.map_or(0.0, |value| {
+            f64::from(target_units) * value.baseline / 100.0
+        });
+        if vertical_orientation {
+            (shift, 0.0)
+        } else {
+            (0.0, shift)
+        }
+    };
+    Ok(Placed {
+        transform: Transform {
+            x_scale: em_scale * ratios.0,
+            y_scale: em_scale * ratios.1,
+            x_offset,
+            y_offset,
+        },
+        ratios,
+        centered,
+        em_scale,
+        center_x,
     })
 }
 
@@ -1267,6 +1458,7 @@ fn vertical_gsub(substitutions: &BTreeMap<[u8; 4], Vec<(u16, u16)>>) -> Result<V
     Ok(table)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_font(
     recipe: &Recipe,
     primary: &FontRef<'_>,
@@ -1275,6 +1467,7 @@ fn build_font(
     glyphs: Vec<CopiedGlyph>,
     gsub: Option<Vec<u8>>,
     cff: bool,
+    color_tables: Vec<([u8; 4], Vec<u8>)>,
 ) -> Result<Vec<u8>> {
     let mut glyf = Vec::new();
     let mut loca = Vec::new();
@@ -1384,6 +1577,7 @@ fn build_font(
     if let Some(gsub) = gsub {
         tables.push((*b"GSUB", gsub));
     }
+    tables.extend(color_tables);
     if cff {
         tables.push((*b"VORG", vertical_origins(&glyphs)));
         let advances = glyphs.iter().map(|glyph| glyph.advance).collect::<Vec<_>>();
@@ -1696,12 +1890,16 @@ struct Composition<'a> {
     /// The Unicode version of the emoji class table, recorded with an emoji class.
     #[serde(skip_serializing_if = "Option::is_none")]
     emoji_unicode_version: Option<&'static str>,
+    /// The color face and the color glyph tables of the output (ADR 0032).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<ColorRecord>,
     allocations: &'a [Allocation],
     font_sha256: String,
     preflight: PreflightReport,
     notices: BTreeMap<String, PathBuf>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn publish(
     destination: &Path,
     filename: &str,
@@ -1710,6 +1908,7 @@ fn publish(
     sources: &[Source<'_>],
     allocations: &[Allocation],
     mut report: PreflightReport,
+    color: Option<ColorRecord>,
 ) -> Result<()> {
     let parent = destination
         .parent()
@@ -1741,6 +1940,7 @@ fn publish(
     let composition = Composition {
         recipe,
         emoji_unicode_version: recipe.emoji.as_ref().map(|_| emoji_18::UNICODE_VERSION),
+        color,
         allocations,
         font_sha256: crate::sha256(bytes),
         preflight: report,

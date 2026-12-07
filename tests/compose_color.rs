@@ -348,8 +348,11 @@ fn read_colr(colr: &[u8]) -> Colr {
     result
 }
 
-/// The bitmaps of each strike of `CBLC` and `CBDT`: glyph → (ppem, image).
-fn read_cbdt(cblc: &[u8], cbdt: &[u8]) -> BTreeMap<u16, Vec<([u8; 2], Vec<u8>)>> {
+/// The bitmaps of a glyph: the ppem of each strike and the image.
+type Bitmaps = Vec<([u8; 2], Vec<u8>)>;
+
+/// The bitmaps of each glyph of `CBLC` and `CBDT`.
+fn read_cbdt(cblc: &[u8], cbdt: &[u8]) -> BTreeMap<u16, Bitmaps> {
     let mut glyphs = BTreeMap::<u16, Vec<_>>::new();
     for strike in 0..long(cblc, 4) {
         let record = 8 + strike * 48;
