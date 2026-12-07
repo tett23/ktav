@@ -1,5 +1,9 @@
 //! Composite font recipes and checks for redistribution of derived fonts.
 
+#[cfg_attr(
+    not(any(target_vendor = "apple", target_os = "linux")),
+    allow(dead_code)
+)]
 pub(crate) mod emoji_18;
 mod indesign_2027;
 mod indesign_2027_emoji;
@@ -152,6 +156,7 @@ impl Recipe {
     }
 
     /// Whether only the emoji class selects the emoji face.
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub(crate) fn emoji_face_is_dedicated(&self) -> bool {
         self.emoji.as_ref().is_some_and(|emoji| {
             self.classes()
