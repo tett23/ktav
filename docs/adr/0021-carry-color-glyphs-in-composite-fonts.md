@@ -1,6 +1,6 @@
 # ADR 0021: 合成フォントにカラーグリフを持たせる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
