@@ -243,6 +243,18 @@ impl Library {
         Ok(FontSearchEntry::new(font, embedded, Vec::new()))
     }
 
+    /// Reads the verified bytes and face of a library font for [`crate::probe`].
+    /// Catalog fonts are read from the catalog archive without extracting them into the cache.
+    pub fn probe_target(&self, id: &str) -> Result<crate::probe::Target> {
+        let font = self.font(id)?;
+        let catalog = Catalog::open(&self.state_dir)?;
+        Ok(crate::probe::Target {
+            source: id.to_owned(),
+            bytes: edition_bytes(&catalog, &font)?,
+            face: Some(font.face),
+        })
+    }
+
     pub fn font(&self, id: &str) -> Result<FontInfo> {
         if id.starts_with("system-") {
             return Ok(system_font(id, false)?.font);

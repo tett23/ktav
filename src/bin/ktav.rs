@@ -1,4 +1,4 @@
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 #[cfg(not(target_os = "wasi"))]
 use ktav_fonts::catalog;
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
@@ -10,12 +10,14 @@ use ktav_fonts::{
     FontSelectionBasis, Library, LicenseKind, Origin, Result, default_state_dir,
     license::{Format, LicenseReport, Use},
     local::Registration,
+    probe::{self, Inspection, RenderRequest, ShapeRequest, Shaping, Subject, Target, Validation},
 };
 use serde::Serialize;
 use std::{
     fmt::Write as _,
     io::{self, Write as _},
-    path::PathBuf,
+    num::NonZeroU16,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -100,6 +102,127 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         to: PathBuf,
     },
+    /// Inspect, validate, shape, or render a font file.
+    #[command(subcommand)]
+    Font(FontCommand),
+}
+
+#[derive(Subcommand)]
+enum FontCommand {
+    /// Show the metadata of each face.
+    Inspect {
+        #[command(flatten)]
+        target: FaceTarget,
+    },
+    /// Validate a font file and report findings; exit with 3 when there are errors.
+    Validate {
+        #[command(flatten)]
+        target: FileTarget,
+    },
+    /// Shape text and show glyph IDs and positions in font units.
+    Shape {
+        #[command(flatten)]
+        target: FaceTarget,
+        #[arg(long, value_name = "TEXT")]
+        text: String,
+        #[command(flatten)]
+        options: ShapeOptions,
+    },
+    /// Render a glyph or a line of text to a PNG file.
+    Render {
+        #[command(flatten)]
+        target: FaceTarget,
+        /// Pixels per em.
+        #[arg(long, value_name = "P", value_parser = clap::value_parser!(u16).range(1..))]
+        ppem: u16,
+        #[arg(
+            long,
+            value_name = "TEXT",
+            required_unless_present_any = ["glyph", "character"],
+            conflicts_with_all = ["glyph", "character"]
+        )]
+        text: Option<String>,
+        #[arg(
+            long,
+            value_name = "GID",
+            conflicts_with_all = ["character", "features", "direction", "script", "language"]
+        )]
+        glyph: Option<u32>,
+        #[arg(
+            long = "char",
+            id = "character",
+            value_name = "U+XXXX",
+            value_parser = parse_code_point,
+            conflicts_with_all = ["features", "direction", "script", "language"]
+        )]
+        character: Option<char>,
+        #[command(flatten)]
+        options: ShapeOptions,
+        /// Draw color glyphs and bitmap strikes.
+        #[arg(long)]
+        color: bool,
+        /// The font palette for --color.
+        #[arg(long, value_name = "N", requires = "color")]
+        palette: Option<u16>,
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+    },
+}
+
+/// A font ID or a font file, with an optional face of the file.
+#[derive(Args)]
+struct FaceTarget {
+    #[arg(value_name = "FONT_ID", required_unless_present = "file")]
+    font: Option<String>,
+    #[arg(long, value_name = "PATH", conflicts_with = "font")]
+    file: Option<PathBuf>,
+    #[arg(long, value_name = "N", requires = "file", conflicts_with = "font")]
+    face: Option<u32>,
+}
+
+/// A font ID or a whole font file.
+#[derive(Args)]
+struct FileTarget {
+    #[arg(value_name = "FONT_ID", required_unless_present = "file")]
+    font: Option<String>,
+    #[arg(long, value_name = "PATH", conflicts_with = "font")]
+    file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct ShapeOptions {
+    /// Comma-separated features such as kern,-liga.
+    #[arg(long, value_name = "LIST", requires = "text")]
+    features: Option<String>,
+    /// ltr, rtl, ttb or btt.
+    #[arg(long, value_name = "DIRECTION", requires = "text")]
+    direction: Option<String>,
+    /// A four-letter ISO 15924 script.
+    #[arg(long, value_name = "TAG", requires = "text")]
+    script: Option<String>,
+    #[arg(long, value_name = "BCP47", requires = "text")]
+    language: Option<String>,
+}
+
+impl ShapeOptions {
+    fn request(self, text: String) -> ShapeRequest {
+        ShapeRequest {
+            text,
+            features: self.features,
+            direction: self.direction,
+            script: self.script,
+            language: self.language,
+        }
+    }
+}
+
+fn parse_code_point(value: &str) -> std::result::Result<char, String> {
+    value
+        .strip_prefix("U+")
+        .filter(|digits| (1..=6).contains(&digits.len()))
+        .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+        .and_then(char::from_u32)
+        .ok_or_else(|| "expected U+ and 1 to 6 hexadecimal digits of a Unicode scalar value".into())
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -346,8 +469,12 @@ fn main() -> ExitCode {
         }
     }
     let json = cli.json;
-    match execute(cli) {
-        Ok(()) => ExitCode::SUCCESS,
+    let result = match cli.command {
+        Command::Font(command) => execute_font(cli.state_dir, command, json),
+        command => execute(cli.state_dir, json, command).map(|()| ExitCode::SUCCESS),
+    };
+    match result {
+        Ok(code) => code,
         Err(error) => {
             if json {
                 let error = serde_json::to_string(&error)
@@ -361,15 +488,14 @@ fn main() -> ExitCode {
     }
 }
 
-fn execute(cli: Cli) -> Result<()> {
-    let state_dir = match cli.state_dir {
+fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<()> {
+    let state_dir = match state_dir {
         Some(directory) => directory,
         None => default_state_dir()?,
     };
     let library = Library::open(&state_dir)?;
-    let json = cli.json;
 
-    match cli.command {
+    match command {
         Command::Search {
             query,
             source,
@@ -492,7 +618,287 @@ fn execute(cli: Cli) -> Result<()> {
                 format!("Generated {}", export.font.display())
             })
         }
+        Command::Font(_) => unreachable!("font commands do not open the library first"),
     }
+}
+
+/// Exit code of `ktav font validate` when the file has an error finding (ADR 0033).
+const INVALID_FONT_EXIT: u8 = 3;
+
+fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) -> Result<ExitCode> {
+    let library_target = |id: &str| {
+        let state_dir = match &state_dir {
+            Some(directory) => directory.clone(),
+            None => default_state_dir()?,
+        };
+        Library::open(&state_dir)?.probe_target(id)
+    };
+    let load = |target: FaceTarget| match (target.font, target.file) {
+        (_, Some(path)) => Target::from_file(&path, target.face),
+        (Some(id), None) => library_target(&id),
+        (None, None) => unreachable!("clap requires FONT_ID or --file"),
+    };
+    match command {
+        FontCommand::Inspect { target } => {
+            emit(json, &probe::inspect(&load(target)?)?, display_inspection)?;
+        }
+        FontCommand::Validate { target } => {
+            let target = load(FaceTarget {
+                font: target.font,
+                file: target.file,
+                face: None,
+            })?;
+            let validation = probe::validate(&target);
+            emit(json, &validation, display_validation)?;
+            if !validation.valid {
+                return Ok(ExitCode::from(INVALID_FONT_EXIT));
+            }
+        }
+        FontCommand::Shape {
+            target,
+            text,
+            options,
+        } => {
+            let request = options.request(text);
+            request.check()?;
+            emit(
+                json,
+                &probe::shape(&load(target)?, &request)?,
+                display_shaping,
+            )?;
+        }
+        FontCommand::Render {
+            target,
+            ppem,
+            text,
+            glyph,
+            character,
+            options,
+            color,
+            palette,
+            output,
+        } => {
+            let subject = match (text, glyph, character) {
+                (Some(text), _, _) => Subject::Text(options.request(text)),
+                (None, Some(glyph), _) => Subject::Glyph(glyph),
+                (None, None, Some(character)) => Subject::Char(character),
+                (None, None, None) => unreachable!("clap requires --text, --glyph or --char"),
+            };
+            let request = RenderRequest {
+                ppem: NonZeroU16::new(ppem).expect("clap rejects --ppem 0"),
+                subject,
+                color: color.then(|| palette.unwrap_or(0)),
+            };
+            request.check()?;
+            let target = load(target)?;
+            let image = probe::render(&target, &request)?;
+            write_output(&output, &image.png())?;
+            let result = RenderResult {
+                source: target.source,
+                output,
+                width: image.width(),
+                height: image.height(),
+                left: image.left(),
+                top: image.top(),
+                color: image.is_color(),
+            };
+            emit(json, &result, |result| {
+                format!(
+                    "Wrote {} ({}x{})",
+                    result.output.display(),
+                    result.width,
+                    result.height
+                )
+            })?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Serialize)]
+struct RenderResult {
+    source: String,
+    output: PathBuf,
+    width: u32,
+    height: u32,
+    left: i32,
+    top: i32,
+    color: bool,
+}
+
+/// Writes a temporary file next to `path`, then renames it over `path`.
+fn write_output(path: &Path, bytes: &[u8]) -> Result<()> {
+    let failed = |error: io::Error| {
+        let mut error = Error::new(
+            "output_error",
+            format!("Could not write {}: {error}", path.display()),
+        );
+        error.path = Some(path.to_path_buf());
+        error
+    };
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(failed)?;
+    file.write_all(bytes).map_err(failed)?;
+    file.persist(path).map_err(|error| failed(error.error))?;
+    Ok(())
+}
+
+fn or_none<T: ToString>(value: &Option<T>) -> String {
+    value
+        .as_ref()
+        .map_or_else(|| "none".to_owned(), ToString::to_string)
+}
+
+fn display_inspection(inspection: &Inspection) -> String {
+    inspection
+        .faces
+        .iter()
+        .flat_map(|face| {
+            let list = |values: &[String]| values.join(", ");
+            let mut lines = vec![
+                format!("Face {}", face.face),
+                format!("  family: {}", or_none(&face.family)),
+                format!("  style: {}", or_none(&face.style)),
+                format!("  version: {}", or_none(&face.version)),
+                format!("  postscript_name: {}", or_none(&face.postscript_name)),
+                format!("  units_per_em: {}", or_none(&face.units_per_em)),
+                format!("  glyph_count: {}", or_none(&face.glyph_count)),
+                format!("  ascender: {}", or_none(&face.ascender)),
+                format!("  descender: {}", or_none(&face.descender)),
+                format!("  line_gap: {}", or_none(&face.line_gap)),
+                format!("  fs_type: {}", or_none(&face.fs_type)),
+                format!("  character_count: {}", or_none(&face.character_count)),
+                format!("  outlines: {}", list(&face.outlines)),
+                format!("  color: {}", list(&face.color)),
+                format!(
+                    "  axes: {}",
+                    list(
+                        &face
+                            .axes
+                            .iter()
+                            .map(|axis| format!(
+                                "{} {}/{}/{}",
+                                axis.tag, axis.min, axis.default, axis.max
+                            ))
+                            .collect::<Vec<_>>()
+                    )
+                ),
+                format!(
+                    "  tables: {}",
+                    list(
+                        &face
+                            .tables
+                            .iter()
+                            .map(|table| format!("{} ({})", table.tag, table.length))
+                            .collect::<Vec<_>>()
+                    )
+                ),
+            ];
+            for (name, layout) in [("gsub", &face.gsub), ("gpos", &face.gpos)] {
+                let Some(layout) = layout else {
+                    lines.push(format!("  {name}: none"));
+                    continue;
+                };
+                let status = match layout.status {
+                    probe::TableStatus::Missing => "missing",
+                    probe::TableStatus::Unreadable => "unreadable",
+                    probe::TableStatus::Present => "present",
+                };
+                let incomplete = if layout.complete { "" } else { " (incomplete)" };
+                lines.push(format!("  {name}: {status}{incomplete}"));
+                for script in &layout.scripts {
+                    for language in &script.languages {
+                        let tag = |feature: &probe::FeatureRef| {
+                            feature
+                                .tag
+                                .clone()
+                                .unwrap_or_else(|| format!("#{}", feature.index))
+                        };
+                        let required = language
+                            .required
+                            .as_ref()
+                            .map(|feature| format!("required {}; ", tag(feature)))
+                            .unwrap_or_default();
+                        let features = language.features.iter().map(tag).collect::<Vec<_>>();
+                        lines.push(format!(
+                            "  {name} {}/{}: {required}{}",
+                            script.script,
+                            language.language.as_deref().unwrap_or("dflt"),
+                            features.join(", ")
+                        ));
+                    }
+                }
+            }
+            lines
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn display_validation(validation: &Validation) -> String {
+    let at = |font: Option<u32>| match font {
+        Some(font) => format!("{}#{font}", validation.source),
+        None => validation.source.clone(),
+    };
+    validation
+        .findings
+        .iter()
+        .map(|finding| {
+            let severity = match finding.severity {
+                probe::Severity::Error => "error",
+                probe::Severity::Warning => "warning",
+            };
+            format!(
+                "{}: {}+0x{:x}: {severity}: {}",
+                at(finding.font),
+                finding.table,
+                finding.offset,
+                finding.message
+            )
+        })
+        .chain(
+            validation
+                .layout
+                .iter()
+                .filter(|damage| damage.damage_count > 0 || !damage.complete)
+                .map(|damage| {
+                    let incomplete = if damage.complete { "" } else { " (incomplete)" };
+                    format!(
+                        "{}: layout damage: {}{incomplete}",
+                        at(damage.font),
+                        damage.damage_count
+                    )
+                }),
+        )
+        .chain([format!(
+            "{} errors, {} warnings",
+            validation.errors, validation.warnings
+        )])
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn display_shaping(shaping: &Shaping) -> String {
+    ["glyph_id\tcluster\tx\ty\tx_advance\ty_advance\tx_offset\ty_offset".to_owned()]
+        .into_iter()
+        .chain(shaping.glyphs.iter().map(|glyph| {
+            format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                glyph.glyph_id,
+                glyph.cluster,
+                glyph.x,
+                glyph.y,
+                glyph.x_advance,
+                glyph.y_advance,
+                glyph.x_offset,
+                glyph.y_offset
+            )
+        }))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]

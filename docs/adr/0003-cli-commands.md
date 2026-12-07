@@ -1,6 +1,6 @@
 # ADR 0003: ktav の CLI コマンド体系
 
-Status: accepted
+Status: superseded [{"part":"出力と終了コード","by":["docs/adr/0033-inspect-validate-shape-and-render-font-files.md"],"kind":"supplement"}]
 
 ## 文脈
 

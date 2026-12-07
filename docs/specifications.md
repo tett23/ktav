@@ -140,11 +140,62 @@ macOS と Linux の `ktav compose RECIPE --to DIR` は `Library::compose` を呼
 出力ディレクトリには `font.ttf` または `font.otf`、構成と入力のハッシュを記録する `composition.json`、ライセンス文書を置く `notices/` が入る。
 すべての検証が終わった時点で新しいディレクトリを公開する。出力先がすでにある場合はエラーを返す。
 
+## フォントファイルを調べる
+
+`ktav font` の四つのコマンドは、一つのフォントファイルの中身を調べる。
+`inspect` はフェイスのメタデータを、`validate` は検証の指摘を、`shape` はシェーピングの結果を出し、`render` はグリフか文字列を PNG に描く。
+四つの操作は sofel のライブラリで行い、どれもネットワークを使わないので、WASI 版の CLI でも使える。
+[ADR 0033](adr/0033-inspect-validate-shape-and-render-font-files.md)
+
+調べる対象は、`FONT_ID` か `--file PATH [--face N]` のどちらか一つで指定する。
+`FONT_ID` では、ライブラリが記録と SHA-256 を確かめたバイト列と、記録したフェイスの番号を使う。
+カタログのフォントはカタログのアーカイブから読み、キャッシュには取り出さない。
+`--file` で `--face` を省くと、`inspect` はすべてのフェイスを、`shape` と `render` はフェイス 0 を調べる。
+`validate` は `--face` を取らず、ファイル全体を調べる。
+出力の `source` は、フォント ID か `--file` のパスである。
+
+入力の誤りは、決まった順に確かめ、最初に当たった誤りで止まる。
+最初に、引数の組み合わせと、整数や `U+XXXX` の値の型と範囲を確かめ、合わなければ終了コード `2` で止まる。
+次に、文字列とシェーピングのオプションを確かめ、`invalid_text` か `invalid_shape_option` で止まる。
+その後でファイルを読み、読めなければ `font_file_unreadable` で止まる。
+`inspect`、`shape`、`render` は、単体の sfnt かコレクションでないファイル、無いフェイスの番号、開けないフェイスを `invalid_font` で止める。
+WOFF、WOFF2、gzip などの入れ物と dfont を受けつけるのは `validate` だけである。
+`render` は、無いグリフ ID や `cmap` に無い符号位置を `render_failed` で止める。
+
+`inspect` は、フェイスごとに名前、版、PostScript 名、units per em、グリフ数、行の寸法、`fsType`、`cmap` の文字数、アウトラインとカラーのテーブル、可変軸、テーブルの一覧を返す。
+加えて、`gsub` と `gpos` のスクリプト、言語システム、機能の参照を返す。
+出どころのテーブルが無いか読めない値は、`null` か空の配列にし、操作は止めない。
+
+`validate` は、指摘ごとにフェイスの番号、テーブル、位置、重大度 (`error` か `warning`)、種類、文、詳しい値を返し、レイアウトの損傷のまとめを添える。
+`error` の指摘があれば、結果を標準出力に書いたうえで終了コード `3` を返す。
+終了コードは、`0` が成功、`1` が操作を完了できなかった、`2` が使い方の誤り、`3` が検証を終えて `error` の指摘があった、を表す。
+終了コード `3` のときは、`--json` を付けても標準エラー出力に何も書かない。
+
+`shape` は、`--text` の文字列を既定のインスタンスで、フォントのユニットでシェーピングする。
+各グリフについて、グリフ ID、クラスター (文字の番号)、送り、ずれ、配置位置、グリフの範囲を返す。
+配置位置は、前にあるグリフの送りの和にずれを足した値である。
+`--features`、`--direction`、`--script`、`--language` で機能と区切りの性質を指定でき、読めない値は推し量らずに `invalid_shape_option` で止める。
+ただし、機能の項目は sofel の `Feature::parse` が受けつける形をすべて受けつける。
+
+`render` は、`--ppem` の大きさで、`--text`、`--glyph`、`--char` のどれか一つを `--output` の PNG に描く。
+`--color` を付けないとアウトラインをグレースケールで描き、インクを黒、地を白にする。
+`--color` を付けると、カラーのグリフとビットマップのストライクを描き、パレットを `--palette` で選べる。
+`--color` を付けた `--text` の画像は、必ず RGBA になる。
+描いた画像がすべて地のときは `render_failed` で止まる。
+PNG は同じディレクトリの一時ファイルに書いてから名前を変えるので、失敗したときの `--output` は前のままである。
+
+公開 API の `ktav_fonts::probe` は、CLI と同じ四つの操作を持つ。
+`Target::from_file` と `Library::probe_target` が調べる対象を作り、`inspect`、`validate`、`shape`、`render` がそれを受け取る。
+`inspect`、`validate`、`shape` の結果を JSON にすると、CLI の `--json` の出力と同じになる。
+`render` はファイルを書かず、`Image` を返し、`Image::png` が PNG のバイト列を返す。
+CLI と同じ順で入力を確かめるため、`ShapeRequest::check` と `RenderRequest::check` は、フォントを読まずに文字列とオプションを確かめる。
+
 ## リリース
 
 Release ワークフローは Linux x86-64、Linux AArch64、macOS Apple silicon の CLI をビルドしてテストする。
 WASI 向けには `wasm32-wasip1` をビルドし、Wasmtime で `ktav.wasm` が起動し、ローカルカタログを検索できることを確認する。
 WASI 版の利用時は、Wasmtime にディレクトリを公開し、ハッシュを検証したカタログ ZIP の保管先を `--state-dir` で指定する。
+`ktav font` の四つのコマンドも WASI 版で使える。
 ネットワークからのカタログ取得、OS フォント列挙、フォント合成、ワークスペースの個別許可の判定と管理にはネイティブ版を使う。
 Release ワークフローは、版の確認、各ターゲットのパッケージ化、配布アーカイブの SHA-256 検証までにかかった各ジョブの時間を足し、合計300秒以内かを確かめる。計測は各ジョブの最初の計測ステップから始まる。ランナー割り当て前の待ち時間、キャッシュの保存、Actions へのアーティファクトのアップロード、ジョブ後処理、GitHub Releases への公開は計測の対象外とする。
 

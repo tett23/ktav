@@ -18,6 +18,7 @@ pub mod matching;
 mod model;
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub mod permissions;
+pub mod probe;
 mod purpose;
 mod sfnt;
 mod system;
