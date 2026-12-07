@@ -1,6 +1,6 @@
 # ADR 0033: フォントファイルを調べるコマンドと API を足す
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
