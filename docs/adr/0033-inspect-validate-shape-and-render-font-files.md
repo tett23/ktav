@@ -1,6 +1,6 @@
 # ADR 0033: フォントファイルを調べるコマンドと API を足す
 
-Status: accepted
+Status: superseded [{"part":"不変条件","by":["docs/adr/0037-settle-font-probe-details.md"]},{"part":"shape","by":["docs/adr/0037-settle-font-probe-details.md"]},{"part":"公開 API","by":["docs/adr/0037-settle-font-probe-details.md"],"kind":"supplement"},{"part":"inspect","by":["docs/adr/0037-settle-font-probe-details.md"],"kind":"supplement"}]
 
 ## 文脈
 
