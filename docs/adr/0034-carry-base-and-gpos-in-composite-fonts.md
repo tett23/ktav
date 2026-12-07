@@ -1,6 +1,6 @@
 # ADR 0034: 合成フォントに BASE と GPOS を持たせる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
