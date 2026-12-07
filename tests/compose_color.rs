@@ -482,34 +482,41 @@ fn matrix(scale: f64, dx: f64, dy: f64) -> [i32; 6] {
 }
 
 // ---------------------------------------------------------------------------
-// I1, A3
+// ADR 0036 I7 (ADR 0032 I1)
+
+/// The allocations of a composition: each character and its class.
+fn allocations(recipe: &Recipe, faces: &[(&str, Vec<u8>)]) -> Vec<String> {
+    with_faces(faces, |sources| {
+        allocate(recipe, sources)
+            .unwrap()
+            .iter()
+            .map(|allocation| format!("{:?} {:?}", allocation.character, allocation.class))
+            .collect()
+    })
+}
 
 #[test]
-fn adr0032_i1_a3_outputs_without_color_tables_keep_their_bytes() {
+fn adr0036_i7_outputs_without_color_tables_have_none() {
     let plain = ColorFace::new(2000, &[0, 900, 600], &[(0x1F600, 1), (0x1F601, 2)]).bytes();
-    // Recorded from the composer before ADR 0032 (commit 435e942).
-    let expected = [
-        (
-            "",
-            [
-                "56ba0f42ff2ff8037382ed8ee91cbb471112ca2273c3a4810a823fa67e3825bc",
-                "2760316bf904064dbb90fceaa7cc939cb249236f4691c8a1cf9feff497eef631",
-            ],
-        ),
-        (
-            ", baseline = 10",
-            [
-                "7288fec9f8051bbcdb1013ba3d39596f3355dd76da78b44d636ad53cb17ce264",
-                "083492683b5ce93cf4e41783e3adcfaa9c6d6301d708f6655f1165510c05d35a",
-            ],
-        ),
-    ];
-    for (extra, hashes) in expected {
-        let (font, json) = compose(&emoji(extra), &faces(plain.clone()));
-        assert_eq!([sha256(&font), sha256(json.as_bytes())], hashes, "{extra}");
-        assert!(!json.contains("\"color\": "));
+    for extra in ["", ", baseline = 10"] {
+        let recipe = emoji(extra);
+        let faces = faces(plain.clone());
+        // Recorded from the composer before ADR 0036 (commit 029a6de).
+        assert_eq!(allocations(&recipe, &faces), ALLOCATIONS, "{extra}");
+        let (font, json) = compose(&recipe, &faces);
+        for tag in [b"COLR", b"CPAL", b"CBDT", b"CBLC", b"sbix", b"SVG "] {
+            assert!(
+                table(&font, tag).is_none(),
+                "{extra} {}",
+                String::from_utf8_lossy(tag)
+            );
+        }
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("color").is_none(), "{extra}");
     }
 }
+
+const ALLOCATIONS: [&str; 3] = ["'A' HalfwidthLatin", "'😀' Emoji", "'😁' Emoji"];
 
 // ---------------------------------------------------------------------------
 // COLR version 0

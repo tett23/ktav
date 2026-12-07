@@ -79,14 +79,14 @@ pub(crate) struct Measure<'m> {
 }
 
 /// The `BASE`, `GDEF`, `GPOS` and `GSUB` tables of the output, each when it
-/// applies. `gsub` is given when the output carries the `GSUB` features of
-/// the faces (ADR 0035).
+/// applies. `GSUB` carries the features of the faces by `gsub` (ADR 0035),
+/// and the output has it only when it has a lookup (ADR 0036).
 pub(crate) fn tables(
     regions: &[Region<'_>],
     glyphs: &[LayoutGlyph],
     kanji: &Kanji<'_>,
     measure: &Measure<'_>,
-    gsub: Option<&GsubPlan<'_>>,
+    gsub: &GsubPlan<'_>,
 ) -> Result<Vec<([u8; 4], Vec<u8>)>> {
     let mut tables = Vec::new();
     if let Some(base) = base_table(kanji.font, kanji).map_err(|e| in_face(e, kanji.font_id))? {
@@ -108,11 +108,10 @@ pub(crate) fn tables(
     let substitutions: BTreeMap<&str, Option<SourceLayout>> = faces
         .iter()
         .map(|(&id, font)| {
-            let projected = gsub.is_some_and(|plan| {
-                regions.iter().zip(&plan.blocks).any(|(region, block)| {
-                    region.font_id == id && matches!(block, Block::Face { .. })
-                })
-            });
+            let projected = regions
+                .iter()
+                .zip(&gsub.blocks)
+                .any(|(region, block)| region.font_id == id && matches!(block, Block::Face { .. }));
             if projected {
                 read_layout(font, Table::Gsub)
                     .map(|layout| (id, layout))
@@ -123,7 +122,8 @@ pub(crate) fn tables(
         })
         .collect::<Result<_>>()?;
     let has_gpos = positions.values().any(Option::is_some);
-    if !has_gpos && gsub.is_none() {
+    let has_gsub = gsub::has_lookups(gsub, regions, &substitutions);
+    if !has_gpos && !has_gsub {
         return Ok(tables);
     }
     if has_gpos {
@@ -236,14 +236,14 @@ pub(crate) fn tables(
             .collect::<Result<Vec<_>>>()?;
         tables.push((*b"GPOS", write_layout(&selection, &written, Table::Gpos)?));
     }
-    if let Some(plan) = gsub {
+    if has_gsub {
         let flags = |region: usize, lookup: &SourceLookup| {
             remap_flag(lookup, region, first_set[region], &classes, with_gdef)
                 .map_err(|e| in_face(e, regions[region].font_id))
         };
         tables.push((
             *b"GSUB",
-            gsub::gsub_table(plan, regions, glyphs, &substitutions, &flags)?,
+            gsub::gsub_table(gsub, regions, glyphs, &substitutions, &flags)?,
         ));
     }
     Ok(tables)

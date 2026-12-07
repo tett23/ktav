@@ -798,27 +798,3 @@ fn adr0011_i5_all_output_bytes_are_independent_of_source_location() {
         }
     });
 }
-
-#[test]
-fn adr0031_i1_a3_outputs_without_emoji_keep_their_bytes() {
-    let vertical = RECIPE.replace("font = \"second\"", "font = \"second\"\nbaseline = 10");
-    // Recorded from the composer before ADR 0031 (commits 33c396f and 4c5d3a0).
-    let plain = [
-        "245770544351de78927a03e9de34f7db153a922e1840053e1c3ce0941679126f",
-        "a1428802ce25a861263486cbdd2e8ad3a29a884b81bbf2f05aebbef0353a0bec",
-    ];
-    let shifted = [
-        "6afda5074e34ffbcac468a98d7505b970a62a07dee0bd856800ae60c0beb0050",
-        "b7af98fd56eacc300652df5aabb47e8a473d4c3e6ab1a46cf54feb9815b9f81d",
-    ];
-    for (recipe, expected) in [(RECIPE.to_owned(), plain), (vertical, shifted)] {
-        with_sources(None, |sources, _| {
-            let temp = tempfile::tempdir().unwrap();
-            let out = temp.path().join("out");
-            export(&Recipe::parse(&recipe).unwrap(), sources, ALLOCATIONS, &out).unwrap();
-            let actual = ["font.ttf", "composition.json"]
-                .map(|path| sha256(&std::fs::read(out.join(path)).unwrap()));
-            assert_eq!(actual, expected);
-        });
-    }
-}

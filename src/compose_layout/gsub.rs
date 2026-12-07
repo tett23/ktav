@@ -480,6 +480,29 @@ fn written(lookup: &Lookup, flag: u16, mark_set: Option<u16>) -> Result<Written>
 }
 
 /// Writes the output `GSUB` (ADR 0035, the order of the lookups).
+/// Whether the output `GSUB` has a lookup: a lookup of ADR 0031, an
+/// orientation lookup, a lookup of a face, or a built lookup (ADR 0036).
+pub(super) fn has_lookups(
+    plan: &GsubPlan<'_>,
+    regions: &[Region<'_>],
+    layouts: &BTreeMap<&str, Option<SourceLayout>>,
+) -> bool {
+    !plan.sequences.is_empty()
+        || regions
+            .iter()
+            .zip(&plan.blocks)
+            .any(|(region, block)| match block {
+                Block::Face { vertical } => {
+                    *vertical
+                        || layouts
+                            .get(region.font_id)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|layout| !layout.lookups.is_empty())
+                }
+                Block::Built(built) => !built.is_empty(),
+            })
+}
+
 pub(super) fn gsub_table(
     plan: &GsubPlan<'_>,
     regions: &[Region<'_>],

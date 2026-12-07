@@ -680,72 +680,6 @@ fn read_chain(table: SubstitutionChainContext<'_>, index: u16) -> Result<Vec<Sou
     Ok(rules)
 }
 
-/// Writes a GSUB with the default language system of `DFLT`. Every lookup
-/// is an extension lookup so that large `ccmp` tables keep 16-bit offsets.
-pub(crate) fn write_gsub(
-    lookups: &[Lookup],
-    features: &BTreeMap<[u8; 4], Vec<u16>>,
-) -> Result<Vec<u8>> {
-    let feature_count = short(features.len())?;
-    let mut scripts = words(&[1]);
-    scripts.extend(b"DFLT");
-    scripts.extend(words(&[8, 4, 0, 0, u16::MAX, feature_count]));
-    scripts.extend((0..feature_count).flat_map(u16::to_be_bytes));
-
-    let mut feature_list = words(&[feature_count]);
-    let mut feature_tables = Vec::new();
-    let feature_base = 2 + 6 * features.len();
-    for (tag, indices) in features {
-        feature_list.extend(tag);
-        feature_list.extend(short(feature_base + feature_tables.len())?.to_be_bytes());
-        feature_tables.extend(words(&[0, short(indices.len())?]));
-        feature_tables.extend(words(indices));
-    }
-    feature_list.extend(feature_tables);
-
-    let subtables = lookups
-        .iter()
-        .map(lookup_subtables)
-        .collect::<Result<Vec<_>>>()?;
-    let mut lookup_list = words(&[short(lookups.len())?]);
-    let mut lookup_tables = Vec::new();
-    let list_header = 2 + 2 * lookups.len();
-    let lookup_area: usize = subtables.iter().map(|tables| 6 + 10 * tables.len()).sum();
-    let mut payload = Vec::new();
-    for tables in &subtables {
-        let start = list_header + lookup_tables.len();
-        lookup_list.extend(short(start)?.to_be_bytes());
-        lookup_tables.extend(words(&[7, 0, short(tables.len())?]));
-        let extensions = 6 + 2 * tables.len();
-        lookup_tables.extend(
-            (0..tables.len()).flat_map(|index| ((extensions + 8 * index) as u16).to_be_bytes()),
-        );
-        for (index, (kind, data)) in tables.iter().enumerate() {
-            let extension = start + extensions + 8 * index;
-            let target = list_header + lookup_area + payload.len();
-            lookup_tables.extend(words(&[1, *kind]));
-            lookup_tables.extend(long(target - extension)?.to_be_bytes());
-            payload.extend(data);
-            payload.resize(payload.len().next_multiple_of(2), 0);
-        }
-    }
-    short(list_header + lookup_area)?;
-    lookup_list.extend(lookup_tables);
-    lookup_list.extend(payload);
-
-    let mut table = words(&[
-        1,
-        0,
-        10,
-        short(10 + scripts.len())?,
-        short(10 + scripts.len() + feature_list.len())?,
-    ]);
-    table.extend(scripts);
-    table.extend(feature_list);
-    table.extend(lookup_list);
-    Ok(table)
-}
-
 /// The subtables of an output lookup, each with its lookup type.
 pub(crate) fn lookup_subtables(lookup: &Lookup) -> Result<Vec<(u16, Vec<u8>)>> {
     Ok(match lookup {
@@ -957,10 +891,6 @@ fn words(values: &[u16]) -> Vec<u8> {
 fn short(value: usize) -> Result<u16> {
     u16::try_from(value)
         .map_err(|_| unsupported("The output GSUB exceeds its 16-bit offset limits."))
-}
-
-fn long(value: usize) -> Result<u32> {
-    u32::try_from(value).map_err(|_| unsupported("The output GSUB exceeds its size limit."))
 }
 
 fn read_error(error: read_fonts::ReadError) -> Error {

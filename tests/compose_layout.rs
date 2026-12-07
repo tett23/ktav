@@ -628,8 +628,10 @@ fn adr0034_i1_i8_output_layout_refers_to_existing_glyphs_with_format1_anchors() 
     assert_eq!(gdef.attach_list, 0);
 }
 
+/// ADR 0036 I2: a face has GDEF, no face has GPOS, and the output has the
+/// GSUB of the Japanese face's single vert.
 #[test]
-fn adr0034_i1_faces_without_gpos_make_no_gpos_or_gdef() {
+fn adr0036_i2_gdef_without_gpos_comes_with_gsub() {
     let latin = LayoutFace::new(
         2000,
         &[0, 1200, 1200, 1100, 1000, 900, 0, 0],
@@ -646,7 +648,9 @@ fn adr0034_i1_faces_without_gpos_make_no_gpos_or_gdef() {
         &[("latin", latin.bytes()), ("jp", japanese.bytes())],
     );
     assert!(table(&font, b"GPOS").is_none());
-    assert!(table(&font, b"GDEF").is_none());
+    assert!(table(&font, b"GSUB").is_some());
+    let gdef = table(&font, b"GDEF").expect("GDEF");
+    assert_eq!(gdef[..4], [0, 1, 0, 2]);
     assert!(table(&font, b"BASE").is_none());
 }
 
