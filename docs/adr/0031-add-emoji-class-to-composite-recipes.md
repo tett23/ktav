@@ -1,6 +1,6 @@
 # ADR 0031: 合成設定に絵文字の文字種を加える
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
