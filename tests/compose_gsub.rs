@@ -1450,12 +1450,38 @@ fn adr0035_i7_synthesized_classes_follow_the_shaper() {
 }
 
 // ---------------------------------------------------------------------------
-// I6, A3
+// ADR 0036 I6, I7
 
-/// The bytes of compositions whose sources have only single `vert`
-/// substitutions, as written before ADR 0035.
+/// The allocations of a composition: each character and its class.
+fn allocations(recipe: &Recipe, faces: &[(&str, Vec<u8>)]) -> Vec<String> {
+    with_faces(faces, |sources| {
+        allocate(recipe, sources)
+            .unwrap()
+            .iter()
+            .map(|allocation| format!("{:?} {:?}", allocation.character, allocation.class))
+            .collect()
+    })
+}
+
+const COLOR_TABLES: [&[u8; 4]; 6] = [b"COLR", b"CPAL", b"CBDT", b"CBLC", b"sbix", b"SVG "];
+
+/// The output has no color glyph tables, and `composition.json` has no
+/// `color` (ADR 0036 I7).
+fn assert_no_color(font: &[u8], composition: &serde_json::Value) {
+    for tag in COLOR_TABLES {
+        assert!(
+            table(font, tag).is_none(),
+            "{}",
+            String::from_utf8_lossy(tag)
+        );
+    }
+    assert!(composition.get("color").is_none(), "{composition}");
+}
+
+/// The compositions of ADR 0035 I6: the allocations stay as before
+/// ADR 0036, and the outputs have no emoji or color records.
 #[test]
-fn adr0035_i6_a3_vertical_only_sources_keep_their_bytes() {
+fn adr0036_i6_i7_allocations_stay_without_emoji_or_color_records() {
     // ADR 0034's faces: GPOS, GDEF, BASE and a single vert.
     let text = "family = \"Layout Composite\"\n\
          kanji = { font = \"jp\", size = 90 }\n\
@@ -1465,15 +1491,19 @@ fn adr0035_i6_a3_vertical_only_sources_keep_their_bytes() {
          halfwidth-latin = { font = \"latin\", size = 90, baseline = -10 }\n\
          halfwidth-digits = { font = \"latin\", size = 90, baseline = -10 }\n\
          [[special]]\ncharacters = \"\u{301}\u{308}\"\nfont = \"latin\"\nsize = 90\nbaseline = -10\n";
-    let (font, composition) = compose_both(
-        &Recipe::parse(text).unwrap(),
-        &[
-            ("latin", latin_face().bytes()),
-            ("jp", japanese_face().bytes()),
-        ],
+    let layout_recipe = Recipe::parse(text).unwrap();
+    let layout_faces = [
+        ("latin", latin_face().bytes()),
+        ("jp", japanese_face().bytes()),
+    ];
+    assert_eq!(
+        allocations(&layout_recipe, &layout_faces),
+        I6_LAYOUT_ALLOCATIONS
     );
-    assert_eq!(sha256(&font), I6_LAYOUT_FONT);
-    assert_eq!(sha256(&composition), I6_LAYOUT_COMPOSITION);
+    let (font, composition) = compose_both(&layout_recipe, &layout_faces);
+    let composition: serde_json::Value = serde_json::from_slice(&composition).unwrap();
+    assert!(composition.get("emoji_unicode_version").is_none());
+    assert_no_color(&font, &composition);
     // An emoji face with ccmp, and text faces with vert and vrt2 only.
     let vertical = layout(
         &[script(b"DFLT", Some(lang(&[0, 1])), &[])],
@@ -1497,24 +1527,255 @@ fn adr0035_i6_a3_vertical_only_sources_keep_their_bytes() {
         ],
         "emoji = { font = \"emoji\" }\n",
     );
-    let (font, composition) = compose_both(
-        &emoji_recipe,
-        &[
-            ("jp", jp_vertical.bytes()),
-            ("digits", digits.bytes()),
-            ("emoji", keycap_emoji().bytes()),
-        ],
+    let emoji_faces = [
+        ("jp", jp_vertical.bytes()),
+        ("digits", digits.bytes()),
+        ("emoji", keycap_emoji().bytes()),
+    ];
+    assert_eq!(
+        allocations(&emoji_recipe, &emoji_faces),
+        I6_EMOJI_ALLOCATIONS
     );
-    assert_eq!(sha256(&font), I6_EMOJI_FONT);
-    assert_eq!(sha256(&composition), I6_EMOJI_COMPOSITION);
+    let (font, composition) = compose_both(&emoji_recipe, &emoji_faces);
+    assert_no_color(&font, &serde_json::from_slice(&composition).unwrap());
 }
 
-const I6_LAYOUT_FONT: &str = "5f2bbd2b685e632f63f48250294f07135de8801cfaf7c0bf84029b11ba519cec";
-const I6_LAYOUT_COMPOSITION: &str =
-    "d8b54f2fc2d4a0f7e64469ccefbab7f9ff5aa69296825479f82000290ef68adc";
-const I6_EMOJI_FONT: &str = "995675a34aedc60343ebb78a5ca87650a7dfb3840a867794cc69b2339b3d75bb";
-const I6_EMOJI_COMPOSITION: &str =
-    "b4b8f27a9a87ba289c609eed0b30508dab4c7a5f0e9ef5c61be46408a66dd80e";
+// Recorded from the composer before ADR 0036 (commit 029a6de).
+const I6_LAYOUT_ALLOCATIONS: [&str; 12] = [
+    "'A' HalfwidthLatin",
+    "'T' HalfwidthLatin",
+    "'V' HalfwidthLatin",
+    "'o' HalfwidthLatin",
+    "'x' HalfwidthLatin",
+    "'\\u{301}' Kanji",
+    "'\\u{308}' Kanji",
+    "'、' FullwidthPunctuation",
+    "'あ' Kana",
+    "'い' Kana",
+    "'\\u{3099}' Kanji",
+    "'一' Kanji",
+];
+const I6_EMOJI_ALLOCATIONS: [&str; 8] = [
+    "'0' HalfwidthDigits",
+    "'\\u{20e3}' Emoji",
+    "'、' FullwidthPunctuation",
+    "'あ' Kana",
+    "'い' Kana",
+    "'一' Kanji",
+    "'漢' Kanji",
+    "'😀' Emoji",
+];
+
+// ---------------------------------------------------------------------------
+// ADR 0036 I1 to I5, I8
+
+/// A face with `vert` only, in `DFLT` and `latn`: glyph `g` advances
+/// 1000 + 10 g. 1 一, 2 あ, 3 、, 4 、.vert, 5 あ.vert.
+const VJ_CMAP: [(u32, u16); 3] = [(0x4E00, 1), (0x3042, 2), (0x3001, 3)];
+
+fn vj() -> LayoutFace {
+    let gsub = layout(
+        &[
+            script(b"DFLT", Some(lang(&[0])), &[]),
+            script(b"latn", Some(lang(&[0])), &[]),
+        ],
+        &[(*b"vert", vec![0])],
+        &[to_lookup(&sub(vec![Sub::Single(vec![(2, 5), (3, 4)])]))],
+        false,
+    );
+    LayoutFace::new(1000, &advances(JP_BASE, 6), &VJ_CMAP)
+        .family("Fixture Vertical Japanese")
+        .table(b"GSUB", gsub)
+}
+
+/// The same glyphs without `GSUB`.
+fn bare() -> LayoutFace {
+    vj().family("Fixture Bare Japanese").without(b"GSUB")
+}
+
+const VJ: &str = "font = \"vj\"";
+const VJ_SHIFTED: &str = "font = \"vj\", baseline = 10";
+
+/// Kanji and punctuation as they are, kana 10% higher.
+fn vj_recipe() -> Recipe {
+    recipe([VJ, VJ_SHIFTED, VJ, VJ, VJ, VJ], "")
+}
+
+/// No region moves its baseline or scales from the center. The size keeps
+/// the composition from passing the face through whole.
+fn vj_flat_recipe() -> Recipe {
+    recipe(["font = \"vj\", size = 90"; 6], "")
+}
+
+/// The rules of the single substitution of an output lookup.
+fn single_rules(font: &[u8], index: u16) -> BTreeMap<u16, u16> {
+    let font = FontRef::new(font).unwrap();
+    let lookup = font
+        .gsub()
+        .unwrap()
+        .lookup_list()
+        .unwrap()
+        .lookups()
+        .get(usize::from(index))
+        .unwrap();
+    let SubstitutionSubtables::Single(tables) = lookup.subtables().unwrap() else {
+        panic!("lookup {index} is not a single substitution");
+    };
+    let mut rules = BTreeMap::new();
+    for table in tables.iter() {
+        let SingleSubst::Format2(table) = table.unwrap() else {
+            panic!("single format 2");
+        };
+        for (from, to) in covered(&table.coverage().unwrap())
+            .into_iter()
+            .zip(table.substitute_glyph_ids())
+        {
+            rules.insert(from, to.get().to_u16());
+        }
+    }
+    rules
+}
+
+fn tags(font: &[u8]) -> BTreeSet<[u8; 4]> {
+    layout_faces::unpack(font)
+        .into_iter()
+        .map(|(tag, _)| tag)
+        .collect()
+}
+
+#[test]
+fn adr0036_i1_vertical_only_faces_keep_their_scripts() {
+    let font = compose(&vj_recipe(), &[("vj", vj().bytes())]);
+    let all = features(&font);
+    let scripts: BTreeSet<[u8; 4]> = all.keys().map(|(script, _)| *script).collect();
+    assert_eq!(scripts, BTreeSet::from([*b"DFLT", *b"latn"]));
+    for (system, list) in &all {
+        for tag in [b"vert", b"vrt2"] {
+            assert!(
+                list.iter().any(|(feature, _)| feature == tag),
+                "{system:?} {}",
+                String::from_utf8_lossy(tag)
+            );
+        }
+    }
+}
+
+#[test]
+fn adr0036_i1_i4_faces_without_gsub_get_orientation_lookups() {
+    let font = compose(&vj_recipe(), &[("vj", bare().bytes())]);
+    let all = features(&font);
+    assert_eq!(
+        all.keys().copied().collect::<Vec<_>>(),
+        vec![(*b"DFLT", None)]
+    );
+    let list = &all[&(*b"DFLT", None)];
+    let lookups_of = |tag: &[u8; 4]| -> Vec<u16> {
+        list.iter()
+            .find(|(feature, _)| feature == tag)
+            .map(|(_, lookups)| lookups.clone())
+            .unwrap_or_else(|| panic!("no {}", String::from_utf8_lossy(tag)))
+    };
+    assert_eq!(lookups_of(b"vert"), lookups_of(b"vrt2"));
+    let lookups = lookups_of(b"vert");
+    assert_eq!(lookups.len(), 1);
+    let copies = copies(&font);
+    assert_eq!(
+        single_rules(&font, lookups[0]),
+        BTreeMap::from([(
+            copy_of(&copies, KANA_REGION, false, 2),
+            copy_of(&copies, KANA_REGION, true, 2)
+        )])
+    );
+}
+
+#[test]
+fn adr0036_i4_no_gsub_without_lookups() {
+    let font = compose(&vj_flat_recipe(), &[("vj", bare().bytes())]);
+    assert!(table(&font, b"GSUB").is_none());
+    assert!(table(&font, b"GDEF").is_none());
+}
+
+#[test]
+fn adr0036_i3_i4_gdef_alone_makes_no_gsub_or_gdef() {
+    let face = bare().table(
+        b"GDEF",
+        layout_faces::Gdef::new(&[(1, 1), (2, 1), (3, 1)]).bytes(),
+    );
+    let font = compose(&vj_flat_recipe(), &[("vj", face.bytes())]);
+    assert!(table(&font, b"GSUB").is_none());
+    assert!(table(&font, b"GDEF").is_none());
+    assert!(table(&font, b"GPOS").is_none());
+}
+
+#[test]
+fn adr0036_i3_gpos_without_gdef_makes_no_gdef() {
+    let face = japanese_face().without(b"GDEF").without(b"BASE");
+    let font = compose(&vj_recipe(), &[("vj", face.bytes())]);
+    assert!(table(&font, b"GPOS").is_some());
+    assert!(table(&font, b"GSUB").is_some());
+    assert!(table(&font, b"GDEF").is_none());
+}
+
+#[test]
+fn adr0036_i5_vertical_only_faces_shape_like_the_source() {
+    let font = compose(&vj_recipe(), &[("vj", vj().bytes())]);
+    let source = vj().bytes();
+    let vert = [(b"vert", 1)];
+    // Baseline 0%: kanji and punctuation.
+    let shaped = assert_shapes_like_source(&font, &source, KANJI_REGION, "一、", HANI_TTB, &vert);
+    let copies = copies(&font);
+    assert_eq!(shaped[1], copy_of(&copies, KANJI_REGION, false, 4));
+    // Baseline 10%: kana, with vertical copies.
+    let shaped = assert_shapes_like_source(&font, &source, KANA_REGION, "あ", HANI_TTB, &vert);
+    assert_eq!(shaped, vec![copy_of(&copies, KANA_REGION, true, 5)]);
+}
+
+#[test]
+fn adr0036_i8_no_base_or_gpos_without_them_in_the_sources() {
+    for face in [vj(), bare()] {
+        let font = compose(&vj_recipe(), &[("vj", face.bytes())]);
+        let tags = tags(&font);
+        assert!(!tags.contains(b"BASE"), "{tags:?}");
+        assert!(!tags.contains(b"GPOS"), "{tags:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0036 refusals
+
+#[test]
+fn adr0036_stops_on_a_gdef_with_a_variation_store_without_gpos() {
+    let mut gdef = layout_faces::Gdef::new(&[(1, 1), (2, 1), (3, 1)]);
+    gdef.store = true;
+    let face = vj().table(b"GDEF", gdef.bytes());
+    assert_refused(
+        &vj_recipe(),
+        &[("vj", face.bytes())],
+        &["vj", "ItemVariationStore"],
+    );
+}
+
+#[test]
+fn adr0036_stops_on_a_lookup_outside_vert_it_cannot_carry() {
+    let format3 = Obj::new().u16(3).bytes(&words(&[0, 0, 0]));
+    let gsub = layout(
+        &[script(b"DFLT", Some(lang(&[0])), &[])],
+        &[(*b"vert", vec![0])],
+        &[
+            to_lookup(&sub(vec![Sub::Single(vec![(2, 5), (3, 4)])])),
+            lookup(1, vec![format3]),
+        ],
+        false,
+    );
+    let face = vj().table(b"GSUB", gsub);
+    assert_refused(&vj_recipe(), &[("vj", face.bytes())], &["vj"]);
+}
+
+#[test]
+fn adr0036_stops_on_an_unreadable_gsub() {
+    let face = vj().table(b"GSUB", words(&[1, 0, 0xFFF0]));
+    assert_refused(&vj_recipe(), &[("vj", face.bytes())], &["vj"]);
+}
 
 // ---------------------------------------------------------------------------
 // Refusals
