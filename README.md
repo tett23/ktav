@@ -106,7 +106,7 @@ ktav font render --file Emoji.ttf --ppem 64 --char U+1F600 --color --output smil
 
 `inspect` lists names, metrics, the character count, outline and color tables, variation axes, the table directory, and the scripts and features of `GSUB` and `GPOS`.
 `validate` accepts WOFF, WOFF2, and other wrapped formats. It prints every finding and exits with code 3 when any finding is an error.
-`shape` reports glyph IDs, clusters, advances, offsets, and pen positions in font units. It rejects an unknown direction, script, or language instead of guessing.
+`shape` reports glyph IDs, clusters, advances, offsets, and pen positions in font units. It rejects an unknown direction, script, or language instead of guessing. Separate features with commas or spaces; a feature that cannot be read stops the command.
 `render` writes a PNG: grayscale with black ink by default, or RGBA with color glyphs and bitmap strikes when you add `--color`. Choose a font palette with `--palette N`.
 The commands do not change fonts or the library, and they also work in the WASI build.
 Rust clients can call the same operations in `ktav_fonts::probe`.
