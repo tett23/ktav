@@ -49,6 +49,7 @@ Use `ktav local register PATH` to index a font file or directory in place.
 
 Run `ktav help` for the command list and `ktav help local register` for a command's arguments.
 Use `--json` for scripts and `--state-dir DIR` to choose a library directory.
+ktav exits with code 0 on success, 1 when an operation fails, 2 for invalid arguments, and 3 when `ktav font validate` finds an error in a font.
 
 ### WASI
 
@@ -87,6 +88,26 @@ To try it with catalog version 1, run `ktav search --source catalog Andika` and 
 The command creates a new directory containing `font.ttf` or `font.otf`, `composition.json`, and `notices/`.
 It reports the affected source or character if a license, character assignment, or layout feature cannot be preserved.
 Rust clients can call `Library::compose_preflight` for the license report and `Library::compose` for the same export as the CLI.
+
+## Inspect font files
+
+The `ktav font` commands examine one font file: its metadata, its validation findings, how it shapes text, and how it renders.
+Pass a font ID from the library, or a file with `--file PATH` and optionally `--face N` for one face of a collection.
+
+```sh
+ktav font inspect "$font_id"
+ktav font validate --file ./composite/font.ttf
+ktav --json font shape "$font_id" --text "Hello" --features kern,-liga
+ktav font render "$font_id" --ppem 64 --text "Hello" --output hello.png
+ktav font render --file Emoji.ttf --ppem 64 --char U+1F600 --color --output smile.png
+```
+
+`inspect` lists names, metrics, the character count, outline and color tables, variation axes, the table directory, and the scripts and features of `GSUB` and `GPOS`.
+`validate` accepts WOFF, WOFF2, and other wrapped formats. It prints every finding and exits with code 3 when any finding is an error.
+`shape` reports glyph IDs, clusters, advances, offsets, and pen positions in font units. It rejects an unknown direction, script, or language instead of guessing.
+`render` writes a PNG: grayscale with black ink by default, or RGBA with color glyphs and bitmap strikes when you add `--color`. Choose a font palette with `--palette N`.
+The commands do not change fonts or the library, and they also work in the WASI build.
+Rust clients can call the same operations in `ktav_fonts::probe`.
 
 ## Contributing
 
