@@ -37,12 +37,12 @@ Rust では `catalog::list` と `catalog::list_from` が指定版のフォント
 
 `ktav catalog sync --publisher sil --revision COMMIT --version CATALOG_VERSION --to FILE` は、SIL のフォントコレクション（`silnrsi/fonts`）のコミット `COMMIT` の `families.json` を読み、ローカルのカタログ ZIP を `FILE` に書き、その SHA-256 を標準出力に返す。
 `COMMIT` は小文字の 40 桁の完全なコミット ID で、それ以外は取得の前に終了コード 1 で失敗する。
-`ktav catalog sync --all --version CATALOG_VERSION --to FILE` は、一覧を読む登録された全配布元（今は SIL だけ）を読み、さらに、ktav に固定した配布物（固定配布物。この節の後半で述べる）を読む。
-`--all` は、`https://api.github.com/repos/silnrsi/fonts` の `default_branch` と、`git/ref/heads/BRANCH` の `object.sha` で、既定のブランチの先頭を完全なコミット ID に解決してから読む。
-`--all` と `--publisher` か `--revision` の併用、`--revision` の無い `--publisher`、`--publisher` の無い `--revision`、どちらも無い指定は、終了コード 2 の引数エラーになる。
+`ktav catalog sync --all --version CATALOG_VERSION --to FILE` は、一覧を読む登録された全配布元（下の「全配布元の列挙」の表の七つ）を読み、さらに、ktav に固定した配布物（固定配布物。この節の後半で述べる）を読む。
+`--all` は、SIL を、`https://api.github.com/repos/silnrsi/fonts` の `default_branch` と、`git/ref/heads/BRANCH` の `object.sha` で、既定のブランチの先頭を完全なコミット ID に解決してから読む。
+`--all` と `--publisher` か `--revision` の併用、`--all` の無い `--inventory`、`--revision` の無い `--publisher`、`--publisher` の無い `--revision`、どちらも無い指定は、終了コード 2 の引数エラーになる。
 同期は利用中のカタログを変えず、生成した ZIP は `catalog list --from` と `catalog update --from` に、返した SHA-256 とともに渡して読む。
-Rust では `catalog::sync(Publisher::Sil, COMMIT, VERSION, FILE)` と `catalog::sync_all(VERSION, FILE)` が同じ同期を行う。
-CLI の `--publisher` は `catalog::sync` で、`--all` は `catalog::sync_all` で同期し、Aleph も同じ二つの関数を呼べる。
+Rust では `catalog::sync(Publisher::Sil, COMMIT, VERSION, FILE)`、`catalog::sync_all(VERSION, FILE)`、`catalog::sync_inventory(INVENTORY, VERSION, FILE)` が同じ同期を行う。
+CLI の `--publisher` は `catalog::sync` で、`--all` は `catalog::sync_all` で、`--all --inventory` は `catalog::sync_inventory` で同期し、Aleph も同じ三つの関数を呼べる。
 `catalog sync` は WASI の CLI に無い。
 [ADR 0015](adr/0015-sync-upstream-font-catalogs.md)
 
@@ -55,9 +55,18 @@ ZIP のルートからフォントのディレクトリまでのどれかに、�
 
 配布物が HTTP 404 か 410 のとき、条件を満たさないとき、ZIP を読めないとき、一覧のフォントが ZIP に無いか読めないときは、理由を記録してそのエントリーを見送る。
 一覧の取得か解析に失敗したとき、配布物の取得でほかの HTTP の状態か通信の障害を受けたとき、収録したフォントが 0 件のときは、同期を終了コード 1 で失敗させる。
-再試行はしない。
 失敗したときは、`FILE` を作らない。
-一覧の応答は 64 MiB、配布物は 1 GiB を上限としてメモリに読み、超えたら失敗させる。
+[ADR 0015](adr/0015-sync-upstream-font-catalogs.md)
+
+取得は、名前解決や接続の一時的な障害、HTTP 408、500、502、503、504、転送の途中の切断のときに、最初の取得に加えて最大 3 回、1 秒、3 秒、8 秒の間隔を空けて再試行する。
+回数は取得の要求ごとに数え、二度の列挙のそれぞれの回の取得と、`--inventory` の取得し直しは、別の要求として数える。
+転送の途中で切れたときは、受けたデータを捨てて先頭から取得し直す。
+ほかの 4xx と 5xx、版やハッシュの不一致、ローカルへの書き込みの失敗は、再試行せずにすぐ失敗させる。
+再試行を使い切っても続いた失敗は、上の「通信の障害」として同期を失敗させる。
+一覧の応答は 256 MiB、ツリーの配布物の一つのファイルは 512 MiB、ZIP と `.deb` の配布物は 4 GiB を上限とし、超えたら失敗させる。
+配布物は `FILE` と同じディレクトリの一時ファイルに書いて SHA-256 を計算し、フォントとライセンス文書を一つずつ読んで ZIP に書くので、全配布元のフォントを一度にメモリに載せない。
+環境変数 `GITHUB_TOKEN` があれば、`api.github.com` への要求にだけ、その値を `Authorization: Bearer` で送る。
+[ADR 0017](adr/0017-discover-complete-upstream-font-inventories.md)
 
 生成する ZIP は、`index.json` の `upstream_sha256` に `upstream.json` の SHA-256 を記録し、アセットの識別に配布元 URL を含める。
 `upstream.json` は、`format`（`1`）、`publishers`、`entries`、`report` を持つ。
@@ -71,6 +80,74 @@ ZIP を取得しなかったエントリーの `files` は空である。
 `format` の無い `upstream.json`（カタログ版 `2`）は、以前の実装が書いた別の形である。
 `Catalog::upstream_json` は、選択済みのカタログの `upstream.json` のバイト列を、索引の SHA-256 と照合してから返し、`upstream.json` の無いカタログでは `None` を返す。
 [ADR 0015](adr/0015-sync-upstream-font-catalogs.md)
+
+#### 全配布元の列挙
+
+`--all` は、まず全配布元の一覧を表の順に取得し、次に固定配布物を取得し、最後に配布元ごとに配布物を取得して収録か見送りを決める。
+`upstream.json` の `publishers` は表の順の七つの要素の後に固定配布物の要素を持ち、`entries` も同じ順に並ぶ。
+一覧を得るために受けた応答は、ページごとに、その配布元の要素の `responses` に一つずつ記録する。
+一覧に重複、欠落、ページの取得の失敗、件数の不一致があれば、同期を終了コード 1 で失敗させる。
+
+| `publisher` | `revision` | 読む一覧 | 配布物と `id` | 二度の列挙 |
+| --- | --- | --- | --- | --- |
+| `sil` | 既定のブランチの先頭のコミット ID | `families.json`（上で述べた） | エントリーのキー | しない |
+| `adobe`、`theleague` | `null` | GitHub の組織 `adobe-fonts`、`theleagueof` の公開リポジトリと、各リポジトリの下書きでない全リリース（`per_page=100` で、100 件に満たないページまで読む。プレリリースを含む） | リリースの `.zip` の資産ごとに `asset:<資産の ID>`。`.zip` の資産が無いリリースは、タグが指すコミットのツリーのフォントと、それに適用されるライセンス文書の組を `tree:<owner>/<repo>@<タグ>` とする。下書きでないリリースが無いリポジトリは `repo:<owner>/<repo>`、ツリーにフォントも無いリリースは `release:<owner>/<repo>@<タグ>` として見送る | する |
+| `fontlibrary` | `null` | `https://fontlibrary.org/api/catalogue?limit=100&order=new&page=N` の全ページと、プロジェクトごとの `/api/catalogue/<プロジェクト名>` | プロジェクトの配布 ZIP を `<プロジェクト名>@<commit.hash>` とする。`commit.hash` が無いときは `<プロジェクト名>@` とする | する |
+| `googlefonts` | `google/fonts` の既定のブランチの先頭のコミット ID | `/repos/google/fonts/git/trees/<コミット ID>?recursive=1`（`truncated` が `false` のときだけ使う） | `ofl/`、`apache/`、`ufl/` の直下のディレクトリを `<ライセンスのディレクトリ>/<ファミリー>` とする | しない |
+| `debian` | `deb.debian.org` の `dists/stable/Release` の `Date` を `YYYYMMDDTHHMMSSZ` に直した時刻 | `Release`、`dists/stable/main/binary-all/Packages.xz`、`https://snapshot.debian.org/mr/timestamp/` | `Section` が `fonts` のパッケージを `<パッケージ名>_<版>` とする | しない |
+| `fontsource` | `null` | `https://api.fontsource.org/v1/fonts` と `/v1/packages`、ファミリーごとの `/v1/download/<ID>` の HEAD | ファミリーのデスクトップ用 ZIP を `<ファミリー ID>` とする。強い ETag の無い ZIP は見送る | する |
+
+二度の列挙をする配布元は、一覧を二度取得し、配布版、ライセンス、ファイルの選択に使うもの（[ADR 0017](adr/0017-discover-complete-upstream-font-inventories.md) の「二度の列挙で比べるもの」）が二度とも一致したときだけ採用し、一度目の応答を `responses` に記録する。
+一致しなければ、同期を終了コード 1 で失敗させる。
+Fontsource は、`/v1/fonts` と `/v1/packages` のファミリー ID の集合が違うときも失敗させ、ZIP を取得したときの ETag が一覧のときと違うときも失敗させる。
+Fontsource の配布物の版は、`/v1/packages` のそのファミリーの `static` の版で、無ければ `variable` の版である。
+Debian は、`Packages.xz` の SHA-256 と大きさを `Release` の値と照合し、展開した `Packages` は 1 GiB を上限とする。
+
+`entries` の `files` は、配布物の形で決まる。
+ZIP の配布物（`asset:`、Font Library、Fontsource）は ZIP を一つ（`path` が `null`）、ツリーの配布物と Google Fonts は取得したファイルごとに一つ（`path` はリポジトリの中のパス）、Debian は `.deb` を一つ（`path` が `null`）記録する。
+配布物を取得しなかった見送りのエントリーの `files` は空である。
+`url` は取得を要求した URL で、ツリーのファイルは `https://raw.githubusercontent.com/<owner>/<repo>/<コミット ID>/<パス>` から取得する。
+
+収録するフォントは、配布物の中の `.ttf`、`.otf`、`.ttc`、`.otc`（大文字と小文字を区別しない）である。
+拡張子を除いたファイル名が `OFL`、`LICENSE`、`LICENCE`、`COPYING`、`UFL` のファイルをライセンス文書とし、そのディレクトリと下のディレクトリのフォントに適用する。
+フォントごとに、適用されるライセンス文書が一つ以上あり、そのすべてが次の表のどれかの全文で、すべて同じ種類であることを確かめる。
+全文は、英字と数字の続きを小文字にした語の列で比べる。
+OFL、MIT、Ubuntu Font Licence は文書の終わりまでが全文と一致し、Apache、IPA、GPL は文書の中に全文があればよい。
+さらに、適用される文書のどれかに、`copyright` か `©` で始まり数字を含み `<` と `[` を含まない行があるか、フォントのすべてのフェイスに名前 ID 0 があることを確かめる。
+
+| ライセンス全文 | 索引の `license_kind` |
+| --- | --- |
+| SIL Open Font License 1.1 | `OFL-1.1` |
+| MIT License | `MIT` |
+| Apache License 2.0 | `Apache-2.0` |
+| IPA Font License 1.0 | `IPA` |
+| Ubuntu Font Licence 1.0、GPL 2.0、GPL 3.0 | `Other` |
+
+一つでも確かめを通らないフォントがあれば、配布物ごと見送り、理由を `exclusion` に記録する。
+収録したフォントの、索引の `source` とアセットの識別に使う配布元は `publisher` の名前で、版は、GitHub ではタグ、Font Library では `commit.hash`、Google Fonts ではコミット ID、Debian ではパッケージの版である。
+[ADR 0017](adr/0017-discover-complete-upstream-font-inventories.md)
+
+Debian のパッケージは、`deb.debian.org` から取得し、HTTP 404 か 410 を受けたか再試行を使い切ったときは、Snapshot の `https://snapshot.debian.org/archive/debian/<時刻>/<ファイル名>` を試す。
+時刻は、`mr/timestamp/` の一覧のうち、`Release` の `Date` と同じかそれより後の最初の時刻である。
+Snapshot も 404 か 410 のときはそのパッケージを見送り、ほかの失敗では同期を失敗させる。
+どちらから取得しても `Packages` の SHA-256 と照合し、実際に取得した URL を `files` に、Snapshot の URL を索引の出所に記録する。
+`.deb` は `ar` の `data.tar.xz`、`data.tar.gz`、`data.tar` のどれかを読み、`usr/share/doc/<パッケージ名>/copyright` を機械で読める形式（`copyright-format/1.0`）として読む。
+`debian/` のほかの `Files` の段落がすべて著作権表示と上の表の一つの種類の全文を持つときだけ、パッケージのフォントをその種類で収録し、そうでなければパッケージを見送る。
+[ADR 0017](adr/0017-discover-complete-upstream-font-inventories.md)
+
+列挙の配布物が固定配布物と同じ URL を指すときは、SHA-256 が同じなら `files` を記録して `exclusion` に `duplicate of fixed:<固定配布物の id>` を書いて見送り、違えば終了コード 1 の `hash_mismatch` で失敗させる。
+URL が違う配布物どうしが同じフォントを含むときは、配布物ごとに別のアセットとして収録する。
+[ADR 0017](adr/0017-discover-complete-upstream-font-inventories.md)
+
+`ktav catalog sync --all --inventory INVENTORY --version CATALOG_VERSION --to FILE` は、一覧を取得せず、前に作ったカタログの ZIP `INVENTORY` の `upstream.json` から同期する。
+`upstream.json` の無い ZIP と、`format` が `1` でない `upstream.json` は、終了コード 1 で失敗させる。
+出力の `upstream.json` の `publishers` と `entries` は、`INVENTORY` のものと JSON の値として等しい。
+`exclusion` が `null` のエントリーは、`files` の各 `url` から取得し直して記録の SHA-256 と照合し、ライセンスと収録の条件を確かめ直す。
+SHA-256 の不一致、取得の失敗（HTTP 404 と 410 を含む）、記録と食い違う結果があれば、同期を失敗させる。
+`exclusion` が `null` でないエントリーは取得し直さず、Debian のミラーから Snapshot への切り替えもしない。
+固定配布物は、ktav の中の登録ではなく、`INVENTORY` の `fixed` のエントリーから取得する。
+`--inventory` は `--all` といっしょにだけ指定でき、`--publisher` か `--revision` との併用は終了コード 2 の引数エラーになる。
+[ADR 0017](adr/0017-discover-complete-upstream-font-inventories.md)
 
 固定配布物は、配布版、ZIP の URL、SHA-256、ライセンス文書のパスを ktav に固定した配布物で、`--all` だけが読む。
 今の固定配布物は次の三つで、表の配布元は [ADR 0017](adr/0017-discover-complete-upstream-font-inventories.md) の `publisher` の名前である。
@@ -95,9 +172,9 @@ SHA-256 が一致した ZIP を読めないとき、表のライセンス文書�
 新しい ZIP は、SIL と固定配布物の全部を取得して確かめた後にだけ書く。
 [ADR 0016](adr/0016-sync-multiple-font-publishers.md)
 
-`--all` の `upstream.json` は、固定配布物を、`publishers` の SIL の要素の後の一つの要素として記録する。
+`--all` の `upstream.json` は、固定配布物を、`publishers` の全配布元の要素の後の一つの要素として記録する。
 その要素は、`publisher` が `fixed`、`revision` が `null`、`responses` が空の配列である。
-`entries` には、SIL のエントリーの後に、固定配布物ごとに表の順で一つのエントリーを足す。
+`entries` には、全配布元のエントリーの後に、固定配布物ごとに表の順で一つのエントリーを足す。
 そのエントリーの `publisher` は `fixed`、`id` は表の `id`、`exclusion` は `null` である。
 その `metadata` は、`publisher`（配布元の名前）、`version`、`url`、`sha256`（表の値）、`license`（ライセンス文書のパス）を持つオブジェクトである。
 その `files` は、取得した ZIP の一つ（`path` が `null`）だけである。
@@ -610,6 +687,8 @@ ktav は、使う機能が限られ、再実装が容易な依存を外し、使
 | `tempfile` | `tempfile` | `NamedTempFile`、`TempDir`、`Builder`。Unix の一時ファイルの権限は 0o600 |
 | `platform::dirs` | `dirs` | `data_local_dir()`。`HOME` と `XDG_DATA_HOME` だけを読む |
 | `base64` | `base64` | RFC 4648 の標準の字母とパディングの `STANDARD.encode` と `STANDARD.decode`。復号は、字母のほかの文字、パディングの誤り、最後のバイトの後の 0 でないビットを誤りにする |
+| `gzip` | `flate2` | gzip の伸長。`sofel-inflate` を使い、伸長した列が 1 GiB を超えたら誤りにする |
+| `tar` | `tar` | ustar（`prefix` を含む）、pax の `path`、GNU の `L` の名前、base-256 の大きさの読み。ヘッダーのチェックサムを確かめ、`/` で始まる名前と `..` を含む名前を誤りにし、`.` の要素を除く。ディレクトリとリンクは読み飛ばす |
 | カタログの URL の確かめ | `http` | `https://`、authority の有無、`@` の有無、使えない文字 |
 
 `zip` の読みは、メンバーごとに圧縮した列と伸長した列の両方をメモリに載せる。
@@ -623,6 +702,7 @@ scheme が大文字と小文字を区別せずに `https` でないか、authori
 次の依存は残す。
 `clap`、`serde`、`serde_json`、`toml`、`ureq` は、規模が大きいか、マクロや TLS を含む。
 `rustix` と `core-foundation` は、再実装すると OS の関数を呼ぶ `unsafe` のコードが増える。
+`lzma-rust2` は、Debian の `Packages.xz` と `data.tar.xz` の伸長に使い、LZMA2 と xz のコンテナは規模が大きい。
 `read-fonts` と `skrifa` の扱いは [ADR 0040](adr/0040-read-fonts-with-sofel.md) で決める。
 [ADR 0039](adr/0039-reimplement-small-dependencies.md)
 

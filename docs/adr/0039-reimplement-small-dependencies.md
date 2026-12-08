@@ -1,6 +1,6 @@
 # ADR 0039: 小さな依存を再実装する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

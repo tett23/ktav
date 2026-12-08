@@ -38,6 +38,19 @@ fn read_face(font: FontRef<'_>, face: u32) -> Result<FaceMetadata> {
     })
 }
 
+/// Whether every face of a font file has a copyright notice (name ID 0).
+#[cfg(not(target_os = "wasi"))]
+pub(crate) fn has_copyright_notice(bytes: &[u8]) -> bool {
+    FileRef::new(bytes).is_ok_and(|file| {
+        file.fonts().all(|font| {
+            font.ok()
+                .and_then(|font| font.name().ok())
+                .and_then(|names| name(&names, NameId::COPYRIGHT_NOTICE))
+                .is_some_and(|notice| !notice.trim().is_empty())
+        })
+    })
+}
+
 /// The typographic family name, or the family name.
 pub(crate) fn family_name(names: &Name<'_>) -> Option<String> {
     name(names, NameId::TYPOGRAPHIC_FAMILY_NAME).or_else(|| name(names, NameId::FAMILY_NAME))

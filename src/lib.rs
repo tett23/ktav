@@ -18,6 +18,7 @@ mod compose_layout;
 pub mod compose_ttf;
 pub mod deflate;
 mod embedded_license;
+pub mod gzip;
 pub mod imports;
 mod library;
 pub mod license;
@@ -32,6 +33,7 @@ mod purpose;
 mod sfnt;
 pub mod sha256;
 mod system;
+pub mod tar;
 pub mod tempfile;
 pub mod zip;
 

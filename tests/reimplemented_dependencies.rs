@@ -623,3 +623,68 @@ fn adr0039_i11_rejects_bad_padding_and_characters() {
         assert!(STANDARD.decode(text).is_err(), "{text:?}");
     }
 }
+
+/// The regular files of a tar fixture written by GNU tar 1.35, with their contents.
+fn tar_files(name: &str) -> Vec<(String, Vec<u8>)> {
+    let bytes = fs::read(Path::new(FIXTURES).join(name)).unwrap();
+    ktav_fonts::tar::Archive::new(Cursor::new(bytes))
+        .files()
+        .map(|entry| entry.unwrap())
+        .collect()
+}
+
+#[test]
+fn adr0039_i14_reads_ustar_pax_and_gnu_names_alike() {
+    let hundred = format!("d/{}", "a".repeat(98));
+    let hundred_one = format!("d/{}", "b".repeat(99));
+    let long = format!("e/{}", "c".repeat(101));
+    assert_eq!(hundred.len(), 100);
+    assert_eq!(hundred_one.len(), 101);
+    let ustar = vec![
+        (hundred_one.clone(), b"hundred and one\n".to_vec()),
+        (hundred.clone(), b"hundred\n".to_vec()),
+    ];
+    // Directories and the symbolic link are skipped.
+    assert_eq!(tar_files("ustar.tar"), ustar);
+    let mut extended = ustar;
+    extended.push((long, b"long basename\n".to_vec()));
+    assert_eq!(tar_files("pax.tar"), extended);
+    assert_eq!(tar_files("gnu.tar"), extended);
+}
+
+#[test]
+fn adr0039_i14_rejects_bad_checksums_and_unsafe_names() {
+    let read = |bytes: Vec<u8>| -> Vec<Result<(String, Vec<u8>), String>> {
+        ktav_fonts::tar::Archive::new(Cursor::new(bytes))
+            .files()
+            .map(|entry| entry.map_err(|error| error.to_string()))
+            .collect()
+    };
+    let mut bytes = fs::read(Path::new(FIXTURES).join("ustar.tar")).unwrap();
+    // The first header is the directory `d/`; corrupt its name.
+    bytes[0] ^= 1;
+    assert!(read(bytes).iter().any(Result::is_err));
+
+    let header = |name: &str| {
+        let mut block = [0_u8; 512];
+        block[..name.len()].copy_from_slice(name.as_bytes());
+        block[100..107].copy_from_slice(b"0000644");
+        block[124..135].copy_from_slice(b"00000000000");
+        block[156] = b'0';
+        block[257..263].copy_from_slice(b"ustar\0");
+        block[263..265].copy_from_slice(b"00");
+        block[148..156].copy_from_slice(b"        ");
+        let sum: u32 = block.iter().map(|byte| u32::from(*byte)).sum();
+        block[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+        let mut tar = block.to_vec();
+        tar.extend([0; 1024]);
+        tar
+    };
+    assert_eq!(
+        read(header("plain.txt")),
+        [Ok(("plain.txt".to_owned(), Vec::new()))]
+    );
+    for name in ["../escape.txt", "a/../../b", "/etc/passwd"] {
+        assert!(read(header(name)).iter().any(Result::is_err), "{name}");
+    }
+}

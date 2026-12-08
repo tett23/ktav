@@ -1,6 +1,6 @@
 //! ADR 0015: synchronizing the SIL font collection through a local test distributor.
 
-use super::sync::{Fixed, Publisher, sync_with};
+use super::sync::{Fixed, Publisher, Settings, Source, sync_with};
 use super::*;
 use crate::base64::STANDARD;
 use crate::library::Library;
@@ -24,6 +24,10 @@ pub(super) enum Reply {
     Status(u16),
     /// Promise a longer body than is sent, then close the connection.
     Cut(Vec<u8>),
+    /// A body with an `ETag` header.
+    Tagged(Vec<u8>, String),
+    /// One reply per request in turn; the last one answers every later request.
+    Sequence(Vec<Reply>),
 }
 
 /// A local HTTP distributor. A request for `https://HOST/PATH` arrives as `/HOST/PATH`.
@@ -86,10 +90,41 @@ impl Server {
         version: &str,
         output: &Path,
     ) -> Result<Snapshot> {
+        self.sync_source(Source::Live { publishers, fixed }, version, output)
+    }
+
+    /// Synchronizes `source` through this server, without waiting between retries.
+    pub(super) fn sync_source(
+        &self,
+        source: Source<'_>,
+        version: &str,
+        output: &Path,
+    ) -> Result<Snapshot> {
+        let settings = Settings {
+            delays: [std::time::Duration::ZERO; 3],
+            temp_dir: None,
+        };
+        self.sync_settings(source, version, output, &settings)
+    }
+
+    pub(super) fn sync_settings(
+        &self,
+        source: Source<'_>,
+        version: &str,
+        output: &Path,
+        settings: &Settings,
+    ) -> Result<Snapshot> {
         let agent = ureq::Agent::new_with_defaults();
-        sync_with(publishers, fixed, version, output, |url| {
-            let url = url.replacen("https://", &format!("{}/", self.base), 1);
-            download(&agent, &url)
+        sync_with(source, version, output, settings, |request| {
+            let url = request
+                .url
+                .replacen("https://", &format!("{}/", self.base), 1);
+            let builder = if request.head {
+                agent.head(&url)
+            } else {
+                agent.get(&url)
+            };
+            into_download(builder.call()?)
         })
     }
 }
@@ -108,16 +143,28 @@ fn respond(
             break;
         }
     }
+    let head = request.starts_with("HEAD ");
     let path = request.split(' ').nth(1).unwrap_or("").to_owned();
     requests.lock().unwrap().push(path.clone());
-    let reply = replies
-        .lock()
-        .unwrap()
-        .get(&path)
-        .cloned()
-        .unwrap_or(Reply::Status(404));
+    let reply = {
+        let mut replies = replies.lock().unwrap();
+        match replies.get_mut(&path) {
+            Some(Reply::Sequence(sequence)) if sequence.len() > 1 => sequence.remove(0),
+            Some(Reply::Sequence(sequence)) => sequence[0].clone(),
+            Some(reply) => reply.clone(),
+            None => Reply::Status(404),
+        }
+    };
     let mut stream = stream;
+    let body = |bytes: &[u8]| if head { Vec::new() } else { bytes.to_vec() };
     let _ = match reply {
+        Reply::Tagged(bytes, etag) => write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        )
+        .and_then(|()| stream.write_all(&body(&bytes))),
+        Reply::Sequence(_) => Ok(()),
         Reply::Status(status) => write!(
             stream,
             "HTTP/1.1 {status} Status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -127,7 +174,7 @@ fn respond(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             bytes.len()
         )
-        .and_then(|()| stream.write_all(&bytes)),
+        .and_then(|()| stream.write_all(&body(&bytes))),
         Reply::Cut(bytes) => write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -242,6 +289,11 @@ const ONE: &str = "https://software.sil.org/downloads/r/one/One-2.000.zip";
 const OLD: &str = "https://software.sil.org/downloads/r/one/One-1.000.zip";
 
 impl Collection {
+    /// The bytes of the two-face distribution `one`.
+    pub(super) fn one(&self) -> &[u8] {
+        &self.one
+    }
+
     pub(super) fn new(revision: &str) -> Self {
         let server = Server::start();
         let regular = font("One", "Regular");
@@ -633,8 +685,10 @@ fn adr0015_a3_all_resolves_the_default_branch_head() {
         Reply::Body(reference.clone()),
     );
     let output = dir.path().join("all.zip");
-    let all: Vec<_> = Publisher::ALL.iter().map(|p| (*p, None)).collect();
-    let snapshot = collection.server.sync(&all, "all-1", &output).unwrap();
+    let snapshot = collection
+        .server
+        .sync(&[(Publisher::Sil, None)], "all-1", &output)
+        .unwrap();
     let upstream: Value = serde_json::from_slice(&member(&output, "upstream.json")).unwrap();
     let publishers = upstream["publishers"].as_array().unwrap();
     assert_eq!(publishers.len(), 1);

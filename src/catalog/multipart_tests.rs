@@ -69,6 +69,7 @@ impl Fixture {
                 Ok(bytes) => Ok(Download {
                     body: Box::new(Cursor::new(bytes.clone())),
                     length: Some(bytes.len() as u64),
+                    etag: None,
                 }),
                 Err(status) => Err(ureq::Error::StatusCode(*status)),
             }

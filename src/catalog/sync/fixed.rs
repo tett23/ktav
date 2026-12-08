@@ -1,13 +1,13 @@
 //! Distributions pinned in ktav by version, URL, SHA-256 and license path (ADR 0016).
 
 use super::{
-    EntryRecord, Fetched, Fetcher, FileRecord, Listing, Package, PublisherRecord, font_file,
+    Blob, EntryRecord, Fetched, Fetcher, FileRecord, FontMember, Member, Package, Request, changed,
+    font_file, license,
 };
-use crate::catalog::{AssetResponse, catalog_error, check_hash, member_bytes};
+use crate::catalog::{AssetResponse, catalog_error, member_bytes};
 use crate::zip::ZipArchive;
-use crate::{DocumentRole, Error, LicenseKind, Result, read_faces, sha256};
-use serde_json::json;
-use std::io::Cursor;
+use crate::{Error, LicenseKind, Result, read_faces};
+use serde_json::{Value, json};
 
 /// The `publisher` of the fixed distributions in `upstream.json`.
 pub(in crate::catalog) const PUBLISHER: &str = "fixed";
@@ -64,76 +64,124 @@ pub(in crate::catalog) const REGISTERED: [Fixed<'static>; 3] = [
     },
 ];
 
-/// Fetches every fixed distribution and checks its SHA-256 before reading it. Every
+/// Fetches a fixed distribution and checks its SHA-256 before reading it. Every
 /// failure, HTTP 404 and 410 included, fails the sync: a pinned ZIP is never excluded.
-pub(super) fn read<F: FnMut(&str) -> AssetResponse>(
+/// Returns the entry, the package and the SHA-256 of the ZIP.
+pub(super) fn read<F: FnMut(&Request<'_>) -> AssetResponse>(
     fetcher: &mut Fetcher<F>,
-    fixed: &[Fixed<'_>],
-) -> Result<Listing> {
-    let entries = fixed
-        .iter()
-        .map(|fixed| {
-            let bytes = match fetcher.distribution(fixed.url)? {
-                Fetched::Body(bytes) => bytes,
-                Fetched::Gone(status) => {
-                    return Err(Error::new(
-                        "network",
-                        format!("{}: HTTP {status}", fixed.url),
-                    ));
-                }
-            };
-            let files = vec![FileRecord {
-                path: None,
-                url: fixed.url.to_owned(),
-                sha256: sha256(&bytes),
-            }];
-            let package = package(fixed, bytes)?;
-            let entry = EntryRecord {
-                publisher: PUBLISHER,
-                id: fixed.id(),
-                metadata: json!({
-                    "publisher": fixed.publisher,
-                    "version": fixed.version,
-                    "url": fixed.url,
-                    "sha256": fixed.sha256,
-                    "license": fixed.license,
-                }),
-                files,
-                exclusion: None,
-            };
-            Ok((entry, Some(package)))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Listing {
-        record: PublisherRecord {
-            publisher: PUBLISHER,
-            revision: None,
-            responses: Vec::new(),
-        },
-        entries,
-    })
+    fixed: &Fixed<'_>,
+) -> Result<(EntryRecord, Package, String)> {
+    let blob = fetch(fetcher, fixed.url)?;
+    let files = vec![FileRecord::new(fixed.url, None, &blob.sha256)];
+    let package = package(fixed, &blob)?;
+    let entry = EntryRecord {
+        publisher: PUBLISHER,
+        id: fixed.id(),
+        metadata: json!({
+            "publisher": fixed.publisher,
+            "version": fixed.version,
+            "url": fixed.url,
+            "sha256": fixed.sha256,
+            "license": fixed.license,
+        }),
+        files,
+        exclusion: None,
+    };
+    Ok((entry, package, blob.sha256))
+}
+
+/// Fetches a fixed distribution recorded in an inventory: from its entry, not from the
+/// registration in ktav. The license kind is read from the pinned license document.
+pub(super) fn recheck<F: FnMut(&Request<'_>) -> AssetResponse>(
+    fetcher: &mut Fetcher<F>,
+    entry: &Value,
+) -> Result<Package> {
+    let id = entry["id"].as_str().unwrap_or_default();
+    let metadata = &entry["metadata"];
+    let field = |key: &str| {
+        metadata[key]
+            .as_str()
+            .ok_or_else(|| catalog_error(format!("fixed {id}: Invalid inventory entry")))
+    };
+    let version = field("version")?;
+    let name = id.strip_suffix(&format!("-{version}")).unwrap_or(id);
+    let url = field("url")?;
+    let blob = fetch(fetcher, url)?;
+    let recorded = super::to_value(&vec![FileRecord::new(url, None, &blob.sha256)])?;
+    if recorded != entry["files"] {
+        return Err(Error::new(
+            "hash_mismatch",
+            format!("fixed {id}: The fetched files differ from the inventory"),
+        ));
+    }
+    let license_path = field("license")?;
+    let archive_file = blob.file.as_file().try_clone()?;
+    let mut archive = ZipArchive::new(archive_file)
+        .map_err(|error| catalog_error(format!("{url}: Invalid ZIP: {error}")))?;
+    let text = member_bytes(&mut archive, license_path)?;
+    let license_kind = license::kind(&String::from_utf8_lossy(&text)).ok_or_else(|| {
+        changed(
+            PUBLISHER,
+            id,
+            "its license is not a full text of a known kind",
+        )
+    })?;
+    let fixed = Fixed {
+        publisher: field("publisher")?,
+        name,
+        version,
+        url,
+        sha256: field("sha256")?,
+        license: license_path,
+        license_kind,
+    };
+    package(&fixed, &blob)
+}
+
+fn fetch<F: FnMut(&Request<'_>) -> AssetResponse>(
+    fetcher: &mut Fetcher<F>,
+    url: &str,
+) -> Result<Blob> {
+    match fetcher.distribution(url)? {
+        Fetched::Body(blob) => Ok(blob),
+        Fetched::Gone(status) => Err(Error::new("network", format!("{url}: HTTP {status}"))),
+    }
 }
 
 /// Reads every TTF, OTF, TTC and OTC file of a ZIP whose SHA-256 is the pinned one,
 /// with the pinned license document.
-fn package(fixed: &Fixed<'_>, bytes: Vec<u8>) -> Result<Package> {
-    check_hash(&bytes, fixed.sha256, fixed.url)?;
-    let digest = fixed.sha256.to_owned();
+fn package(fixed: &Fixed<'_>, blob: &Blob) -> Result<Package> {
+    if blob.sha256 != fixed.sha256 {
+        return Err(Error::new(
+            "hash_mismatch",
+            format!("{}: SHA-256 mismatch", fixed.url),
+        ));
+    }
     let invalid = |message: String| catalog_error(format!("{}: {message}", fixed.url));
-    let mut archive = ZipArchive::new(Cursor::new(bytes))
+    let mut archive = ZipArchive::new(blob.file.as_file().try_clone()?)
         .map_err(|error| invalid(format!("Invalid ZIP: {error}")))?;
     let names: Vec<String> = archive
         .file_names()
         .filter(|name| font_file(name))
         .map(str::to_owned)
         .collect();
+    let member = |name: String, bytes: Vec<u8>| Member {
+        member: name,
+        url: fixed.url.to_owned(),
+        archive_sha256: fixed.sha256.to_owned(),
+        bytes,
+    };
     let license = member_bytes(&mut archive, fixed.license)?;
     let fonts = names
         .into_iter()
         .map(|name| {
             let bytes = member_bytes(&mut archive, &name)?;
             read_faces(&bytes).map_err(|error| invalid(format!("{name}: {}", error.message)))?;
-            Ok((name, bytes))
+            Ok(FontMember {
+                file: member(name, bytes),
+                documents: vec![fixed.license.to_owned()],
+                license_kind: fixed.license_kind,
+            })
         })
         .collect::<Result<Vec<_>>>()?;
     if fonts.is_empty() {
@@ -142,10 +190,7 @@ fn package(fixed: &Fixed<'_>, bytes: Vec<u8>) -> Result<Package> {
     Ok(Package {
         source: fixed.publisher.to_owned(),
         release: fixed.version.to_owned(),
-        url: fixed.url.to_owned(),
-        archive_sha256: digest,
-        license_kind: fixed.license_kind,
-        documents: vec![(fixed.license.to_owned(), license, DocumentRole::License)],
+        documents: vec![member(fixed.license.to_owned(), license)],
         fonts,
     })
 }
