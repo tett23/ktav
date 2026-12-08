@@ -18,6 +18,7 @@ mod compose_layout;
 pub mod compose_ttf;
 pub mod deflate;
 mod embedded_license;
+mod font_data;
 pub mod gzip;
 pub mod imports;
 mod library;

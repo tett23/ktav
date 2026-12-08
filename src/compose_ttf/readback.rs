@@ -11,8 +11,8 @@
 //! `KTAV_ADR0040_DUMP=<directory>` writes the text of every section.
 
 use super::*;
+use crate::font_data::{FontFile, Subtable, vertical_origin_y};
 use crate::{compose_identity, compose_layout::FaceGsub, probe, purpose};
-use read_fonts::{FileRef, tables::cmap::CmapIterLimits};
 use std::fmt::{Debug, Write as _};
 
 const FONTS: &str = concat!(
@@ -35,7 +35,7 @@ fn shown<T: Debug>(value: Result<T>) -> String {
     }
 }
 
-fn read<T>(value: std::result::Result<T, read_fonts::ReadError>) -> Result<T> {
+fn read<T>(value: std::result::Result<T, FontError>) -> Result<T> {
     value.map_err(read_error)
 }
 
@@ -50,11 +50,7 @@ fn probe_codepoints() -> BTreeSet<u32> {
 }
 
 fn face_count(bytes: &[u8]) -> u32 {
-    match FileRef::new(bytes) {
-        Ok(FileRef::Collection(collection)) => collection.len(),
-        Ok(FileRef::Font(_)) => 1,
-        Err(_) => 0,
-    }
+    FontFile::new(bytes).map_or(0, |file| file.len())
 }
 
 /// The sections of one font file, as (name, text).
@@ -95,43 +91,32 @@ fn readback_face(bytes: &[u8], face: u32) -> Vec<(&'static str, String)> {
         Err(_) => return vec![("open", "err".to_owned())],
     };
     let mut out = vec![("open", "ok".to_owned())];
-    let tag = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).is_some();
+    let tag = |tag: &[u8; 4]| font.has(tag);
     out.push((
         "tables",
-        font.table_directory()
-            .table_records()
-            .iter()
+        font.records()
             .map(|record| {
                 format!(
                     "{}:{}:{:?}",
-                    record.tag(),
-                    record.length(),
-                    font.table_data(record.tag()).map(|data| data.len())
+                    tag_text(&record.tag.0),
+                    record.length,
+                    font.table_data(&record.tag.0).map(|data| data.len())
                 )
             })
             .collect::<Vec<_>>()
             .join(" "),
     ));
-    out.push((
-        "version",
-        format!("{:08X}", font.table_directory().sfnt_version()),
-    ));
+    out.push(("version", format!("{:08X}", font.sfnt_version())));
     out.push((
         "head",
         shown(read(font.head()).map(|head| head.units_per_em())),
     ));
     out.push(("head_units", shown(head_units(&font))));
-    let glyphs = read(font.maxp()).map(|maxp| u32::from(maxp.num_glyphs()));
+    let glyphs = read(font.num_glyphs());
     out.push(("maxp", shown(glyphs.clone())));
     out.push((
         "hhea",
-        shown(read(font.hhea()).map(|hhea| {
-            (
-                hhea.ascender().to_i16(),
-                hhea.descender().to_i16(),
-                hhea.line_gap().to_i16(),
-            )
-        })),
+        shown(read(font.hhea()).map(|hhea| (hhea.ascender(), hhea.descender(), hhea.line_gap()))),
     ));
     out.push(("os2", format!("{:?}", purpose::metrics(bytes, face))));
     out.push(("os2_read", shown(read(font.os2()).map(|_| ()))));
@@ -163,7 +148,7 @@ fn readback_face(bytes: &[u8], face: u32) -> Vec<(&'static str, String)> {
             "vorg",
             shown(read(font.vorg()).map(|vorg| {
                 ids()
-                    .map(|id| vorg.vertical_origin_y(id).to_string())
+                    .map(|id| vertical_origin_y(&vorg, id).to_string())
                     .collect::<Vec<_>>()
                     .join(" ")
             })),
@@ -257,22 +242,21 @@ fn readback_cmap(font: &FontRef<'_>) -> Vec<(&'static str, String)> {
     let mut out = vec![("cmap", "ok".to_owned())];
     let mut codepoints = probe_codepoints();
     let records = cmap
-        .encoding_records()
-        .iter()
+        .records()
         .map(|record| {
-            let subtable = record.subtable(cmap.offset_data());
+            let subtable = record.subtable();
             if let Ok(subtable) = &subtable {
                 codepoints.extend(
                     subtable
-                        .iter_with_limits(CmapIterLimits::default())
+                        .pairs(u32::from(char::MAX), u32::from(u16::MAX))
                         .take(5000)
                         .map(|(codepoint, _)| codepoint),
                 );
             }
             format!(
                 "{}/{}:{}",
-                record.platform_id() as u16,
-                record.encoding_id(),
+                record.platform_id,
+                record.encoding_id,
                 match subtable {
                     Ok(subtable) => format!("{}", subtable_format(&subtable)),
                     Err(_) => "err".to_owned(),
@@ -315,19 +299,8 @@ fn readback_cmap(font: &FontRef<'_>) -> Vec<(&'static str, String)> {
     out
 }
 
-fn subtable_format(subtable: &CmapSubtable<'_>) -> u16 {
-    match subtable {
-        CmapSubtable::Format0(_) => 0,
-        CmapSubtable::Format2(_) => 2,
-        CmapSubtable::Format4(_) => 4,
-        CmapSubtable::Format6(_) => 6,
-        CmapSubtable::Format8(_) => 8,
-        CmapSubtable::Format10(_) => 10,
-        CmapSubtable::Format12(_) => 12,
-        CmapSubtable::Format13(_) => 13,
-        CmapSubtable::Format14(_) => 14,
-        _ => u16::MAX,
-    }
+fn subtable_format(subtable: &Subtable<'_>) -> u16 {
+    subtable.format()
 }
 
 fn readback_names(font: &FontRef<'_>) -> String {
@@ -338,18 +311,18 @@ fn readback_names(font: &FontRef<'_>) -> String {
     let mut text = format!(
         "version {} tags {:?}\n",
         names.version(),
-        names.lang_tag_record().map(|tags| tags.len())
+        (names.version() >= 1).then(|| names.lang_tags().count())
     );
-    for record in names.name_record() {
+    for record in names.records() {
         let _ = writeln!(
             text,
             "{}/{}/{}/{}: {}",
-            record.platform_id(),
-            record.encoding_id(),
-            record.language_id(),
-            record.name_id().to_u16(),
-            match read(record.string(names.string_data())) {
-                Ok(string) => format!("{:?}", string.to_string()),
+            record.platform_id,
+            record.encoding_id,
+            record.language_id,
+            record.name_id,
+            match read(names.string(&record)) {
+                Ok(string) => format!("{string:?}"),
                 Err(error) => code(&error),
             }
         );

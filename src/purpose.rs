@@ -251,9 +251,10 @@ pub(crate) fn embedding_restriction(
 }
 
 pub(crate) fn metrics(bytes: &[u8], face: u32) -> Option<(u16, u16)> {
-    use read_fonts::{FontRef, TableProvider};
-
-    let table = FontRef::from_index(bytes, face).ok()?.os2().ok()?;
+    let table = crate::font_data::Face::from_index(bytes, face)
+        .ok()?
+        .os2()
+        .ok()?;
     (table.version() != u16::MAX).then(|| (table.version(), table.fs_type()))
 }
 

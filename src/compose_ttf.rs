@@ -10,17 +10,15 @@ use crate::compose_layout::{
     self, AdvanceBox, Block, BuiltLookups, FaceGsub, GsubPlan, Kanji, LayoutGlyph, Measure, Origin,
     Region,
 };
-use crate::{Error, LicenseKind, Result};
-use read_fonts::{
-    FontRef, TableProvider,
-    tables::{
-        cmap::{CmapIterLimits, CmapSubtable},
-        glyf::{Anchor, CompositeGlyphFlags, Glyph, SimpleGlyphFlags},
-        gsub::{SingleSubst, SubstitutionSubtables},
-        loca::LocaGlyph,
+use crate::font_data::{
+    Face as FontRef, FontError, GlyphId, LocaGlyph, coverage_glyphs, non_null,
+    sofel::{
+        ReadError, glyf as glyf_flags,
+        gsub::{self, SubstSubtable},
     },
-    types::{GlyphId, Tag},
+    tag_text,
 };
+use crate::{Error, LicenseKind, Result};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -45,7 +43,7 @@ pub fn allocate(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocatio
     let mut characters = BTreeSet::new();
     let mut emoji_characters = BTreeSet::new();
     for source in sources {
-        let read_error = |error: read_fonts::ReadError| {
+        let read_error = |error: FontError| {
             crate::library::edition_error(
                 source.font,
                 Error::new("invalid_composition_font", error.to_string()),
@@ -129,14 +127,16 @@ pub fn allocate(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocatio
 /// Macintosh Roman subtable.
 fn best_unicode_characters(
     font: &FontRef<'_>,
-) -> std::result::Result<Option<BTreeSet<char>>, read_fonts::ReadError> {
+) -> std::result::Result<Option<BTreeSet<char>>, FontError> {
     let cmap = font.cmap()?;
+    let glyph_count = font.num_glyphs().unwrap_or(u32::from(u16::MAX));
     Ok(cmap
         .best_subtable()
-        .filter(|(_, record, _)| !record.is_symbol() && !record.is_mac_roman())
-        .map(|(_, _, table)| {
+        .filter(|(record, _)| !record.is_symbol() && !record.is_mac_roman())
+        .map(|(_, table)| {
             table
-                .iter_with_limits(CmapIterLimits::default_for_font(font))
+                .pairs(u32::from(char::MAX), glyph_count)
+                .into_iter()
                 .filter(|&(_, id)| id != GlyphId::NOTDEF)
                 .filter_map(|(point, _)| char::from_u32(point))
                 .collect()
@@ -259,7 +259,7 @@ fn build_composite(
         .transpose()?;
     let cff = faces
         .values()
-        .any(|font| font.table_data(Tag::new(b"CFF ")).is_some());
+        .any(|font| font.table_data(b"CFF ").is_some());
     // ADR 0035, ADR 0036: the GSUB features of the faces other than the
     // emoji face. A face without GSUB has no lookups.
     let carried_faces: BTreeMap<&str, FaceGsub> = faces
@@ -425,7 +425,7 @@ fn build_composite(
     )?];
     let classes_needed = faces
         .values()
-        .any(|font| font.table_data(Tag::new(b"GDEF")).is_some());
+        .any(|font| font.table_data(b"GDEF").is_some());
     closure_jobs(&mut jobs, &faces, &carried_faces, classes_needed)?;
     if let Some((_, face, layout)) = &emoji
         && classes_needed
@@ -701,7 +701,7 @@ fn layout_tables(
             .map_err(read_error)?
             .advance(id)
             .ok_or_else(|| missing_glyph(id))?;
-        let ascender = font.hhea().map_err(read_error)?.ascender().to_i16();
+        let ascender = font.hhea().map_err(read_error)?.ascender();
         let (vertical_advance, vertical_origin) = source_vertical_metrics(
             font,
             id,
@@ -720,7 +720,7 @@ fn layout_tables(
     };
     let point_x = |glyph: &LayoutGlyph, point: u16| -> Result<f64> {
         let (font, id) = source(glyph);
-        if cff || font.table_data(Tag::new(b"glyf")).is_none() {
+        if cff || font.table_data(b"glyf").is_none() {
             return Err(unsupported(
                 "GDEF has a caret at a contour point, which needs TrueType outlines.",
             ));
@@ -756,8 +756,7 @@ fn layout_tables(
 /// The highest y of a source glyph, as `copy_glyph` measures it for the
 /// vertical origin.
 fn source_y_max(font: &FontRef<'_>, id: GlyphId, cff: bool) -> Result<f64> {
-    let outlines = font.table_data(Tag::new(b"glyf")).is_some()
-        || font.table_data(Tag::new(b"CFF ")).is_some();
+    let outlines = font.table_data(b"glyf").is_some() || font.table_data(b"CFF ").is_some();
     if !cff && outlines {
         return Ok(expanded_outline(font, id, 0, &mut u32::from(u16::MAX))?
             .points
@@ -766,10 +765,7 @@ fn source_y_max(font: &FontRef<'_>, id: GlyphId, cff: bool) -> Result<f64> {
             .reduce(f64::max)
             .unwrap_or(0.0));
     }
-    if outlines
-        && font.table_data(Tag::new(b"vmtx")).is_some()
-        && font.table_data(Tag::new(b"VORG")).is_none()
-    {
+    if outlines && font.table_data(b"vmtx").is_some() && font.table_data(b"VORG").is_none() {
         return Ok(compose_cff::outline(font, id, Transform::IDENTITY)?
             .bounds
             .map_or(0.0, |bounds| f64::from(bounds[3])));
@@ -1122,7 +1118,7 @@ fn validate_output(
     report: &PreflightReport,
 ) -> Result<()> {
     let font = FontRef::new(bytes).map_err(read_error)?;
-    let count = u32::from(font.maxp().map_err(read_error)?.num_glyphs());
+    let count = font.num_glyphs().map_err(read_error)?;
     let cmap = font.cmap().map_err(read_error)?;
     for allocation in allocations {
         if !cmap
@@ -1151,17 +1147,11 @@ fn validate_output(
     }
 
     let names = font.name().map_err(read_error)?;
-    for record in names.name_record() {
-        if !matches!(
-            record.name_id().to_u16(),
-            1 | 3 | 4 | 6 | 16 | 18 | 20 | 21 | 25
-        ) {
+    for record in names.records() {
+        if !matches!(record.name_id, 1 | 3 | 4 | 6 | 16 | 18 | 20 | 21 | 25) {
             continue;
         }
-        let name = record
-            .string(names.string_data())
-            .map_err(read_error)?
-            .to_string();
+        let name = names.string(&record).map_err(read_error)?;
         let words: BTreeSet<_> = name_words(&name).collect();
         for face in &report.fonts {
             if let Some(reserved) = face
@@ -1212,9 +1202,9 @@ fn order_allocations(allocations: &[Allocation]) -> Result<Vec<Allocation>> {
 fn open_face<'a>(source: &Source<'a>, emoji: bool) -> Result<FontRef<'a>> {
     let font = FontRef::from_index(source.bytes, source.font.face).map_err(read_error)?;
     let mut seen = BTreeSet::new();
-    for table in font.table_directory().table_records() {
-        let tag = table.tag();
-        let raw_tag = tag.to_be_bytes();
+    for table in font.records() {
+        let raw_tag = table.tag.0;
+        let tag = tag_text(&raw_tag);
         if compose_color::MONOCHROME_TABLES.contains(&raw_tag) {
             return Err(unsupported(format!(
                 "Face {} has the monochrome bitmap table {tag}, which composite fonts do not carry.",
@@ -1259,8 +1249,8 @@ fn open_face<'a>(source: &Source<'a>, emoji: bool) -> Result<FontRef<'a>> {
             return Err(unsupported(format!(
                 "Face {} has a {} table without a {} table.",
                 source.font.id,
-                Tag::new(present),
-                Tag::new(missing)
+                tag_text(present),
+                tag_text(missing)
             )));
         }
     }
@@ -1274,9 +1264,9 @@ fn open_face<'a>(source: &Source<'a>, emoji: bool) -> Result<FontRef<'a>> {
         )));
     }
     let cmap = font.cmap().map_err(read_error)?;
-    for encoding in cmap.encoding_records() {
-        let subtable = encoding.subtable(cmap.offset_data()).map_err(read_error)?;
-        if !emoji && matches!(subtable, CmapSubtable::Format14(_)) {
+    for encoding in cmap.records() {
+        let subtable = encoding.subtable().map_err(read_error)?;
+        if !emoji && subtable.format() == 14 {
             return Err(unsupported(
                 "Unicode variation sequence mappings require a different backend.",
             ));
@@ -1355,7 +1345,7 @@ fn copy_glyph(
     cff: bool,
 ) -> Result<CopiedGlyph> {
     let source_units = head_units(font)?;
-    let source_ascender = font.hhea().map_err(read_error)?.ascender().to_i16();
+    let source_ascender = font.hhea().map_err(read_error)?.ascender();
     let Placed {
         transform,
         ratios,
@@ -1365,8 +1355,7 @@ fn copy_glyph(
     } = placed(font, target_units, adjustment, vertical_orientation)?;
     let x_offset = transform.x_offset;
     // A bitmap face of ADR 0032 may have no outlines; its glyphs are empty.
-    let outlines = font.table_data(Tag::new(b"glyf")).is_some()
-        || font.table_data(Tag::new(b"CFF ")).is_some();
+    let outlines = font.table_data(b"glyf").is_some() || font.table_data(b"CFF ").is_some();
     let source_outline = if cff || !outlines {
         None
     } else {
@@ -1374,9 +1363,7 @@ fn copy_glyph(
     };
     let y_max = source_outline.as_ref().map_or_else(
         || -> Result<f64> {
-            if outlines
-                && font.table_data(Tag::new(b"vmtx")).is_some()
-                && font.table_data(Tag::new(b"VORG")).is_none()
+            if outlines && font.table_data(b"vmtx").is_some() && font.table_data(b"VORG").is_none()
             {
                 Ok(compose_cff::outline(font, id, Transform::IDENTITY)?
                     .bounds
@@ -1471,7 +1458,7 @@ fn placed(
     vertical_orientation: bool,
 ) -> Result<Placed> {
     let source_units = head_units(font)?;
-    let source_ascender = font.hhea().map_err(read_error)?.ascender().to_i16();
+    let source_ascender = font.hhea().map_err(read_error)?.ascender();
     let ratios = adjustment
         .map(|value| {
             (
@@ -1526,13 +1513,16 @@ fn source_vertical_metrics(
 ) -> Result<(u16, f64)> {
     let mut advance = source_units;
     let mut origin = f64::from(source_ascender);
-    if font.table_data(Tag::new(b"vmtx")).is_some() {
+    if font.table_data(b"vmtx").is_some() {
         let vmtx = font.vmtx().map_err(read_error)?;
         advance = vmtx.advance(id).ok_or_else(|| missing_glyph(id))?;
         origin = y_max + f64::from(vmtx.side_bearing(id).ok_or_else(|| missing_glyph(id))?);
     }
-    if font.table_data(Tag::new(b"VORG")).is_some() {
-        origin = f64::from(font.vorg().map_err(read_error)?.vertical_origin_y(id));
+    if font.table_data(b"VORG").is_some() {
+        origin = f64::from(crate::font_data::vertical_origin_y(
+            &font.vorg().map_err(read_error)?,
+            id,
+        ));
     }
     Ok((advance, origin))
 }
@@ -1576,107 +1566,101 @@ fn expanded_outline(
     *remaining = remaining
         .checked_sub(1)
         .ok_or_else(|| unsupported("A TrueType glyph exceeds the expanded component limit."))?;
-    if id.to_u32() >= u32::from(font.maxp().map_err(read_error)?.num_glyphs()) {
+    if id.to_u32() >= font.num_glyphs().map_err(read_error)? {
         return Err(missing_glyph(id));
     }
     let glyf = font.glyf().map_err(read_error)?;
-    let loca = font.loca(None).map_err(read_error)?;
-    match loca.get(id, &glyf).ok_or_else(|| missing_glyph(id))? {
-        LocaGlyph::Empty => Ok(RawOutline::default()),
-        LocaGlyph::Glyph(Glyph::Simple(glyph)) => {
-            let ends: Vec<_> = glyph
-                .end_pts_of_contours()
-                .iter()
-                .map(|end| end.get())
-                .collect();
-            let count = ends.last().map_or(0, |end| usize::from(*end) + 1);
-            if ends.windows(2).any(|pair| pair[0] >= pair[1]) {
-                return Err(missing_glyph(id));
-            }
-            let points = glyph
-                .points()
-                .map(|point| {
-                    if point.cubic {
-                        return Err(unsupported("This glyph has cubic TrueType points."));
-                    }
-                    Ok((f64::from(point.x), f64::from(point.y), point.on_curve))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            if points.len() != count {
-                return Err(missing_glyph(id));
-            }
-            let overlap = glyph
-                .glyph_data()
-                .first()
-                .is_some_and(|flags| flags & SimpleGlyphFlags::OVERLAP_SIMPLE.bits() != 0);
-            Ok(RawOutline {
-                points,
-                ends,
-                overlap,
+    let glyph = match glyf.get(id).ok_or_else(|| missing_glyph(id))? {
+        LocaGlyph::Empty => return Ok(RawOutline::default()),
+        LocaGlyph::Glyph(glyph) => glyph,
+    };
+    if glyph.number_of_contours() >= 0 {
+        let glyph = glyph.simple().map_err(|_| missing_glyph(id))?;
+        let ends: Vec<u16> = glyph.end_points().collect();
+        let count = ends.last().map_or(0, |end| usize::from(*end) + 1);
+        if ends.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(missing_glyph(id));
+        }
+        // The coordinates wrap at 16 bits, as read-fonts read them.
+        let points = glyph
+            .points(true)
+            .map(|point| {
+                if point.cubic {
+                    return Err(unsupported("This glyph has cubic TrueType points."));
+                }
+                Ok((
+                    f64::from(point.x as i16),
+                    f64::from(point.y as i16),
+                    point.on_curve,
+                ))
             })
+            .collect::<Result<Vec<_>>>()?;
+        if points.len() != count {
+            return Err(missing_glyph(id));
         }
-        LocaGlyph::Glyph(Glyph::Composite(glyph)) => {
-            let mut outline = RawOutline::default();
-            let mut complete = false;
-            for component in glyph.components() {
-                let mut child = expanded_outline(font, component.glyph, depth + 1, remaining)?;
-                let t = component.transform;
-                let xy = |x, y| {
-                    (
-                        x * f64::from(t.xx.to_f32()) + y * f64::from(t.xy.to_f32()),
-                        x * f64::from(t.yx.to_f32()) + y * f64::from(t.yy.to_f32()),
-                    )
-                };
-                for (x, y, _) in &mut child.points {
-                    (*x, *y) = xy(*x, *y);
-                }
-                let flags = component.flags;
-                let (dx, dy) = match component.anchor {
-                    Anchor::Offset { x, y } => {
-                        let (x, y) = (f64::from(x), f64::from(y));
-                        if flags.contains(CompositeGlyphFlags::SCALED_COMPONENT_OFFSET) {
-                            xy(x, y)
-                        } else {
-                            (x, y)
-                        }
-                    }
-                    Anchor::Point { base, component } => {
-                        let (x1, y1, _) = *outline
-                            .points
-                            .get(usize::from(base))
-                            .ok_or_else(|| missing_glyph(id))?;
-                        let (x2, y2, _) = *child
-                            .points
-                            .get(usize::from(component))
-                            .ok_or_else(|| missing_glyph(id))?;
-                        (x1 - x2, y1 - y2)
-                    }
-                };
-                if outline.points.len() + child.points.len() > usize::from(u16::MAX) {
-                    return Err(unsupported(
-                        "An expanded glyph exceeds the TrueType point limit.",
-                    ));
-                }
-                let start = outline.points.len() as u16;
-                outline
-                    .ends
-                    .extend(child.ends.into_iter().map(|end| end + start));
-                outline.points.extend(
-                    child
-                        .points
-                        .into_iter()
-                        .map(|(x, y, on)| (x + dx, y + dy, on)),
-                );
-                outline.overlap |=
-                    child.overlap || flags.contains(CompositeGlyphFlags::OVERLAP_COMPOUND);
-                complete = !flags.contains(CompositeGlyphFlags::MORE_COMPONENTS);
-            }
-            if !complete {
-                return Err(missing_glyph(id));
-            }
-            Ok(outline)
-        }
+        return Ok(RawOutline {
+            points,
+            ends,
+            overlap: glyph.overlap(),
+        });
     }
+    let mut outline = RawOutline::default();
+    let mut complete = false;
+    for component in glyph.components(true).map_while(|component| component.ok()) {
+        let mut child =
+            expanded_outline(font, GlyphId::new(component.glyph.0), depth + 1, remaining)?;
+        let f2dot14 = |value: i16| f64::from(value) / 16384.0;
+        let (xx, yx, xy, yy) = (
+            f2dot14(component.xx),
+            f2dot14(component.yx),
+            f2dot14(component.xy),
+            f2dot14(component.yy),
+        );
+        let transform = |x: f64, y: f64| (x * xx + y * xy, x * yx + y * yy);
+        for (x, y, _) in &mut child.points {
+            (*x, *y) = transform(*x, *y);
+        }
+        let flags = component.flags;
+        let (dx, dy) = if component.args_are_xy() {
+            let (x, y) = (f64::from(component.arg1), f64::from(component.arg2));
+            if flags & glyf_flags::SCALED_COMPONENT_OFFSET != 0 {
+                transform(x, y)
+            } else {
+                (x, y)
+            }
+        } else {
+            let (x1, y1, _) = *outline
+                .points
+                .get(component.arg1 as usize)
+                .ok_or_else(|| missing_glyph(id))?;
+            let (x2, y2, _) = *child
+                .points
+                .get(component.arg2 as usize)
+                .ok_or_else(|| missing_glyph(id))?;
+            (x1 - x2, y1 - y2)
+        };
+        if outline.points.len() + child.points.len() > usize::from(u16::MAX) {
+            return Err(unsupported(
+                "An expanded glyph exceeds the TrueType point limit.",
+            ));
+        }
+        let start = outline.points.len() as u16;
+        outline
+            .ends
+            .extend(child.ends.into_iter().map(|end| end + start));
+        outline.points.extend(
+            child
+                .points
+                .into_iter()
+                .map(|(x, y, on)| (x + dx, y + dy, on)),
+        );
+        outline.overlap |= child.overlap || flags & glyf_flags::OVERLAP_COMPOUND != 0;
+        complete = flags & glyf_flags::MORE_COMPONENTS == 0;
+    }
+    if !complete {
+        return Err(missing_glyph(id));
+    }
+    Ok(outline)
 }
 
 fn encode_outline(outline: RawOutline, transform: Transform) -> Result<(Vec<u8>, Option<Outline>)> {
@@ -1711,7 +1695,7 @@ fn encode_outline(outline: RawOutline, transform: Transform) -> Result<(Vec<u8>,
         (previous_x, previous_y) = (x, y);
     }
     if outline.overlap {
-        flags[0] |= SimpleGlyphFlags::OVERLAP_SIMPLE.bits();
+        flags[0] |= glyf_flags::OVERLAP_SIMPLE;
     }
     let bounds = bounds.unwrap();
     let mut data = contours.to_be_bytes().to_vec();
@@ -1740,17 +1724,15 @@ fn head_units(font: &FontRef<'_>) -> Result<u16> {
 }
 
 fn table_bytes<'a>(font: &FontRef<'a>, tag: &[u8; 4]) -> Result<&'a [u8]> {
-    let tag = Tag::new(tag);
     font.table_data(tag)
-        .map(|data| data.as_bytes())
-        .ok_or_else(|| unsupported(format!("Missing or truncated {tag} table.")))
+        .ok_or_else(|| unsupported(format!("Missing or truncated {} table.", tag_text(tag))))
 }
 
 fn unsupported(message: impl Into<String>) -> Error {
     Error::new("unsupported_composite_font", message)
 }
 
-fn read_error(error: read_fonts::ReadError) -> Error {
+fn read_error(error: FontError) -> Error {
     unsupported(error.to_string())
 }
 
@@ -1784,72 +1766,103 @@ impl VerticalSubstitutions {
 /// `ccmp`, which `EmojiLayout` reads.
 fn read_vertical_substitutions(font: &FontRef<'_>) -> Result<VerticalSubstitutions> {
     let mut sequences = BTreeMap::<[u8; 4], Vec<Vec<Substitution>>>::new();
-    if font.table_data(Tag::new(b"GSUB")).is_none() {
+    if font.table_data(b"GSUB").is_none() {
         return Ok(VerticalSubstitutions(sequences));
     }
     let bad_gsub = |error| unsupported(format!("Cannot preserve GSUB: {error}"));
-    let gsub = font.gsub().map_err(bad_gsub)?;
-    if gsub.feature_variations().is_some() {
+    let gsub = font
+        .gsub()
+        .map_err(|error| unsupported(format!("Cannot preserve GSUB: {error}")))?;
+    if gsub
+        .feature_variations_offset()
+        .is_some_and(|offset| offset != 0)
+    {
         return Err(unsupported("Cannot preserve GSUB feature variations."));
     }
-    let features = gsub.feature_list().map_err(bad_gsub)?;
-    let lookups = gsub.lookup_list().map_err(bad_gsub)?.lookups();
-    for record in features.feature_records() {
-        let tag = record.feature_tag();
-        if tag.to_be_bytes() == *b"ccmp" {
+    let features = gsub.feature_list().and_then(non_null).map_err(bad_gsub)?;
+    let lookups = gsub.lookup_list().and_then(non_null).map_err(bad_gsub)?;
+    for index in 0..features.len() {
+        let tag = features
+            .tag(index)
+            .ok_or(ReadError::OutOfBounds)
+            .map_err(bad_gsub)?
+            .0;
+        if tag == *b"ccmp" {
             continue;
         }
-        if !matches!(&tag.to_be_bytes(), b"vert" | b"vrt2") {
-            return Err(unsupported(format!("Cannot preserve GSUB feature {tag}.")));
+        if !matches!(&tag, b"vert" | b"vrt2") {
+            return Err(unsupported(format!(
+                "Cannot preserve GSUB feature {}.",
+                tag_text(&tag)
+            )));
         }
-        let feature = record.feature(features.offset_data()).map_err(bad_gsub)?;
+        let feature = features
+            .feature(index)
+            .and_then(non_null)
+            .map_err(bad_gsub)?;
         let mut sequence = Vec::new();
-        for index in feature.lookup_list_indices() {
-            let lookup = lookups.get(usize::from(index.get())).map_err(bad_gsub)?;
-            if lookup.lookup_flag().to_bits() != 0 {
+        for index in (0..feature.num_lookups()).filter_map(|i| feature.lookup_index(i)) {
+            let lookup = lookups
+                .lookup(usize::from(index))
+                .and_then(non_null)
+                .map_err(bad_gsub)?;
+            if lookup.flag() != 0 {
                 return Err(unsupported("Cannot preserve GSUB lookup flags."));
             }
-            let SubstitutionSubtables::Single(tables) = lookup.subtables().map_err(bad_gsub)?
-            else {
+            let count = lookup.num_subtables();
+            let single = match lookup.lookup_type() {
+                gsub::EXTENSION => count > 0 && gsub::effective_type(&lookup) == gsub::SINGLE,
+                kind => kind == gsub::SINGLE,
+            };
+            if !single {
                 return Err(unsupported(
                     "Cannot preserve a non-single vertical GSUB lookup.",
                 ));
-            };
+            }
             let mut rules = BTreeMap::new();
-            for table in tables.iter() {
-                match table.map_err(bad_gsub)? {
-                    SingleSubst::Format1(table) => {
-                        for glyph in table.coverage().map_err(bad_gsub)?.iter() {
-                            let output = glyph.to_u32() as u16;
-                            let output = output.wrapping_add_signed(table.delta_glyph_id());
+            for i in 0..count {
+                match gsub::subtable(&lookup, i).map_err(bad_gsub)? {
+                    SubstSubtable::SingleDelta {
+                        coverage,
+                        delta,
+                        mask: 0xFFFF,
+                    } => {
+                        for glyph in coverage_glyphs(&coverage) {
+                            let output = glyph.wrapping_add(delta as u16);
                             rules
-                                .entry(glyph)
-                                .or_insert(GlyphId::new(u32::from(output)));
+                                .entry(GlyphId::from(glyph))
+                                .or_insert(GlyphId::from(output));
                         }
                     }
-                    SingleSubst::Format2(table) => {
-                        let coverage = table.coverage().map_err(bad_gsub)?;
-                        let outputs = table.substitute_glyph_ids();
-                        if coverage.iter().count() != outputs.len() {
+                    SubstSubtable::SingleList {
+                        coverage,
+                        substitutes,
+                    } if substitutes.width() == 2 => {
+                        let coverage = coverage_glyphs(&coverage);
+                        if coverage.len() != substitutes.len() {
                             return Err(unsupported("Invalid GSUB coverage size."));
                         }
-                        for (glyph, output) in coverage.iter().zip(outputs) {
-                            rules.entry(glyph).or_insert_with(|| output.get().into());
+                        for (glyph, output) in coverage.into_iter().zip(substitutes.iter()) {
+                            rules
+                                .entry(GlyphId::from(glyph))
+                                .or_insert_with(|| GlyphId::new(output));
                         }
+                    }
+                    SubstSubtable::SingleDelta { .. } | SubstSubtable::SingleList { .. } => {
+                        return Err(unsupported(
+                            "Cannot preserve an extended vertical GSUB format.",
+                        ));
                     }
                     _ => {
                         return Err(unsupported(
-                            "Cannot preserve an extended vertical GSUB format.",
+                            "Cannot preserve a non-single vertical GSUB lookup.",
                         ));
                     }
                 }
             }
             sequence.push(rules);
         }
-        sequences
-            .entry(tag.to_be_bytes())
-            .or_default()
-            .push(sequence);
+        sequences.entry(tag).or_default().push(sequence);
     }
     Ok(VerticalSubstitutions(sequences))
 }
@@ -2029,9 +2042,8 @@ fn vertical_tables(primary: &FontRef<'_>, glyphs: &[CopiedGlyph]) -> Result<(Vec
     }
     let mut vhea = vec![0; 36];
     vhea[..4].copy_from_slice(&[0, 1, 0x10, 0]);
-    if let Some(input) = primary.table_data(Tag::new(b"vhea")) {
+    if let Some(input) = primary.table_data(b"vhea") {
         let source = input
-            .as_bytes()
             .get(4..10)
             .ok_or_else(|| unsupported("Incomplete vhea table."))?;
         vhea[4..10].copy_from_slice(source);

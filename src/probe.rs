@@ -1,9 +1,7 @@
 //! Inspect, validate, shape and render one font file (ADR 0033).
 
+use crate::font_data::{Cmap, Face, Names, Subtable};
 use crate::{Error, Result, sfnt};
-use read_fonts::tables::cmap::{Cmap, CmapSubtable};
-use read_fonts::tables::name::NameId;
-use read_fonts::{FontRef, TableProvider};
 use serde::Serialize;
 use sofel_color::{PaintOptions, Palette, Scratch as ColorScratch, scaled_glyph_extents};
 use sofel_font::inspect::{self as sofel_inspect, FaceError, FontInspection};
@@ -510,21 +508,17 @@ fn inspect_face(bytes: &[u8], inspection: &FontInspection<'_>, face: u32) -> Fac
         Err(FaceError::Unreadable(_) | FaceError::IndexOutOfRange) => None,
     };
     let (gsub, gpos) = layout.unzip();
-    let font = FontRef::from_index(bytes, face).ok();
+    let font = Face::from_index(bytes, face).ok();
     let names = font.as_ref().and_then(|font| font.name().ok());
-    let name = |pick: fn(&read_fonts::tables::name::Name<'_>) -> Option<String>| {
-        names.as_ref().and_then(pick)
-    };
+    let name = |pick: fn(&Names<'_>) -> Option<String>| names.as_ref().and_then(pick);
     let hhea = font.as_ref().and_then(|font| font.hhea().ok());
     let tables = font
         .as_ref()
         .map(|font| {
-            font.table_directory()
-                .table_records()
-                .iter()
+            font.records()
                 .map(|record| TableEntry {
-                    tag: record.tag().to_string(),
-                    length: record.length(),
+                    tag: record.tag.to_string(),
+                    length: record.length,
                 })
                 .collect::<Vec<_>>()
         })
@@ -540,19 +534,19 @@ fn inspect_face(bytes: &[u8], inspection: &FontInspection<'_>, face: u32) -> Fac
         face,
         family: name(sfnt::family_name),
         style: name(sfnt::style_name),
-        version: name(|names| sfnt::name(names, NameId::VERSION_STRING)),
-        postscript_name: name(|names| sfnt::name(names, NameId::POSTSCRIPT_NAME)),
+        version: name(|names| sfnt::name(names, sfnt::VERSION_STRING)),
+        postscript_name: name(|names| sfnt::name(names, sfnt::POSTSCRIPT_NAME)),
         units_per_em: font
             .as_ref()
             .and_then(|font| font.head().ok())
             .map(|head| head.units_per_em()),
         glyph_count: font
             .as_ref()
-            .and_then(|font| font.maxp().ok())
-            .map(|maxp| maxp.num_glyphs()),
-        ascender: hhea.as_ref().map(|hhea| hhea.ascender().to_i16()),
-        descender: hhea.as_ref().map(|hhea| hhea.descender().to_i16()),
-        line_gap: hhea.as_ref().map(|hhea| hhea.line_gap().to_i16()),
+            .and_then(|font| font.num_glyphs().ok())
+            .map(|count| count as u16),
+        ascender: hhea.as_ref().map(|hhea| hhea.ascender()),
+        descender: hhea.as_ref().map(|hhea| hhea.descender()),
+        line_gap: hhea.as_ref().map(|hhea| hhea.line_gap()),
         fs_type: font
             .as_ref()
             .and_then(|font| font.os2().ok())
@@ -566,14 +560,13 @@ fn inspect_face(bytes: &[u8], inspection: &FontInspection<'_>, face: u32) -> Fac
         axes: font
             .as_ref()
             .and_then(|font| font.fvar().ok())
-            .and_then(|fvar| fvar.axes().ok())
-            .map(|axes| {
-                axes.iter()
+            .map(|fvar| {
+                fvar.axes()
                     .map(|axis| Axis {
-                        tag: axis.axis_tag().to_string(),
-                        min: axis.min_value().to_f64(),
-                        default: axis.default_value().to_f64(),
-                        max: axis.max_value().to_f64(),
+                        tag: axis.tag.to_string(),
+                        min: fixed(axis.min.0),
+                        default: fixed(axis.default.0),
+                        max: fixed(axis.max.0),
                     })
                     .collect()
             })
@@ -589,28 +582,29 @@ const UNICODE_ENCODINGS: [(u16, u16); 7] =
     [(3, 10), (0, 6), (0, 4), (3, 1), (0, 3), (0, 1), (0, 0)];
 
 fn character_count(cmap: &Cmap<'_>) -> usize {
-    let records = cmap.encoding_records();
     UNICODE_ENCODINGS
         .iter()
         .find_map(|&(platform, encoding)| {
-            records
-                .iter()
-                .filter(|record| {
-                    record.platform_id() as u16 == platform && record.encoding_id() == encoding
-                })
-                .find_map(|record| record.subtable(cmap.offset_data()).ok())
+            cmap.records()
+                .filter(|record| record.platform_id == platform && record.encoding_id == encoding)
+                .find_map(|record| record.subtable().ok())
         })
         .map(|subtable| mapped_characters(&subtable))
         .unwrap_or(0)
 }
 
-fn mapped_characters(subtable: &CmapSubtable<'_>) -> usize {
+fn mapped_characters(subtable: &Subtable<'_>) -> usize {
     subtable
-        .iter()
-        .filter(|(_, glyph)| glyph.to_u32() != 0)
+        .pairs(u32::MAX, u32::MAX)
+        .into_iter()
         .map(|(codepoint, _)| codepoint)
         .collect::<BTreeSet<_>>()
         .len()
+}
+
+/// A 16.16 fixed-point number.
+fn fixed(bits: i32) -> f64 {
+    f64::from(bits) / 65536.0
 }
 
 fn layout(info: &sofel_inspect::LayoutInfo) -> Layout {

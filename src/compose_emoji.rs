@@ -1,18 +1,17 @@
 //! The emoji face's variation sequences and `ccmp` substitutions (ADR 0031).
 
-use crate::{Error, Result};
-use read_fonts::{
-    FontRef, TableProvider,
-    tables::{
-        cmap::CmapSubtable,
-        gsub::{
-            LigatureSubst, MultipleSubst, SingleSubst, SubstitutionChainContext,
-            SubstitutionSequenceContext, SubstitutionSubtables,
+use crate::font_data::{
+    Face as FontRef, FontError, GlyphId, coverage_glyphs, non_null,
+    sofel::{
+        ReadError,
+        gsub::{self, SubstSubtable},
+        layout::{
+            ChainedSequenceContext, ClassDef, Coverage, CoverageArray, GlyphArray, LayoutTable,
+            Lookup as LayoutLookup, LookupRecords, SequenceContext,
         },
-        layout::{ClassDef, CoverageTable, SequenceLookupRecord},
     },
-    types::{GlyphId, GlyphId16, Tag},
 };
+use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 const VS15: u32 = 0xFE0E;
@@ -22,36 +21,25 @@ const VS16: u32 = 0xFE0F;
 /// records, and records of selectors other than U+FE0E and U+FE0F.
 pub(crate) fn check_variation_sequences(font: &FontRef<'_>) -> Result<()> {
     let cmap = font.cmap().map_err(read_error)?;
-    for record in cmap.encoding_records() {
-        let CmapSubtable::Format14(table) =
-            record.subtable(cmap.offset_data()).map_err(read_error)?
-        else {
+    for record in cmap.records() {
+        let table = record.subtable().map_err(read_error)?;
+        if table.format() != 14 {
             continue;
-        };
-        for selector in table.var_selector() {
-            let value = selector.var_selector().to_u32();
-            let defaults = selector
-                .default_uvs(table.offset_data())
-                .transpose()
-                .map_err(read_error)?;
-            let mapped = selector
-                .non_default_uvs(table.offset_data())
-                .transpose()
-                .map_err(read_error)?;
-            if let Some(entry) = mapped
-                .as_ref()
-                .and_then(|mapped| mapped.uvs_mapping().first())
+        }
+        for selector in table.variation_selectors().map_err(read_error)? {
+            let value = selector.selector;
+            if let Some((character, _)) =
+                selector.mappings.as_ref().and_then(|mapped| mapped.first())
             {
                 return Err(unsupported(format!(
-                    "Cannot carry the non-default variation sequence U+{:04X} U+{value:04X} of the emoji face.",
-                    entry.unicode_value().to_u32()
+                    "Cannot carry the non-default variation sequence U+{character:04X} U+{value:04X} of the emoji face."
                 )));
             }
             if value != VS15 && value != VS16 {
-                let first = defaults
+                let first = selector
+                    .defaults
                     .as_ref()
-                    .and_then(|defaults| defaults.ranges().first())
-                    .map(|range| range.start_unicode_value().to_u32());
+                    .and_then(|defaults| defaults.first().copied());
                 return Err(unsupported(match first {
                     Some(character) => format!(
                         "Cannot carry the variation sequence U+{character:04X} U+{value:04X} of the emoji face."
@@ -139,46 +127,57 @@ pub(crate) struct EmojiLayout {
 
 impl EmojiLayout {
     pub(crate) fn read(font: &FontRef<'_>) -> Result<Self> {
-        if font.table_data(Tag::new(b"GSUB")).is_none() {
+        let Some(data) = font.table_data(b"GSUB") else {
             return Ok(Self::default());
-        }
-        let bad = |error| unsupported(format!("Cannot preserve GSUB: {error}"));
-        let gsub = font.gsub().map_err(bad)?;
-        if gsub.feature_variations().is_some() {
+        };
+        let bad = |error: ReadError| unsupported(format!("Cannot preserve GSUB: {error}"));
+        let gsub = LayoutTable::new(data).map_err(bad)?;
+        if gsub
+            .feature_variations_offset()
+            .is_some_and(|offset| offset != 0)
+        {
             return Err(unsupported("Cannot preserve GSUB feature variations."));
         }
-        let features = gsub.feature_list().map_err(bad)?;
+        let features = gsub.feature_list().and_then(non_null).map_err(bad)?;
         let mut feature = BTreeSet::new();
-        for record in features.feature_records() {
-            let tag = record.feature_tag();
-            match &tag.to_be_bytes() {
-                b"ccmp" => feature.extend(
-                    record
-                        .feature(features.offset_data())
-                        .map_err(bad)?
-                        .lookup_list_indices()
-                        .iter()
-                        .map(|index| index.get()),
-                ),
+        for index in 0..features.len() {
+            let tag = features
+                .tag(index)
+                .ok_or(ReadError::OutOfBounds)
+                .map_err(bad)?;
+            match &tag.0 {
+                b"ccmp" => {
+                    let record = features.feature(index).and_then(non_null).map_err(bad)?;
+                    feature
+                        .extend((0..record.num_lookups()).filter_map(|i| record.lookup_index(i)));
+                }
                 b"vert" | b"vrt2" => {}
-                _ => return Err(unsupported(format!("Cannot preserve GSUB feature {tag}."))),
+                _ => {
+                    return Err(unsupported(format!(
+                        "Cannot preserve GSUB feature {}.",
+                        crate::font_data::tag_text(&tag.0)
+                    )));
+                }
             }
         }
-        let list = gsub.lookup_list().map_err(bad)?.lookups();
+        let list = gsub.lookup_list().and_then(non_null).map_err(bad)?;
         let mut lookups = BTreeMap::new();
         let mut pending: Vec<u16> = feature.iter().copied().collect();
         while let Some(index) = pending.pop() {
             if lookups.contains_key(&index) {
                 continue;
             }
-            let lookup = list.get(usize::from(index)).map_err(bad)?;
-            let flag = lookup.lookup_flag().to_bits();
+            let lookup = list
+                .lookup(usize::from(index))
+                .and_then(non_null)
+                .map_err(bad)?;
+            let flag = lookup.flag();
             if flag != 0 {
                 return Err(unsupported(format!(
                     "Cannot preserve GSUB lookup flag 0x{flag:04X} of ccmp lookup {index}."
                 )));
             }
-            let parsed = read_lookup(lookup.subtables().map_err(bad)?, index)?;
+            let parsed = read_lookup(&lookup, index)?;
             if let SourceLookup::Context(rules) = &parsed {
                 pending.extend(
                     rules
@@ -359,8 +358,8 @@ impl EmojiLayout {
     }
 }
 
-fn read_lookup(subtables: SubstitutionSubtables<'_>, index: u16) -> Result<SourceLookup> {
-    let bad = |error| unsupported(format!("Cannot preserve GSUB: {error}"));
+fn read_lookup(lookup: &LayoutLookup<'_>, index: u16) -> Result<SourceLookup> {
+    let bad = |error: ReadError| unsupported(format!("Cannot preserve GSUB: {error}"));
     let wrong_type = |kind: u16| {
         unsupported(format!(
             "Cannot preserve GSUB lookup type {kind} of ccmp lookup {index}."
@@ -371,28 +370,51 @@ fn read_lookup(subtables: SubstitutionSubtables<'_>, index: u16) -> Result<Sourc
             "Cannot preserve a GSUB subtable format of ccmp lookup {index}."
         ))
     };
-    Ok(match subtables {
-        SubstitutionSubtables::Single(tables) => {
+    let count = lookup.num_subtables();
+    let kind = match lookup.lookup_type() {
+        gsub::EXTENSION if count == 0 => return Ok(SourceLookup::Context(Vec::new())),
+        gsub::EXTENSION => gsub::effective_type(lookup),
+        kind => kind,
+    };
+    match kind {
+        gsub::ALTERNATE => return Err(wrong_type(3)),
+        gsub::REVERSE_CHAIN_SINGLE => return Err(wrong_type(8)),
+        gsub::SINGLE | gsub::MULTIPLE | gsub::LIGATURE | gsub::CONTEXT | gsub::CHAIN_CONTEXT => {}
+        _ => return Err(bad(ReadError::InvalidValue)),
+    }
+    let subtables = (0..count)
+        .map(|i| {
+            let data = subtable_bytes(lookup, i).map_err(bad)?;
+            let table = gsub::subtable(lookup, i).map_err(bad)?;
+            Ok((format_of(data), table))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(match kind {
+        gsub::SINGLE => {
             let mut rules = BTreeMap::new();
-            for table in tables.iter() {
-                match table.map_err(bad)? {
-                    SingleSubst::Format1(table) => {
-                        for glyph in table.coverage().map_err(bad)?.iter() {
-                            let output =
-                                (glyph.to_u32() as u16).wrapping_add_signed(table.delta_glyph_id());
-                            rules.entry(glyph.to_u32() as u16).or_insert(output);
+            for (_, table) in subtables {
+                match table {
+                    SubstSubtable::SingleDelta {
+                        coverage,
+                        delta,
+                        mask: 0xFFFF,
+                    } => {
+                        for glyph in coverage_glyphs(&coverage) {
+                            rules
+                                .entry(glyph)
+                                .or_insert(glyph.wrapping_add(delta as u16));
                         }
                     }
-                    SingleSubst::Format2(table) => {
-                        let coverage = table.coverage().map_err(bad)?;
-                        let outputs = table.substitute_glyph_ids();
-                        if coverage.iter().count() != outputs.len() {
+                    SubstSubtable::SingleList {
+                        coverage,
+                        substitutes,
+                    } if substitutes.width() == 2 => {
+                        let coverage = coverage_glyphs(&coverage);
+                        if coverage.len() != substitutes.len() {
                             return Err(unsupported("Invalid GSUB coverage size."));
                         }
-                        for (glyph, output) in coverage.iter().zip(outputs) {
-                            rules
-                                .entry(glyph.to_u32() as u16)
-                                .or_insert(output.get().to_u16());
+                        for (glyph, output) in coverage.into_iter().zip(substitutes.iter()) {
+                            rules.entry(glyph).or_insert(output as u16);
                         }
                     }
                     _ => return Err(wrong_format()),
@@ -400,82 +422,137 @@ fn read_lookup(subtables: SubstitutionSubtables<'_>, index: u16) -> Result<Sourc
             }
             SourceLookup::Single(rules)
         }
-        SubstitutionSubtables::Multiple(tables) => {
+        gsub::MULTIPLE => {
             let mut rules = BTreeMap::new();
-            for table in tables.iter() {
-                let MultipleSubst::Format1(table) = table.map_err(bad)? else {
+            for (format, table) in subtables {
+                let SubstSubtable::Multiple {
+                    coverage,
+                    sequences,
+                } = table
+                else {
                     return Err(wrong_format());
                 };
-                let coverage = table.coverage().map_err(bad)?;
-                for (glyph, sequence) in coverage.iter().zip(table.sequences().iter()) {
-                    let sequence = sequence.map_err(bad)?;
-                    rules.entry(glyph.to_u32() as u16).or_insert_with(|| {
-                        sequence
-                            .substitute_glyph_ids()
-                            .iter()
-                            .map(|glyph| glyph.get().to_u16())
-                            .collect()
-                    });
+                if format != 1 {
+                    return Err(wrong_format());
+                }
+                for (i, glyph) in coverage_glyphs(&coverage)
+                    .into_iter()
+                    .enumerate()
+                    .take(sequences.len())
+                {
+                    let sequence = sequences.get(i).and_then(non_null).map_err(bad)?;
+                    rules
+                        .entry(glyph)
+                        .or_insert_with(|| glyphs(&sequence).collect());
                 }
             }
             SourceLookup::Multiple(rules)
         }
-        SubstitutionSubtables::Ligature(tables) => {
+        gsub::LIGATURE => {
             let mut rules: BTreeMap<u16, Vec<(Vec<u16>, u16)>> = BTreeMap::new();
-            for table in tables.iter() {
-                let LigatureSubst::Format1(table) = table.map_err(bad)? else {
+            for (format, table) in subtables {
+                let SubstSubtable::Ligature {
+                    coverage,
+                    ligature_sets,
+                } = table
+                else {
                     return Err(wrong_format());
                 };
-                let coverage = table.coverage().map_err(bad)?;
-                for (glyph, set) in coverage.iter().zip(table.ligature_sets().iter()) {
-                    let entries = rules.entry(glyph.to_u32() as u16).or_default();
-                    for ligature in set.map_err(bad)?.ligatures().iter() {
-                        let ligature = ligature.map_err(bad)?;
+                if format != 1 {
+                    return Err(wrong_format());
+                }
+                for (i, glyph) in coverage_glyphs(&coverage)
+                    .into_iter()
+                    .enumerate()
+                    .take(ligature_sets.len())
+                {
+                    let entries = rules.entry(glyph).or_default();
+                    let set = ligature_sets.get(i).and_then(non_null).map_err(bad)?;
+                    for j in 0..set.len() {
+                        let ligature = set.get(j).and_then(non_null).map_err(bad)?;
                         entries.push((
-                            ligature
-                                .component_glyph_ids()
-                                .iter()
-                                .map(|glyph| glyph.get().to_u16())
-                                .collect(),
-                            ligature.ligature_glyph().to_u16(),
+                            glyphs(&ligature.components).collect(),
+                            ligature.glyph.0 as u16,
                         ));
                     }
                 }
             }
             SourceLookup::Ligature(rules)
         }
-        SubstitutionSubtables::Contextual(tables) => SourceLookup::Context(
-            tables
-                .iter()
-                .map(|table| read_context(table.map_err(bad)?, index))
+        gsub::CONTEXT => SourceLookup::Context(
+            subtables
+                .into_iter()
+                .map(|(format, table)| match table {
+                    SubstSubtable::Context(table) if format <= 3 => read_context(table),
+                    _ => Err(wrong_format()),
+                })
                 .collect::<Result<Vec<_>>>()?
                 .into_iter()
                 .flatten()
                 .collect(),
         ),
-        SubstitutionSubtables::ChainContextual(tables) => SourceLookup::Context(
-            tables
-                .iter()
-                .map(|table| read_chain(table.map_err(bad)?, index))
+        _ => SourceLookup::Context(
+            subtables
+                .into_iter()
+                .map(|(format, table)| match table {
+                    SubstSubtable::ChainContext(table) if format <= 3 => read_chain(table),
+                    _ => Err(wrong_format()),
+                })
                 .collect::<Result<Vec<_>>>()?
                 .into_iter()
                 .flatten()
                 .collect(),
         ),
-        SubstitutionSubtables::EmptyExtension => SourceLookup::Context(Vec::new()),
-        SubstitutionSubtables::Alternate(_) => return Err(wrong_type(3)),
-        SubstitutionSubtables::Reverse(_) => return Err(wrong_type(8)),
     })
 }
 
-fn glyph_set(coverage: CoverageTable<'_>) -> BTreeSet<u16> {
-    coverage.iter().map(|glyph| glyph.to_u32() as u16).collect()
+/// The bytes of subtable `i`, after an extension.
+fn subtable_bytes<'a>(
+    lookup: &LayoutLookup<'a>,
+    i: usize,
+) -> std::result::Result<&'a [u8], ReadError> {
+    let data = lookup.subtable_data(i).ok_or(ReadError::OutOfBounds)?;
+    if lookup.lookup_type() != gsub::EXTENSION {
+        return Ok(data);
+    }
+    let offset = data
+        .get(4..8)
+        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        .ok_or(ReadError::Truncated {
+            needed: 8,
+            available: data.len(),
+        })?;
+    data.get(offset..).ok_or(ReadError::OutOfBounds)
 }
 
-fn records(records: &[SequenceLookupRecord]) -> Vec<(u16, u16)> {
-    records
-        .iter()
-        .map(|record| (record.sequence_index(), record.lookup_list_index()))
+fn format_of(data: &[u8]) -> u16 {
+    data.get(..2)
+        .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]))
+}
+
+fn glyphs<'a>(array: &GlyphArray<'a>) -> impl Iterator<Item = u16> + 'a {
+    array.iter().map(|glyph| glyph as u16)
+}
+
+fn glyph_set(coverage: &Coverage<'_>) -> BTreeSet<u16> {
+    coverage_glyphs(coverage).into_iter().collect()
+}
+
+fn records(records: &LookupRecords<'_>) -> Vec<(u16, u16)> {
+    (0..records.len())
+        .filter_map(|i| records.get(i))
+        .map(|record| (record.sequence_index, record.lookup_index))
+        .collect()
+}
+
+fn coverage_sets(coverages: &CoverageArray<'_>) -> std::result::Result<Vec<Members>, ReadError> {
+    (0..coverages.len())
+        .map(|i| {
+            coverages
+                .get(i)
+                .and_then(non_null)
+                .map(|coverage| Members::Only(glyph_set(&coverage)))
+        })
         .collect()
 }
 
@@ -486,13 +563,10 @@ struct Classes {
 }
 
 impl Classes {
-    fn read(table: ClassDef<'_>) -> Self {
+    fn read(table: &ClassDef<'_>) -> Self {
         let mut members: BTreeMap<u16, BTreeSet<u16>> = BTreeMap::new();
-        for (glyph, class) in table.iter().filter(|(_, class)| *class != 0) {
-            members
-                .entry(class as u16)
-                .or_default()
-                .insert(glyph.to_u32() as u16);
+        for (glyph, class) in class_entries(table).filter(|(_, class)| *class != 0) {
+            members.entry(class).or_default().insert(glyph);
         }
         let assigned = members.values().flatten().copied().collect();
         Self { members, assigned }
@@ -514,167 +588,166 @@ impl Classes {
     }
 }
 
-fn only(glyphs: impl IntoIterator<Item = GlyphId16>) -> Members {
-    Members::Only(glyphs.into_iter().map(GlyphId16::to_u16).collect())
+/// The glyphs and classes of a ClassDef, in table order.
+fn class_entries<'a>(table: &ClassDef<'a>) -> Box<dyn Iterator<Item = (u16, u16)> + 'a> {
+    let table = *table;
+    match table.format() {
+        1 => {
+            let start = table.start_glyph().0;
+            Box::new((0..table.num_records()).filter_map(move |i| {
+                Some((
+                    start.wrapping_add(i as u32) as u16,
+                    table.class_value(i)? as u16,
+                ))
+            }))
+        }
+        2 => Box::new((0..table.num_records()).flat_map(move |i| {
+            table.range(i).into_iter().flat_map(|(first, last, class)| {
+                (first.0 as u16..=last.0 as u16).map(move |glyph| (glyph, class as u16))
+            })
+        })),
+        _ => Box::new(std::iter::empty()),
+    }
 }
 
-fn read_context(table: SubstitutionSequenceContext<'_>, index: u16) -> Result<Vec<SourceRule>> {
-    let bad = |error| unsupported(format!("Cannot preserve GSUB: {error}"));
+fn only(glyphs: impl IntoIterator<Item = u16>) -> Members {
+    Members::Only(glyphs.into_iter().collect())
+}
+
+fn read_context(table: SequenceContext<'_>) -> Result<Vec<SourceRule>> {
+    let bad = |error: ReadError| unsupported(format!("Cannot preserve GSUB: {error}"));
     let mut rules = Vec::new();
     match table {
-        SubstitutionSequenceContext::Format1(table) => {
-            let coverage = table.coverage().map_err(bad)?;
-            for (first, set) in coverage.iter().zip(table.seq_rule_sets().iter()) {
-                let Some(set) = set.transpose().map_err(bad)? else {
+        SequenceContext::Glyphs {
+            coverage,
+            rule_sets,
+        } => {
+            for (i, first) in coverage_glyphs(&coverage)
+                .into_iter()
+                .enumerate()
+                .take(rule_sets.len())
+            {
+                let Some(set) = rule_sets.get(i).map_err(bad)? else {
                     continue;
                 };
-                for rule in set.seq_rules().iter() {
-                    let rule = rule.map_err(bad)?;
-                    let mut input = vec![Members::Only(BTreeSet::from([first.to_u32() as u16]))];
-                    input.extend(rule.input_sequence().iter().map(|g| only([g.get()])));
+                for j in 0..set.len() {
+                    let rule = set.get(j).and_then(non_null).map_err(bad)?;
+                    let mut input = vec![Members::Only(BTreeSet::from([first]))];
+                    input.extend(glyphs(&rule.input).map(|g| only([g])));
                     rules.push(SourceRule {
                         backtrack: Vec::new(),
                         input,
                         lookahead: Vec::new(),
-                        records: records(rule.seq_lookup_records()),
+                        records: records(&rule.lookups),
                     });
                 }
             }
         }
-        SubstitutionSequenceContext::Format2(table) => {
-            let coverage = glyph_set(table.coverage().map_err(bad)?);
-            let classes = Classes::read(table.class_def().map_err(bad)?);
-            for (class, set) in (0u16..).zip(table.class_seq_rule_sets().iter()) {
-                let Some(set) = set.transpose().map_err(bad)? else {
+        SequenceContext::Classes {
+            coverage,
+            class_def,
+            rule_sets,
+        } => {
+            let coverage = glyph_set(&coverage);
+            let classes = Classes::read(&class_def);
+            for (class, i) in (0u16..).zip(0..rule_sets.len()) {
+                let Some(set) = rule_sets.get(i).map_err(bad)? else {
                     continue;
                 };
-                for rule in set.class_seq_rules().iter() {
-                    let rule = rule.map_err(bad)?;
+                for j in 0..set.len() {
+                    let rule = set.get(j).and_then(non_null).map_err(bad)?;
                     let mut input = vec![classes.first(&coverage, class)];
-                    input.extend(rule.input_sequence().iter().map(|c| classes.of(c.get())));
+                    input.extend(glyphs(&rule.input).map(|c| classes.of(c)));
                     rules.push(SourceRule {
                         backtrack: Vec::new(),
                         input,
                         lookahead: Vec::new(),
-                        records: records(rule.seq_lookup_records()),
+                        records: records(&rule.lookups),
                     });
                 }
             }
         }
-        SubstitutionSequenceContext::Format3(table) => {
-            let input = table
-                .coverages()
-                .iter()
-                .map(|coverage| coverage.map(|c| Members::Only(glyph_set(c))))
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(bad)?;
+        SequenceContext::Coverages { coverages, lookups } => {
             rules.push(SourceRule {
                 backtrack: Vec::new(),
-                input,
+                input: coverage_sets(&coverages).map_err(bad)?,
                 lookahead: Vec::new(),
-                records: records(table.seq_lookup_records()),
+                records: records(&lookups),
             });
-        }
-        #[allow(unreachable_patterns)]
-        _ => {
-            return Err(unsupported(format!(
-                "Cannot preserve a GSUB subtable format of ccmp lookup {index}."
-            )));
         }
     }
     Ok(rules)
 }
 
-fn read_chain(table: SubstitutionChainContext<'_>, index: u16) -> Result<Vec<SourceRule>> {
-    let bad = |error| unsupported(format!("Cannot preserve GSUB: {error}"));
+fn read_chain(table: ChainedSequenceContext<'_>) -> Result<Vec<SourceRule>> {
+    let bad = |error: ReadError| unsupported(format!("Cannot preserve GSUB: {error}"));
     let mut rules = Vec::new();
     match table {
-        SubstitutionChainContext::Format1(table) => {
-            let coverage = table.coverage().map_err(bad)?;
-            for (first, set) in coverage.iter().zip(table.chained_seq_rule_sets().iter()) {
-                let Some(set) = set.transpose().map_err(bad)? else {
+        ChainedSequenceContext::Glyphs {
+            coverage,
+            rule_sets,
+        } => {
+            for (i, first) in coverage_glyphs(&coverage)
+                .into_iter()
+                .enumerate()
+                .take(rule_sets.len())
+            {
+                let Some(set) = rule_sets.get(i).map_err(bad)? else {
                     continue;
                 };
-                for rule in set.chained_seq_rules().iter() {
-                    let rule = rule.map_err(bad)?;
-                    let mut input = vec![Members::Only(BTreeSet::from([first.to_u32() as u16]))];
-                    input.extend(rule.input_sequence().iter().map(|g| only([g.get()])));
+                for j in 0..set.len() {
+                    let rule = set.get(j).and_then(non_null).map_err(bad)?;
+                    let mut input = vec![Members::Only(BTreeSet::from([first]))];
+                    input.extend(glyphs(&rule.input).map(|g| only([g])));
                     rules.push(SourceRule {
-                        backtrack: rule
-                            .backtrack_sequence()
-                            .iter()
-                            .map(|g| only([g.get()]))
-                            .collect(),
+                        backtrack: glyphs(&rule.backtrack).map(|g| only([g])).collect(),
                         input,
-                        lookahead: rule
-                            .lookahead_sequence()
-                            .iter()
-                            .map(|g| only([g.get()]))
-                            .collect(),
-                        records: records(rule.seq_lookup_records()),
+                        lookahead: glyphs(&rule.lookahead).map(|g| only([g])).collect(),
+                        records: records(&rule.lookups),
                     });
                 }
             }
         }
-        SubstitutionChainContext::Format2(table) => {
-            let coverage = glyph_set(table.coverage().map_err(bad)?);
-            let backtrack = Classes::read(table.backtrack_class_def().map_err(bad)?);
-            let input_classes = Classes::read(table.input_class_def().map_err(bad)?);
-            let lookahead = Classes::read(table.lookahead_class_def().map_err(bad)?);
-            for (class, set) in (0u16..).zip(table.chained_class_seq_rule_sets().iter()) {
-                let Some(set) = set.transpose().map_err(bad)? else {
+        ChainedSequenceContext::Classes {
+            coverage,
+            backtrack_class_def,
+            input_class_def,
+            lookahead_class_def,
+            rule_sets,
+        } => {
+            let coverage = glyph_set(&coverage);
+            let backtrack = Classes::read(&backtrack_class_def);
+            let input_classes = Classes::read(&input_class_def);
+            let lookahead = Classes::read(&lookahead_class_def);
+            for (class, i) in (0u16..).zip(0..rule_sets.len()) {
+                let Some(set) = rule_sets.get(i).map_err(bad)? else {
                     continue;
                 };
-                for rule in set.chained_class_seq_rules().iter() {
-                    let rule = rule.map_err(bad)?;
+                for j in 0..set.len() {
+                    let rule = set.get(j).and_then(non_null).map_err(bad)?;
                     let mut input = vec![input_classes.first(&coverage, class)];
-                    input.extend(
-                        rule.input_sequence()
-                            .iter()
-                            .map(|c| input_classes.of(c.get())),
-                    );
+                    input.extend(glyphs(&rule.input).map(|c| input_classes.of(c)));
                     rules.push(SourceRule {
-                        backtrack: rule
-                            .backtrack_sequence()
-                            .iter()
-                            .map(|c| backtrack.of(c.get()))
-                            .collect(),
+                        backtrack: glyphs(&rule.backtrack).map(|c| backtrack.of(c)).collect(),
                         input,
-                        lookahead: rule
-                            .lookahead_sequence()
-                            .iter()
-                            .map(|c| lookahead.of(c.get()))
-                            .collect(),
-                        records: records(rule.seq_lookup_records()),
+                        lookahead: glyphs(&rule.lookahead).map(|c| lookahead.of(c)).collect(),
+                        records: records(&rule.lookups),
                     });
                 }
             }
         }
-        SubstitutionChainContext::Format3(table) => {
-            let [backtrack, input, lookahead] = [
-                table.backtrack_coverages(),
-                table.input_coverages(),
-                table.lookahead_coverages(),
-            ]
-            .map(|coverages| {
-                coverages
-                    .iter()
-                    .map(|coverage| coverage.map(|c| Members::Only(glyph_set(c))))
-                    .collect::<std::result::Result<Vec<_>, _>>()
-                    .map_err(bad)
-            });
+        ChainedSequenceContext::Coverages {
+            backtrack,
+            input,
+            lookahead,
+            lookups,
+        } => {
             rules.push(SourceRule {
-                backtrack: backtrack?,
-                input: input?,
-                lookahead: lookahead?,
-                records: records(table.seq_lookup_records()),
+                backtrack: coverage_sets(&backtrack).map_err(bad)?,
+                input: coverage_sets(&input).map_err(bad)?,
+                lookahead: coverage_sets(&lookahead).map_err(bad)?,
+                records: records(&lookups),
             });
-        }
-        #[allow(unreachable_patterns)]
-        _ => {
-            return Err(unsupported(format!(
-                "Cannot preserve a GSUB subtable format of ccmp lookup {index}."
-            )));
         }
     }
     Ok(rules)
@@ -893,7 +966,7 @@ fn short(value: usize) -> Result<u16> {
         .map_err(|_| unsupported("The output GSUB exceeds its 16-bit offset limits."))
 }
 
-fn read_error(error: read_fonts::ReadError) -> Error {
+fn read_error(error: FontError) -> Error {
     unsupported(error.to_string())
 }
 

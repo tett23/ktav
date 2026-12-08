@@ -10,7 +10,7 @@ use super::{
     Written, read_layout, select, unsupported, write_layout,
 };
 use crate::compose_emoji::{self, ContextRule, Lookup, ReverseRule};
-use read_fonts::FontRef;
+use crate::font_data::Face as FontRef;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What the output `GSUB` carries for one region.

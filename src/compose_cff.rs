@@ -1,15 +1,14 @@
 //! Static CFF output for the composite font writer.
 
+use crate::font_data::{
+    Face as FontRef, GlyphId, LocaGlyph,
+    sofel::{
+        self,
+        cff::charstring::{Context, PathSink, Work, decode},
+        glyf as glyf_flags,
+    },
+};
 use crate::{Error, Result, compose_ttf::Transform};
-use read_fonts::{
-    FontRef, TableProvider,
-    ps::{cff::CffFontRef, charstring::CommandSink},
-    types::{Fixed, GlyphId, Tag},
-};
-use skrifa::{
-    instance::{LocationRef, Size},
-    outline::{DrawSettings, OutlineGlyphCollection, pen::PathElement},
-};
 
 /// Outline coordinates are transformed before conversion to Type 2 fixed point.
 pub(crate) struct CffGlyph {
@@ -27,49 +26,407 @@ enum Segment {
 /// Draw either CFF or TrueType in unhinted font units. The loader resolves
 /// TrueType components and implied on-curve points before this conversion.
 pub(crate) fn outline(font: &FontRef<'_>, id: GlyphId, transform: Transform) -> Result<CffGlyph> {
-    if let Some(cff) = font.table_data(Tag::new(b"CFF ")) {
+    if font.has(b"CFF ") {
         let em = font
             .head()
             .map_err(|error| draw_error(id, error))?
             .units_per_em();
-        let cff = CffFontRef::new_cff(cff.as_bytes(), 0, Some(i32::from(em)))
-            .map_err(|error| draw_error(id, error))?;
-        let fd = cff
-            .subfont_index(id)
-            .ok_or_else(|| draw_error(id, "missing CFF FDSelect entry"))?;
+        let cff = font.cff(em).map_err(|error| draw_error(id, error))?.0;
+        let glyph = sofel::GlyphId(id.to_u32());
         let subfont = cff
-            .subfont(fd, &[])
-            .map_err(|error| draw_error(id, error))?;
-        let matrix = cff.transform(&subfont, None);
-        let [xx, yx, xy, yy, dx, dy] = matrix.matrix.elements().map(fixed_value);
-        let scale = matrix.scale.map_or(1.0, |value| fixed_value(value) / 64.0);
-        let mut path = CffPath {
-            segments: Vec::new(),
-            point: |x, y| {
-                transform
-                    .point(
-                        (xx * x + xy * y + dx) * scale,
-                        (yx * x + yy * y + dy) * scale,
-                    )
-                    .into()
-            },
+            .subfont(glyph)
+            .ok_or_else(|| draw_error(id, "missing CFF FDSelect entry"))?;
+        let [xx, yx, xy, yy, dx, dy, scale] = font_matrix(
+            &cff,
+            subfont.fd,
+            (
+                subfont.matrix.m,
+                subfont.matrix.offset,
+                subfont.matrix.units_per_em,
+            ),
+            em,
+        );
+        let data = cff
+            .char_strings()
+            .ft_element(id.to_u32())
+            .ok_or_else(|| draw_error(id, "missing CFF charstring"))?;
+        let (global_subrs, global_subrs_sorted) = cff.global_subrs();
+        let top = cff.top_dict();
+        let private = &subfont.private;
+        let blend = cff.default_blend();
+        // The fields of sofel-outline's `cff.rs`, with `scale` 0x10000 so that
+        // the points are 16.16 font units (ADR 0040).
+        let context = Context {
+            version: cff.version(),
+            char_strings: cff.char_strings(),
+            charset: cff.charset(),
+            global_subrs,
+            global_subrs_sorted,
+            local_subrs: subfont.local_subrs,
+            local_subrs_sorted: cff.local_subrs_sorted(subfont.fd),
+            charstring_type: top.charstring_type,
+            default_width_x: private.default_width_x,
+            nominal_width_x: private.nominal_width_x,
+            max_stack: top.maxstack,
+            has_variations: cff
+                .variation_store()
+                .is_some_and(|store| store.data_count() != 0),
+            vsindex: private.vsindex,
+            blend: &blend,
+            random_seed: sofel::cff::ft::low32(private.initial_random_seed.cast_unsigned()),
+            scale: 0x10000,
         };
-        cff.evaluate_charstring(&subfont, id, &[], &mut path)
-            .map_err(|error| draw_error(id, error))?;
-        return cff_glyph(path.segments);
+        let mut path = CffPath::default();
+        decode(data, &context, &mut Work::default(), &mut path)
+            .map_err(|error| draw_error(id, format!("{error:?}")))?;
+        let point = |(x, y): (i32, i32)| -> [f64; 2] {
+            let (x, y) = (f64::from(x) / 65536.0, f64::from(y) / 65536.0);
+            transform
+                .point(
+                    (xx * x + xy * y + dx) * scale,
+                    (yx * x + yy * y + dy) * scale,
+                )
+                .into()
+        };
+        return cff_glyph(
+            path.finish()
+                .into_iter()
+                .map(|segment| match segment {
+                    RawSegment::Move(to) => Segment::Move(point(to)),
+                    RawSegment::Line(to) => Segment::Line(point(to)),
+                    RawSegment::Cubic(points) => Segment::Cubic(points.map(point)),
+                })
+                .collect(),
+        );
     }
-    let outlines = OutlineGlyphCollection::new(font);
-    let glyph = outlines
-        .get(id)
-        .ok_or_else(|| cff_error(format!("Cannot read outline for glyph {}.", id.to_u32())))?;
-    let mut path = Vec::new();
-    glyph
-        .draw(
-            DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
-            &mut path,
-        )
-        .map_err(|error| draw_error(id, error))?;
+    let mut outline = TrueTypeOutline::default();
+    // FreeType moves the outline by the first phantom point, so that the
+    // left side bearing of hmtx places it.
+    let shift = load_truetype(font, id, id, 0, &mut outline)?;
+    if shift != 0 {
+        for point in &mut outline.points {
+            point.0 = point.0.wrapping_sub(shift);
+        }
+    }
+    let path = truetype_path(&outline).ok_or_else(|| draw_error(id, "malformed outline"))?;
     to_cubic_path(path, |x, y| transform.point(x, y).into())
+}
+
+/// The FontMatrix of the glyph's subfont as factors on 16.16 font units:
+/// `xx`, `yx`, `xy`, `yy`, the translation, and the scale that the matrix's
+/// units per em give against `head` (FreeType's `cff_slot_load`).
+fn font_matrix(
+    cff: &sofel_font::Cff<'_>,
+    fd: u16,
+    (m, offset, units_per_em): ([i64; 4], (i64, i64), u64),
+    em: u16,
+) -> [f64; 7] {
+    let present = cff.top_dict().font_matrix.present
+        || cff
+            .font_dict(u32::from(fd))
+            .is_some_and(|dict| dict.font_matrix.present);
+    if !present {
+        return [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    }
+    let [xx, yx, xy, yy] = m.map(|value| value as f64 / 65536.0);
+    let scale = if units_per_em == u64::from(em) || units_per_em == 0 {
+        1.0
+    } else {
+        // Fixed::mul_div(64.0, em, units per em), in 26.6 per font unit.
+        let bits = ((64u64 << 16) * u64::from(em) + (units_per_em >> 1)) / units_per_em;
+        bits as f64 / 65536.0 / 64.0
+    };
+    [xx, yx, xy, yy, offset.0 as f64, offset.1 as f64, scale]
+}
+
+#[derive(Clone, Copy)]
+enum RawSegment {
+    Move((i32, i32)),
+    Line((i32, i32)),
+    Cubic([(i32, i32); 3]),
+}
+
+/// The segments of a charstring as the decoder sends them. The decoder
+/// closes each contour with a line to its start; the writer leaves that
+/// line out, as Type 2 closes contours itself.
+#[derive(Default)]
+struct CffPath {
+    segments: Vec<RawSegment>,
+    start: Option<(i32, i32)>,
+    open: bool,
+}
+
+impl CffPath {
+    fn begin(&mut self, from: (i32, i32)) {
+        if !self.open {
+            self.close();
+            self.segments.push(RawSegment::Move(from));
+            self.start = Some(from);
+            self.open = true;
+        }
+    }
+
+    fn close(&mut self) {
+        if let (Some(start), Some(RawSegment::Line(to))) = (self.start, self.segments.last())
+            && *to == start
+        {
+            self.segments.pop();
+        }
+        self.start = None;
+    }
+
+    fn finish(mut self) -> Vec<RawSegment> {
+        self.close();
+        self.segments
+    }
+}
+
+impl PathSink for CffPath {
+    fn move_to(&mut self) {
+        self.open = false;
+    }
+
+    fn line_to(&mut self, from: (i32, i32), to: (i32, i32)) {
+        self.begin(from);
+        self.segments.push(RawSegment::Line(to));
+    }
+
+    fn cubic_to(&mut self, from: (i32, i32), c1: (i32, i32), c2: (i32, i32), to: (i32, i32)) {
+        self.begin(from);
+        self.segments.push(RawSegment::Cubic([c1, c2, to]));
+    }
+}
+
+/// A TrueType outline in font units, loaded as FreeType loads an unscaled
+/// glyph: transformed component points are rounded to font units.
+/// `load_truetype` returns the x of the first phantom point: the glyph's
+/// xMin less its left side bearing, or that of a component with
+/// USE_MY_METRICS.
+#[derive(Default)]
+struct TrueTypeOutline {
+    points: Vec<(i32, i32)>,
+    /// 0 on curve, 1 quadratic off-curve, 2 cubic off-curve.
+    kinds: Vec<u8>,
+    ends: Vec<usize>,
+}
+
+fn fixed_mul(a: i32, b: i32) -> i32 {
+    let product = i64::from(a) * i64::from(b);
+    ((product + 0x8000 - i64::from(product < 0)) >> 16) as i32
+}
+
+fn load_truetype(
+    font: &FontRef<'_>,
+    root: GlyphId,
+    id: GlyphId,
+    depth: usize,
+    outline: &mut TrueTypeOutline,
+) -> Result<i32> {
+    if depth > 32 {
+        return Err(draw_error(root, "component chain too deep"));
+    }
+    let glyf = font.glyf().map_err(|error| draw_error(root, error))?;
+    if id.to_u32() >= font.num_glyphs().map_err(|error| draw_error(root, error))? {
+        return Err(cff_error(format!(
+            "Cannot read outline for glyph {}.",
+            root.to_u32()
+        )));
+    }
+    let side_bearing = font
+        .hmtx()
+        .ok()
+        .and_then(|hmtx| hmtx.side_bearing(id))
+        .map_or(0, i32::from);
+    let glyph = match glyf
+        .get(id)
+        .ok_or_else(|| draw_error(root, "malformed glyph"))?
+    {
+        LocaGlyph::Empty => return Ok(-side_bearing),
+        LocaGlyph::Glyph(glyph) => glyph,
+    };
+    let mut phantom = i32::from(glyph.x_min()) - side_bearing;
+    if glyph.number_of_contours() >= 0 {
+        let simple = glyph.simple().map_err(|error| draw_error(root, error))?;
+        let base = outline.points.len();
+        let start = outline.points.len();
+        for point in simple.points(true) {
+            outline
+                .points
+                .push((i32::from(point.x as i16), i32::from(point.y as i16)));
+            outline.kinds.push(if point.on_curve {
+                0
+            } else if point.cubic {
+                2
+            } else {
+                1
+            });
+        }
+        if outline.points.len() - start != simple.num_points() as usize {
+            return Err(draw_error(root, "malformed glyph"));
+        }
+        outline
+            .ends
+            .extend(simple.end_points().map(|end| base + usize::from(end)));
+        return Ok(phantom);
+    }
+    let point_base = outline.points.len();
+    for component in glyph.components(true).map_while(|component| component.ok()) {
+        let start = outline.points.len();
+        let child = load_truetype(
+            font,
+            root,
+            GlyphId::new(component.glyph.0),
+            depth + 1,
+            outline,
+        )?;
+        if component.flags & glyf_flags::USE_MY_METRICS != 0 {
+            phantom = child;
+        }
+        let [xx, yx, xy, yy] =
+            [component.xx, component.yx, component.xy, component.yy].map(|v| i32::from(v) * 4);
+        let have_transform = component.has_scale();
+        if have_transform {
+            for point in &mut outline.points[start..] {
+                let (x, y) = *point;
+                *point = (
+                    fixed_mul(x, xx).wrapping_add(fixed_mul(y, xy)),
+                    fixed_mul(x, yx).wrapping_add(fixed_mul(y, yy)),
+                );
+            }
+        }
+        let offset = if component.args_are_xy() {
+            let (mut x, mut y) = (component.arg1, component.arg2);
+            if have_transform
+                && component.flags
+                    & (glyf_flags::SCALED_COMPONENT_OFFSET | glyf_flags::UNSCALED_COMPONENT_OFFSET)
+                    == glyf_flags::SCALED_COMPONENT_OFFSET
+            {
+                let hypot = |a: i32, b: i32| {
+                    let (a, b) = (a.abs(), b.abs());
+                    if a > b {
+                        a + ((3 * b) >> 3)
+                    } else {
+                        b + ((3 * a) >> 3)
+                    }
+                };
+                x = fixed_mul(x, hypot(xx, xy));
+                y = fixed_mul(y, hypot(yy, yx));
+            }
+            (x, y)
+        } else {
+            let base = outline
+                .points
+                .get(point_base + component.arg1 as usize)
+                .copied()
+                .ok_or_else(|| draw_error(root, "invalid anchor point"))?;
+            let child = outline
+                .points
+                .get(start + component.arg2 as usize)
+                .copied()
+                .ok_or_else(|| draw_error(root, "invalid anchor point"))?;
+            (base.0.wrapping_sub(child.0), base.1.wrapping_sub(child.1))
+        };
+        if offset != (0, 0) {
+            for point in &mut outline.points[start..] {
+                *point = (
+                    point.0.wrapping_add(offset.0),
+                    point.1.wrapping_add(offset.1),
+                );
+            }
+        }
+    }
+    Ok(phantom)
+}
+
+/// The path of each contour as FreeType draws it: from the first on-curve
+/// point, or from the last point or the midpoint of the last and first ones,
+/// with implied on-curve points at the midpoints of off-curve pairs.
+fn truetype_path(outline: &TrueTypeOutline) -> Option<Vec<PathElement>> {
+    let mut path = Vec::new();
+    let mut base = 0;
+    for &end in &outline.ends {
+        if end < base || end >= outline.points.len() {
+            return None;
+        }
+        let contour: Vec<(f64, f64, u8)> = (base..=end)
+            .map(|index| {
+                let (x, y) = outline.points[index];
+                (f64::from(x), f64::from(y), outline.kinds[index])
+            })
+            .collect();
+        walk_contour(&contour, &mut path)?;
+        base = end + 1;
+    }
+    Some(path)
+}
+
+/// A path element in font units.
+#[derive(Clone, Copy)]
+enum PathElement {
+    MoveTo([f64; 2]),
+    LineTo([f64; 2]),
+    QuadTo([f64; 2], [f64; 2]),
+    CurveTo([f64; 2], [f64; 2], [f64; 2]),
+}
+
+fn walk_contour(points: &[(f64, f64, u8)], path: &mut Vec<PathElement>) -> Option<()> {
+    let len = points.len();
+    if len == 0 {
+        return Some(());
+    }
+    let midpoint =
+        |a: (f64, f64, u8), b: (f64, f64, u8)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, b.2);
+    let first = points[0];
+    let last = points[len - 1];
+    let (start, base, count) = match (first.2, last.2) {
+        (0, _) => (first, 1, len - 1),
+        (_, 0) => (last, 0, len - 1),
+        (2, 2) | (1, 1) => (midpoint(last, first), 0, len),
+        _ => return None,
+    };
+    path.push(PathElement::MoveTo([start.0, start.1]));
+    let mut pending = Vec::new();
+    for index in (base..base + count).map(|index| index % len) {
+        emit_point(points[index], &mut pending, path)?;
+    }
+    if !pending.is_empty() {
+        emit_point((start.0, start.1, 0), &mut pending, path)?;
+    }
+    Some(())
+}
+
+/// One point of a contour walk: a line to an on-curve point, or a curve
+/// once its off-curve points are known.
+fn emit_point(
+    point: (f64, f64, u8),
+    pending: &mut Vec<(f64, f64, u8)>,
+    path: &mut Vec<PathElement>,
+) -> Option<()> {
+    let xy = |point: (f64, f64, u8)| [point.0, point.1];
+    let midpoint = |a: (f64, f64, u8), b: (f64, f64, u8)| [(a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0];
+    match (pending.as_slice(), point.2) {
+        ([], 0) => path.push(PathElement::LineTo(xy(point))),
+        ([], _) => pending.push(point),
+        ([quad], 1) if quad.2 == 1 => {
+            path.push(PathElement::QuadTo(xy(*quad), midpoint(*quad, point)));
+            *pending = vec![point];
+        }
+        ([quad], 0) if quad.2 == 1 => {
+            path.push(PathElement::QuadTo(xy(*quad), xy(point)));
+            pending.clear();
+        }
+        ([cubic], 2) if cubic.2 == 2 => pending.push(point),
+        ([c0, c1], 2) => {
+            path.push(PathElement::CurveTo(xy(*c0), xy(*c1), midpoint(*c1, point)));
+            *pending = vec![point];
+        }
+        ([c0, c1], 0) => {
+            path.push(PathElement::CurveTo(xy(*c0), xy(*c1), xy(point)));
+            pending.clear();
+        }
+        _ => return None,
+    }
+    Some(())
 }
 
 impl CffGlyph {
@@ -88,65 +445,24 @@ pub(crate) fn empty() -> CffGlyph {
     }
 }
 
-fn fixed_value(value: Fixed) -> f64 {
-    f64::from(value.to_bits()) / 65536.0
-}
-
-struct CffPath<F> {
-    segments: Vec<Segment>,
-    point: F,
-}
-
-impl<F: Fn(f64, f64) -> [f64; 2]> CommandSink for CffPath<F> {
-    fn move_to(&mut self, x: Fixed, y: Fixed) {
-        self.segments
-            .push(Segment::Move((self.point)(fixed_value(x), fixed_value(y))));
-    }
-
-    fn line_to(&mut self, x: Fixed, y: Fixed) {
-        self.segments
-            .push(Segment::Line((self.point)(fixed_value(x), fixed_value(y))));
-    }
-
-    fn curve_to(&mut self, cx0: Fixed, cy0: Fixed, cx1: Fixed, cy1: Fixed, x: Fixed, y: Fixed) {
-        self.segments.push(Segment::Cubic(
-            [(cx0, cy0), (cx1, cy1), (x, y)]
-                .map(|(x, y)| (self.point)(fixed_value(x), fixed_value(y))),
-        ));
-    }
-
-    // Type 2 contours close implicitly at the next move or endchar.
-    fn close(&mut self) {}
-}
-
 fn draw_error(id: GlyphId, error: impl std::fmt::Display) -> Error {
     cff_error(format!("Cannot draw glyph {}: {error}", id.to_u32()))
 }
 
 fn to_cubic_path(path: Vec<PathElement>, map: impl Fn(f64, f64) -> [f64; 2]) -> Result<CffGlyph> {
-    let point = |x: f32, y: f32| map(f64::from(x), f64::from(y));
+    let point = |[x, y]: [f64; 2]| map(x, y);
     let mut current = [0.0, 0.0];
     let mut segments = Vec::new();
     for element in path {
         let segment = match element {
-            PathElement::MoveTo { x, y } => Segment::Move(point(x, y)),
-            PathElement::LineTo { x, y } => Segment::Line(point(x, y)),
-            PathElement::QuadTo { cx0, cy0, x, y } => {
-                let control = point(cx0, cy0);
-                let end = point(x, y);
+            PathElement::MoveTo(to) => Segment::Move(point(to)),
+            PathElement::LineTo(to) => Segment::Line(point(to)),
+            PathElement::QuadTo(control, to) => {
+                let control = point(control);
+                let end = point(to);
                 Segment::Cubic([two_thirds(current, control), two_thirds(end, control), end])
             }
-            PathElement::CurveTo {
-                cx0,
-                cy0,
-                cx1,
-                cy1,
-                x,
-                y,
-            } => Segment::Cubic([point(cx0, cy0), point(cx1, cy1), point(x, y)]),
-            // A Type 2 path closes at the next move or endchar. The encoder's
-            // relative coordinate origin remains at the last point of the path.
-            PathElement::Close => continue,
+            PathElement::CurveTo(c0, c1, to) => Segment::Cubic([point(c0), point(c1), point(to)]),
         };
         current = match segment {
             Segment::Move(to) | Segment::Line(to) | Segment::Cubic([_, _, to]) => to,

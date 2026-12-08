@@ -12,8 +12,8 @@ mod marks;
 pub(crate) use gsub::{Block, BuiltLookups, FaceGsub, GsubPlan, synthesize};
 
 use crate::compose_ttf::Transform;
+use crate::font_data::{Face as FontRef, tag_text};
 use crate::{Error, Result};
-use read_fonts::{FontRef, types::Tag};
 use std::collections::{BTreeMap, BTreeSet};
 
 // ---------------------------------------------------------------------------
@@ -294,10 +294,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn of(font: &FontRef<'a>, tag: &'static [u8; 4], name: &'static str) -> Option<Self> {
-        font.table_data(Tag::new(tag)).map(|data| Self {
-            data: data.as_bytes(),
-            name,
-        })
+        font.table_data(tag).map(|data| Self { data, name })
     }
 
     fn malformed(&self) -> Error {
@@ -661,7 +658,7 @@ fn read_layout(font: &FontRef<'_>, table: Table) -> Result<Option<SourceLayout>>
         {
             return Err(unsupported(format!(
                 "{name} feature {} refers to a missing lookup.",
-                Tag::new(tag)
+                tag_text(tag)
             )));
         }
     }
@@ -1346,7 +1343,7 @@ fn alternate_lookups(gpos: &SourceLayout) -> Result<BTreeSet<usize>> {
         }
     }
     for (&index, tag) in &alternates {
-        let tag = Tag::new(tag);
+        let tag = tag_text(tag);
         if gpos.lookups[index].kind != 1 {
             return Err(unsupported(format!(
                 "GPOS feature {tag} uses lookup {index}, which is not a single adjustment."
@@ -1393,9 +1390,9 @@ fn check_script_tags(positions: &BTreeMap<&str, Option<SourceLayout>>, table: Ta
                     Table::Gpos => "",
                     Table::Gsub => "GSUB ",
                 },
-                Tag::new(&old),
+                tag_text(&old),
                 news.into_iter().collect::<Vec<_>>().join(", "),
-                Tag::new(&new)
+                tag_text(&new)
             )));
         }
     }
@@ -2010,8 +2007,8 @@ fn select(
                             "Faces {} and {} both have a required feature in script {} and language {}; a language system has only one required feature.",
                             previous.font_id,
                             region.font_id,
-                            Tag::new(&tag),
-                            language.map_or("default".to_owned(), |l| Tag::new(&l).to_string())
+                            tag_text(&tag),
+                            language.map_or("default".to_owned(), |l| tag_text(&l))
                         )));
                     }
                     required_from = Some(index);
