@@ -12,14 +12,15 @@
 
 リリース `catalog-VERSION` には、ZIP の中の `index.json` と同じバイト列を `catalog-VERSION.index.json` として、その SHA-256 を `catalog-VERSION.index.json.sha256` として添付する。
 メンテナーは、ZIP（分割版は結合したもの）を `unzip -t` で確かめた後に、`unzip -p` で `index.json` を取り出し、ZIP かパートの添付に加えて添付する。
-以下、ZIP の中の `index.json` を索引と呼ぶ。
+この節と次の節では、ZIP の中の `index.json` を索引と呼ぶ。
 `ktav catalog list CATALOG_VERSION` は、利用中のカタログを切り替えずに、指定した公開版のフォントを一覧にする。
 一覧は、`<state>/cache/catalog-index/VERSION.json` に検査済みの索引があればそれを使い、無ければ索引とその SHA-256 を取得して照合する。
 索引の取得は 1 GiB を上限とする。
 二つの添付のどちらかが HTTP 404 のときだけ、更新と同じ規則で ZIP かパートを一時ファイルに取得し、本文を読む前に合計のバイト数（分からないときは `size unknown`）を標準エラー出力に一行で書く。
 404 のほかの取得の失敗では、ZIP を取得せずに終了コード 1 で失敗する。
 索引だけを得たときは、JSON の形式、スキーマ、版と、索引の中のフォントと文書の参照を確かめ、ZIP のメンバーと `upstream.json` は確かめない。
-ZIP を得たときは、ZIP の SHA-256 を照合し、更新と同じく索引と ZIP のメンバーと `upstream.json` を確かめる。
+ZIP を得たときは、ZIP の SHA-256 を照合し、索引と、ZIP のメンバーの集合と、`upstream.json` の SHA-256 を確かめる。
+これは更新の索引の読み込みと同じ検査で、アセットごとの SHA-256 は確かめない。
 一時ファイルは操作が終わると消す。
 検査済みの索引は版ごとにキャッシュし、キャッシュの索引が検査に通らなければ取得し直す。
 `--no-cache` はキャッシュを読み書きしない。
@@ -30,7 +31,7 @@ Rust では `catalog::list` と `catalog::list_from` が指定版のフォント
 `catalog list` は WASI の CLI に無い。
 [ADR 0014](adr/0014-list-published-catalog-fonts.md)
 
-配布元メタデータを含むカタログは、インデックスの `upstream_sha256` と `upstream.json` の内容を照合してから読み込む。
+配布元メタデータを含むカタログは、索引の `upstream_sha256` と `upstream.json` の内容を照合してから読み込む。
 この形式ではアセットの識別に配布元 URL も含める。[ADR 0021](adr/0021-read-catalogs-with-upstream-metadata.md)
 
 ### 配布元の一覧からの同期
@@ -39,7 +40,7 @@ Rust では `catalog::list` と `catalog::list_from` が指定版のフォント
 `COMMIT` は小文字の 40 桁の完全なコミット ID で、それ以外は取得の前に終了コード 1 で失敗する。
 `ktav catalog sync --all --version CATALOG_VERSION --to FILE` は、一覧を読む登録された全配布元（下の「全配布元の列挙」の表の七つ）を読み、さらに、ktav に固定した配布物（固定配布物。この節の後半で述べる）を読む。
 `--all` は、SIL を、`https://api.github.com/repos/silnrsi/fonts` の `default_branch` と、`git/ref/heads/BRANCH` の `object.sha` で、既定のブランチの先頭を完全なコミット ID に解決してから読む。
-`--all` と `--publisher` か `--revision` の併用、`--all` の無い `--inventory`、`--revision` の無い `--publisher`、`--publisher` の無い `--revision`、どちらも無い指定は、終了コード 2 の引数エラーになる。
+`--all` と `--publisher` か `--revision` の併用、`--all` の無い `--inventory`、`--revision` の無い `--publisher`、`--publisher` の無い `--revision`、`--all` も `--publisher` も無い指定は、終了コード 2 の引数エラーになる。
 同期は利用中のカタログを変えず、生成した ZIP は `catalog list --from` と `catalog update --from` に、返した SHA-256 とともに渡して読む。
 Rust では `catalog::sync(Publisher::Sil, COMMIT, VERSION, FILE)`、`catalog::sync_all(VERSION, FILE)`、`catalog::sync_inventory(INVENTORY, VERSION, FILE)` が同じ同期を行う。
 CLI の `--publisher` は `catalog::sync` で、`--all` は `catalog::sync_all` で、`--all --inventory` は `catalog::sync_inventory` で同期し、Aleph も同じ三つの関数を呼べる。
@@ -61,7 +62,8 @@ ZIP のルートからフォントのディレクトリまでのどれかに、�
 取得は、名前解決や接続の一時的な障害、HTTP 408、500、502、503、504、転送の途中の切断のときに、最初の取得に加えて最大 3 回、1 秒、3 秒、8 秒の間隔を空けて再試行する。
 回数は取得の要求ごとに数え、二度の列挙のそれぞれの回の取得と、`--inventory` の取得し直しは、別の要求として数える。
 転送の途中で切れたときは、受けたデータを捨てて先頭から取得し直す。
-ほかの 4xx と 5xx、版やハッシュの不一致、ローカルへの書き込みの失敗は、再試行せずにすぐ失敗させる。
+HTTP 404、408、410 のほかの 4xx と、500、502、503、504 のほかの 5xx、版やハッシュの不一致、ローカルへの書き込みの失敗は、再試行せずにすぐ失敗させる。
+HTTP 404 と 410 は、配布物では見送り、一覧では失敗とする。
 再試行を使い切っても続いた失敗は、上の「通信の障害」として同期を失敗させる。
 一覧の応答は 256 MiB、ツリーの配布物の一つのファイルは 512 MiB、ZIP と `.deb` の配布物は 4 GiB を上限とし、超えたら失敗させる。
 配布物は `FILE` と同じディレクトリの一時ファイルに書いて SHA-256 を計算し、フォントとライセンス文書を一つずつ読んで ZIP に書くので、全配布元のフォントを一度にメモリに載せない。
@@ -78,7 +80,7 @@ ZIP を取得しなかったエントリーの `files` は空である。
 `exclusion` は、収録したエントリーでは `null`、見送ったエントリーでは理由の文字列である。
 `report` は、`included_fonts`（索引のフォントの数で、フェイスごとに数える）と `excluded_entries`（見送ったエントリーの数）を持つ。
 `format` の無い `upstream.json`（カタログ版 `2`）は、以前の実装が書いた別の形である。
-`Catalog::upstream_json` は、選択済みのカタログの `upstream.json` のバイト列を、索引の SHA-256 と照合してから返し、`upstream.json` の無いカタログでは `None` を返す。
+`Catalog::upstream_json` は、選択済みのカタログの `upstream.json` のバイト列を、索引の `upstream_sha256` と照合してから返し、`upstream.json` の無いカタログでは `None` を返す。
 [ADR 0015](adr/0015-sync-upstream-font-catalogs.md)
 
 #### 全配布元の列挙
@@ -109,11 +111,11 @@ ZIP の配布物（`asset:`、Font Library、Fontsource）は ZIP を一つ（`p
 `url` は取得を要求した URL で、ツリーのファイルは `https://raw.githubusercontent.com/<owner>/<repo>/<コミット ID>/<パス>` から取得する。
 
 収録するフォントは、配布物の中の `.ttf`、`.otf`、`.ttc`、`.otc`（大文字と小文字を区別しない）である。
-拡張子を除いたファイル名が `OFL`、`LICENSE`、`LICENCE`、`COPYING`、`UFL` のファイルをライセンス文書とし、そのディレクトリと下のディレクトリのフォントに適用する。
+最初の `.` より前の名前が、大文字と小文字を区別せずに `OFL`、`LICENSE`、`LICENCE`、`COPYING`、`UFL` のどれかであるファイルをライセンス文書とし、そのディレクトリと下のディレクトリのフォントに適用する。
 フォントごとに、適用されるライセンス文書が一つ以上あり、そのすべてが次の表のどれかの全文で、すべて同じ種類であることを確かめる。
 全文は、英字と数字の続きを小文字にした語の列で比べる。
 OFL、MIT、Ubuntu Font Licence は文書の終わりまでが全文と一致し、Apache、IPA、GPL は文書の中に全文があればよい。
-さらに、適用される文書のどれかに、`copyright` か `©` で始まり数字を含み `<` と `[` を含まない行があるか、フォントのすべてのフェイスに名前 ID 0 があることを確かめる。
+さらに、適用される文書のどれかに、行頭の空白と `#`、`*`、`>`、`/`、`-`、`` ` `` を除いて、大文字と小文字を区別せずに `copyright` か `©` で始まり、数字を含み、`<` と `[` を含まない行があるか、フォントのすべてのフェイスに名前 ID 0 があることを確かめる。
 
 | ライセンス全文 | 索引の `license_kind` |
 | --- | --- |
@@ -144,8 +146,10 @@ URL が違う配布物どうしが同じフォントを含むときは、配布�
 出力の `upstream.json` の `publishers` と `entries` は、`INVENTORY` のものと JSON の値として等しい。
 `exclusion` が `null` のエントリーは、`files` の各 `url` から取得し直して記録の SHA-256 と照合し、ライセンスと収録の条件を確かめ直す。
 SHA-256 の不一致、取得の失敗（HTTP 404 と 410 を含む）、記録と食い違う結果があれば、同期を失敗させる。
-`exclusion` が `null` でないエントリーは取得し直さず、Debian のミラーから Snapshot への切り替えもしない。
+`exclusion` が `null` でないエントリーは取得し直さない。
+取得し直すのは `files` に記録した `url` だけで、Debian のミラーから Snapshot への切り替えはしない。
 固定配布物は、ktav の中の登録ではなく、`INVENTORY` の `fixed` のエントリーから取得する。
+そのフォントの `license_kind` は、`metadata` の `license` の文書の全文から上の表で決め、どれとも一致しなければ同期を失敗させる。
 `--inventory` は `--all` といっしょにだけ指定でき、`--publisher` か `--revision` との併用は終了コード 2 の引数エラーになる。
 [ADR 0017](adr/0017-discover-complete-upstream-font-inventories.md)
 
@@ -196,7 +200,8 @@ SHA-256 が一致した ZIP を読めないとき、表のライセンス文書�
 
 利用中のカタログからは、ネットワークに接続せずにコピーできる。
 `ktav fetch FONT_ID` はフォントと文書をキャッシュに用意する。
-`ktav cache clear` はキャッシュから取り出し済みの組と、`catalog list` の索引のキャッシュを消す。出力の `Removed {count} cached bundles.` の数には、索引のキャッシュを含めない（[ADR 0014](adr/0014-list-published-catalog-fonts.md)）。
+`ktav cache clear` はキャッシュから取り出し済みの組と、`catalog list` の索引のキャッシュを消す。
+出力の `Removed {count} cached bundles.` の数には、索引のキャッシュを含めない（[ADR 0014](adr/0014-list-published-catalog-fonts.md)）。
 カタログ、利用者の取り込み、プロジェクトへコピーしたファイルはそれぞれの場所に残る。
 [ADR 0004](adr/0004-fetch-and-cache-fonts.md)
 
