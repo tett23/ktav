@@ -1,6 +1,6 @@
 # ADR 0016: 複数の配布元から一つのカタログを生成する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

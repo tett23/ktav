@@ -1,6 +1,6 @@
 # ADR 0017: 配布元の全件一覧から同期する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0015: 配布元の一覧からローカルカタログを生成する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
