@@ -10,6 +10,26 @@
 
 単一の ZIP が HTTP 404 の場合は、`catalog-VERSION.zip.parts.json` を読み、番号順にパートを取得する。各パートのバイト数と SHA-256、および結合した ZIP の SHA-256 を検証してからカタログを切り替える。[ADR 0026](adr/0026-distribute-large-catalogs-in-parts.md)
 
+リリース `catalog-VERSION` には、ZIP の中の `index.json` と同じバイト列を `catalog-VERSION.index.json` として、その SHA-256 を `catalog-VERSION.index.json.sha256` として添付する。
+メンテナーは、ZIP（分割版は結合したもの）を `unzip -t` で確かめた後に、`unzip -p` で `index.json` を取り出し、ZIP かパートの添付に加えて添付する。
+以下、ZIP の中の `index.json` を索引と呼ぶ。
+`ktav catalog list CATALOG_VERSION` は、利用中のカタログを切り替えずに、指定した公開版のフォントを一覧にする。
+一覧は、`<state>/cache/catalog-index/VERSION.json` に検査済みの索引があればそれを使い、無ければ索引とその SHA-256 を取得して照合する。
+索引の取得は 1 GiB を上限とする。
+二つの添付のどちらかが HTTP 404 のときだけ、更新と同じ規則で ZIP かパートを一時ファイルに取得し、本文を読む前に合計のバイト数（分からないときは `size unknown`）を標準エラー出力に一行で書く。
+404 のほかの取得の失敗では、ZIP を取得せずに終了コード 1 で失敗する。
+索引だけを得たときは、JSON の形式、スキーマ、版と、索引の中のフォントと文書の参照を確かめ、ZIP のメンバーと `upstream.json` は確かめない。
+ZIP を得たときは、ZIP の SHA-256 を照合し、更新と同じく索引と ZIP のメンバーと `upstream.json` を確かめる。
+一時ファイルは操作が終わると消す。
+検査済みの索引は版ごとにキャッシュし、キャッシュの索引が検査に通らなければ取得し直す。
+`--no-cache` はキャッシュを読み書きしない。
+`ktav catalog list CATALOG_VERSION --from FILE --sha256 DIGEST` は手元の ZIP を、`ktav catalog update CATALOG_VERSION --from FILE --sha256 DIGEST` はその ZIP を選ぶ操作を、ネットワークと索引のキャッシュを使わずに行う。
+`--from` と `--sha256` は一方だけでは、また `--from` と `--no-cache` は併用すると、引数エラーになる。
+一覧の各行と `--json`、`--jsonl` は `ktav search --source catalog --for project` と同じ形で、選択可否は索引の項目だけから求める。
+Rust では `catalog::list` と `catalog::list_from` が指定版のフォント情報を返す。
+`catalog list` は WASI の CLI に無い。
+[ADR 0014](adr/0014-list-published-catalog-fonts.md)
+
 配布元メタデータを含むカタログは、インデックスの `upstream_sha256` と `upstream.json` の内容を照合してから読み込む。
 この形式ではアセットの識別に配布元 URL も含める。[ADR 0021](adr/0021-read-catalogs-with-upstream-metadata.md)
 
@@ -24,7 +44,7 @@
 
 利用中のカタログからは、ネットワークに接続せずにコピーできる。
 `ktav fetch FONT_ID` はフォントと文書をキャッシュに用意する。
-`ktav cache clear` はキャッシュから取り出し済みの組を消す。
+`ktav cache clear` はキャッシュから取り出し済みの組と、`catalog list` の索引のキャッシュを消す。出力の `Removed {count} cached bundles.` の数には、索引のキャッシュを含めない（[ADR 0014](adr/0014-list-published-catalog-fonts.md)）。
 カタログ、利用者の取り込み、プロジェクトへコピーしたファイルはそれぞれの場所に残る。
 [ADR 0004](adr/0004-fetch-and-cache-fonts.md)
 

@@ -20,6 +20,11 @@ ktav search "Source Serif"
 
 Use `ktav catalog update 2` for the full catalog. ktav verifies each downloaded part and the complete snapshot before selecting it.
 
+To see what a catalog version contains before selecting it, run `ktav catalog list 2`.
+It downloads only the published index of that version, keeps a verified copy, and prints the same rows as `ktav search --source catalog`; add `--no-cache` to download the index again without keeping it.
+If a version has no published index, ktav prints the download size and downloads the whole catalog to read its index.
+For a catalog ZIP you built or downloaded yourself, pass the file and its SHA-256: `ktav catalog list 2 --from catalog-2.zip --sha256 DIGEST` lists it without a network connection, and `ktav catalog update 2 --from catalog-2.zip --sha256 DIGEST` selects it.
+
 Without `--source`, `ktav search` includes catalog, registered, imported, and system fonts. Use `--source system` to list fonts from Core Text on macOS or Fontconfig on Linux, and `--source import` to list only imports. `--source local` includes both registered fonts and imports.
 
 Search results report whether each font is available and whether ktav can verify permission for the selected use.
