@@ -136,7 +136,6 @@ fn best_unicode_characters(
         .map(|(_, table)| {
             table
                 .pairs(u32::from(char::MAX), glyph_count)
-                .into_iter()
                 .filter(|&(_, id)| id != GlyphId::NOTDEF)
                 .filter_map(|(point, _)| char::from_u32(point))
                 .collect()

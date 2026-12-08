@@ -22,6 +22,8 @@ use std::{
 mod color_faces;
 #[path = "support/layout_faces.rs"]
 mod layout_faces;
+#[path = "support/sofel_reader.rs"]
+mod sofel_reader;
 
 fn run(state: &Path, arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ktav"))
@@ -353,7 +355,7 @@ fn composition_face_with_terms(
 
 #[test]
 fn adr0011_i1_a1_compose_cli_selects_distinct_faces_by_character_class() {
-    use read_fonts::{FontRef, TableProvider};
+    use sofel_reader::FontRef;
 
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
@@ -408,7 +410,7 @@ fn adr0011_i1_a1_compose_cli_selects_distinct_faces_by_character_class() {
 
 #[test]
 fn adr0031_a1_compose_cli_assigns_emoji_to_the_emoji_face() {
-    use read_fonts::{FontRef, TableProvider};
+    use sofel_reader::FontRef;
 
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
@@ -467,7 +469,7 @@ fn adr0031_a1_compose_cli_assigns_emoji_to_the_emoji_face() {
 
 #[test]
 fn adr0032_a1_compose_cli_writes_each_color_format() {
-    use read_fonts::{FontRef, TableProvider, types::Tag};
+    use sofel_reader::FontRef;
 
     for (format, face, expected) in color_faces::each_format() {
         let temp = tempfile::tempdir().unwrap();
@@ -517,7 +519,7 @@ fn adr0032_a1_compose_cli_writes_each_color_format() {
         let font = FontRef::new(&bytes).unwrap();
         for tag in expected {
             assert!(
-                font.table_data(Tag::new_checked(tag.as_bytes()).unwrap())
+                font.table_data(tag.as_bytes().try_into().unwrap())
                     .is_some(),
                 "{format}: {tag}"
             );
@@ -531,7 +533,7 @@ fn adr0032_a1_compose_cli_writes_each_color_format() {
 
 #[test]
 fn adr0034_a1_compose_cli_writes_base_gdef_and_gpos() {
-    use read_fonts::{FontRef, types::Tag};
+    use sofel_reader::FontRef;
 
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
@@ -579,7 +581,7 @@ fn adr0034_a1_compose_cli_writes_base_gdef_and_gpos() {
     let bytes = fs::read(to.join("font.ttf")).unwrap();
     let font = FontRef::new(&bytes).unwrap();
     for tag in [b"BASE", b"GDEF", b"GPOS"] {
-        assert!(font.table_data(Tag::new(tag)).is_some(), "{tag:?}");
+        assert!(font.table_data(tag).is_some(), "{tag:?}");
     }
 }
 

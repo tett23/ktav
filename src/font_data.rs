@@ -5,6 +5,10 @@
 //! module keeps what ktav did: the file forms it accepts, the advances past
 //! the last long metric, the cmap subtable it chooses and the pairs it
 //! lists, and the decoding of name strings.
+//!
+//! The WASI CLI does not compose fonts, so it leaves the composing readers
+//! unused.
+#![cfg_attr(target_os = "wasi", allow(dead_code))]
 
 use sofel::sfnt::Sfnt;
 pub(crate) use sofel_font::read as sofel;
@@ -166,8 +170,10 @@ fn collection(bytes: &[u8]) -> Option<Vec<u32>> {
     Some(
         bytes
             .get(start..end)?
-            .chunks_exact(4)
-            .map(|offset| u32::from_be_bytes(offset.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|offset| u32::from_be_bytes(*offset))
             .collect(),
     )
 }

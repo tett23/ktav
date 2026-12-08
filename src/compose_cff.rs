@@ -362,6 +362,7 @@ fn truetype_path(outline: &TrueTypeOutline) -> Option<Vec<PathElement>> {
 
 /// A path element in font units.
 #[derive(Clone, Copy)]
+#[allow(clippy::enum_variant_names)]
 enum PathElement {
     MoveTo([f64; 2]),
     LineTo([f64; 2]),

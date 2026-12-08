@@ -84,6 +84,7 @@ pub(crate) fn name(names: &Names<'_>, id: u16) -> Option<String> {
 }
 
 /// The name IDs that ktav reads.
+#[cfg(not(target_os = "wasi"))]
 pub(crate) const COPYRIGHT_NOTICE: u16 = 0;
 pub(crate) const VERSION_STRING: u16 = 5;
 pub(crate) const POSTSCRIPT_NAME: u16 = 6;

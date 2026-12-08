@@ -159,7 +159,6 @@ pub(crate) fn unicode_characters(font: &FontRef<'_>) -> Result<Option<BTreeSet<c
             mapped.extend(
                 subtable
                     .pairs(max_char, u32::MAX)
-                    .into_iter()
                     .filter(|&(_, id)| id != GlyphId::NOTDEF)
                     .filter_map(|(codepoint, _)| char::from_u32(codepoint)),
             );
@@ -196,7 +195,6 @@ fn valid_cmap_references(table: &Subtable<'_>, glyph_count: u32, max_char: u32) 
         }
         0 | 4 | 6 | 10 => table
             .pairs(max_char, u32::MAX)
-            .into_iter()
             .all(|(character, id)| character <= max_char && id.to_u32() < glyph_count),
         _ => return Ok(false),
     };

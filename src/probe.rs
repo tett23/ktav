@@ -596,7 +596,6 @@ fn character_count(cmap: &Cmap<'_>) -> usize {
 fn mapped_characters(subtable: &Subtable<'_>) -> usize {
     subtable
         .pairs(u32::MAX, u32::MAX)
-        .into_iter()
         .map(|(codepoint, _)| codepoint)
         .collect::<BTreeSet<_>>()
         .len()

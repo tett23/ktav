@@ -8,7 +8,13 @@ use ktav_fonts::{
     compose_ttf::Allocation,
     sha256,
 };
-use read_fonts::{FontRef, TableProvider, tables::glyf::Glyph};
+#[path = "support/sofel_reader.rs"]
+mod sofel_reader;
+use sofel_reader::{
+    FontRef, Glyph, GlyphId, features, lookups,
+    sofel::gsub::{SubstSubtable, effective_type},
+    subtables,
+};
 
 const RECIPE: &str = r#"
 family = "Fixture Composite"
@@ -162,17 +168,11 @@ fn pack_fixture(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
 }
 
 fn fixture_tables(bytes: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
-    let font = FontRef::new(bytes).unwrap();
-    font.table_directory()
-        .table_records()
-        .iter()
-        .map(|record| {
-            let tag = record.tag();
-            (
-                tag.to_be_bytes(),
-                font.table_data(tag).unwrap().as_bytes().to_vec(),
-            )
-        })
+    FontRef::new(bytes)
+        .unwrap()
+        .tables()
+        .into_iter()
+        .map(|(tag, data)| (tag, data.to_vec()))
         .collect()
 }
 
@@ -260,19 +260,10 @@ fn adr0011_i4_normalizes_outline_and_metrics_to_the_kanji_face_em() {
             let font = FontRef::new(&bytes).unwrap();
             assert_eq!(font.head().unwrap().units_per_em(), 1000);
             let id = font.cmap().unwrap().map_codepoint(u32::from('B')).unwrap();
-            let glyf = font.glyf().unwrap();
-            let loca = font.loca(None).unwrap();
-            let Some(Glyph::Simple(glyph)) = loca.get_glyf(id, &glyf).unwrap() else {
+            let Some(Glyph::Simple(glyph)) = font.glyph(id).unwrap() else {
                 panic!("expected a simple glyph");
             };
-            assert_eq!(
-                glyph
-                    .end_pts_of_contours()
-                    .iter()
-                    .map(|end| end.get())
-                    .collect::<Vec<_>>(),
-                [2]
-            );
+            assert_eq!(glyph.end_pts_of_contours(), [2]);
             assert_eq!(
                 glyph
                     .points()
@@ -343,12 +334,7 @@ fn adr0011_i2_centered_scale_preserves_advance_and_uses_the_em_body() {
         let bytes = std::fs::read(out.join("font.ttf")).unwrap();
         let font = FontRef::new(&bytes).unwrap();
         let id = font.cmap().unwrap().map_codepoint('B' as u32).unwrap();
-        let Some(Glyph::Simple(glyph)) = font
-            .loca(None)
-            .unwrap()
-            .get_glyf(id, &font.glyf().unwrap())
-            .unwrap()
-        else {
+        let Some(Glyph::Simple(glyph)) = font.glyph(id).unwrap() else {
             panic!("missing transformed outline");
         };
         assert_eq!(font.hmtx().unwrap().advance(id), Some(600));
@@ -399,12 +385,7 @@ fn adr0011_i4_expands_component_references_into_the_output_outline() {
             let bytes = std::fs::read(out.join("font.ttf")).unwrap();
             let font = FontRef::new(&bytes).unwrap();
             let id = font.cmap().unwrap().map_codepoint('B' as u32).unwrap();
-            let Some(Glyph::Simple(glyph)) = font
-                .loca(None)
-                .unwrap()
-                .get_glyf(id, &font.glyf().unwrap())
-                .unwrap()
-            else {
+            let Some(Glyph::Simple(glyph)) = font.glyph(id).unwrap() else {
                 panic!("missing expanded outline");
             };
             assert_eq!(
@@ -414,7 +395,7 @@ fn adr0011_i4_expands_component_references_into_the_output_outline() {
                     .collect::<Vec<_>>(),
                 [(40, 20, true), (280, 20, false), (40, 220, true)]
             );
-            assert_eq!(font.maxp().unwrap().num_glyphs(), 3);
+            assert_eq!(font.num_glyphs().unwrap(), 3);
         },
     );
 }
@@ -479,16 +460,14 @@ fn adr0011_i4_a3_applies_baseline_on_the_correct_axis_in_each_direction() {
             let font = FontRef::new(&bytes).unwrap();
             let h = font.cmap().unwrap().map_codepoint('B' as u32).unwrap();
             let gsub = font.gsub().unwrap();
-            let features = gsub.feature_list().unwrap();
-            let record = &features.feature_records()[0];
-            assert_eq!(record.feature_tag().to_be_bytes(), *b"vert");
-            let v = read_fonts::types::GlyphId::new(3);
-            let glyphs = font.glyf().unwrap();
-            let loca = font.loca(None).unwrap();
-            let Some(Glyph::Simple(horizontal)) = loca.get_glyf(h, &glyphs).unwrap() else {
+            let features = features(&gsub);
+            let record = &features[0];
+            assert_eq!(record.0, *b"vert");
+            let v = GlyphId::new(3);
+            let Some(Glyph::Simple(horizontal)) = font.glyph(h).unwrap() else {
                 panic!("missing horizontal glyph");
             };
-            let Some(Glyph::Simple(vertical)) = loca.get_glyf(v, &glyphs).unwrap() else {
+            let Some(Glyph::Simple(vertical)) = font.glyph(v).unwrap() else {
                 panic!("missing vertical glyph");
             };
             assert_eq!((horizontal.x_min(), horizontal.y_min()), (0, 100));
@@ -527,9 +506,7 @@ fn adr0011_a3_matches_the_indesign_centered_scale_metrics() {
             });
             let fonts = bytes.each_ref().map(|bytes| FontRef::new(bytes).unwrap());
             let inspect = |font: &FontRef<'_>, id| {
-                let glyf = font.glyf().unwrap();
-                let loca = font.loca(None).unwrap();
-                let Some(Glyph::Simple(outline)) = loca.get_glyf(id, &glyf).unwrap() else {
+                let Some(Glyph::Simple(outline)) = font.glyph(id).unwrap() else {
                     panic!("missing transformed glyph");
                 };
                 let h = font.hmtx().unwrap();
@@ -540,8 +517,8 @@ fn adr0011_a3_matches_the_indesign_centered_scale_metrics() {
                     [h.advance(id).unwrap(), v.advance(id).unwrap()],
                 )
             };
-            let h = read_fonts::types::GlyphId::new(2);
-            let v = read_fonts::types::GlyphId::new(3);
+            let h = GlyphId::new(2);
+            let v = GlyphId::new(3);
             // InDesign 22.0.0.104, Hiragino Sans W3, 48 pt: the normal scale
             // advances were 34.56/26.88 pt. Centering restored 48/48 pt and
             // changed the H origin by (+6.72, +8.03) pt and V by -10.56 pt.
@@ -563,8 +540,10 @@ fn adr0011_i4_remaps_a_source_vertical_substitution_to_an_existing_output_glyph(
         .1
         .clone();
     let alternate = fixture('B', 600, 340, None);
-    let alternate = FontRef::new(&alternate).unwrap().glyf().unwrap();
-    let alternate = alternate.offset_data().as_bytes();
+    let alternate = FontRef::new(&alternate)
+        .unwrap()
+        .table_data(b"glyf")
+        .unwrap();
     set_fixture_table(&mut tables, *b"glyf", [&simple[..], alternate].concat());
     set_fixture_table(
         &mut tables,
@@ -603,31 +582,23 @@ fn adr0011_i4_remaps_a_source_vertical_substitution_to_an_existing_output_glyph(
                 let font = FontRef::new(&bytes).unwrap();
                 let id = font.cmap().unwrap().map_codepoint('B' as u32).unwrap();
                 let gsub = font.gsub().unwrap();
-                assert_eq!(
-                    &gsub.feature_list().unwrap().feature_records()[0]
-                        .feature_tag()
-                        .to_be_bytes(),
-                    feature
-                );
-                let lookup = gsub.lookup_list().unwrap().lookups().get(0).unwrap();
-                use read_fonts::tables::gsub::{SingleSubst, SubstitutionSubtables};
-                let SubstitutionSubtables::Single(subtables) = lookup.subtables().unwrap() else {
-                    panic!("missing vertical lookup");
-                };
-                let SingleSubst::Format2(subtable) = subtables.iter().next().unwrap().unwrap()
+                assert_eq!(&features(&gsub)[0].0, feature);
+                let lookup = lookups(&gsub)[0];
+                assert_eq!(effective_type(&lookup), 1, "missing vertical lookup");
+                let SubstSubtable::SingleList {
+                    coverage,
+                    substitutes,
+                } = subtables(&lookup)[0]
                 else {
                     panic!("missing vertical subtable");
                 };
-                let index = subtable.coverage().unwrap().get(id).unwrap() as usize;
-                let alternate = subtable.substitute_glyph_ids()[index].get().into();
-                let glyf = font.glyf().unwrap();
-                let Some(Glyph::Simple(outline)) =
-                    font.loca(None).unwrap().get_glyf(alternate, &glyf).unwrap()
-                else {
+                let index = coverage.get(id.sofel()).unwrap() as usize;
+                let alternate = GlyphId::new(substitutes.get(index).unwrap());
+                let Some(Glyph::Simple(outline)) = font.glyph(alternate).unwrap() else {
                     panic!("missing remapped vertical glyph");
                 };
                 assert_eq!(outline.x_max(), 340);
-                assert_eq!(font.maxp().unwrap().num_glyphs(), 4);
+                assert_eq!(font.num_glyphs().unwrap(), 4);
             },
         );
     }
@@ -642,15 +613,13 @@ fn adr0011_a1_exports_both_outlines_metrics_and_source_notices() {
         export(&recipe, sources, ALLOCATIONS, &output).unwrap();
         let font_bytes = std::fs::read(output.join("font.ttf")).unwrap();
         let font = FontRef::new(&font_bytes).unwrap();
-        let glyphs = font.glyf().unwrap();
-        let loca = font.loca(None).unwrap();
         for (character, advance, width) in [('A', 400, 120), ('B', 600, 240)] {
             let id = font
                 .cmap()
                 .unwrap()
                 .map_codepoint(character as u32)
                 .unwrap();
-            let Some(Glyph::Simple(glyph)) = loca.get_glyf(id, &glyphs).unwrap() else {
+            let Some(Glyph::Simple(glyph)) = font.glyph(id).unwrap() else {
                 panic!("missing simple glyph for {character}");
             };
             assert_eq!(glyph.x_max(), width);
