@@ -342,6 +342,8 @@ macOS と Linux の `ktav compose RECIPE --to DIR` は `Library::compose` を呼
 合成は、構成フォントの表と CFF の輪郭を sofel で読む。
 面は `sofel_read::sfnt::Sfnt` で開き、受けるファイルの形は、版が `0x00010000`、`OTTO`、`true` の sfnt と、コレクションである。
 CFF の輪郭は `sofel_read::cff::charstring::decode` で 16.16 の固定小数点の精度のまま得るので、小数の制御点を保つ。
+GSUB の文脈つきの置換と連鎖の文脈つきの置換の format 1 と 2 で、Coverage か ClassDef のオフセットが null のとき、指す先を読めないとき、表の format が 1 か 2 でないときは、誤りにする。
+sofel はこれらを空の表として読むが、置き換えの前と同じく誤りにするためである。
 フォントを読めないときの誤りの文言は、sofel の誤りの文字列を含む。
 [ADR 0040](adr/0040-read-fonts-with-sofel.md)
 
