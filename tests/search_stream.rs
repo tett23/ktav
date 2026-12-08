@@ -1,3 +1,4 @@
+use ktav_fonts::tempfile;
 use ktav_fonts::{
     DocumentRole, Error, FontPurpose, Library, LicenseKind, Origin,
     catalog::{

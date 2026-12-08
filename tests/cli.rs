@@ -1,3 +1,5 @@
+use ktav_fonts::tempfile;
+use ktav_fonts::zip::{ZipWriter, write::FileOptions};
 use ktav_fonts::{
     DocumentRole, Library, LicenseKind, Origin,
     catalog::{
@@ -15,7 +17,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
-use zip::{ZipWriter, write::FileOptions};
 
 #[path = "support/color_faces.rs"]
 mod color_faces;

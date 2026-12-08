@@ -15,6 +15,7 @@ mod compose_identity;
 mod compose_layout;
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub mod compose_ttf;
+pub mod deflate;
 mod embedded_license;
 pub mod imports;
 mod library;
@@ -24,10 +25,14 @@ pub mod matching;
 mod model;
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub mod permissions;
+mod platform;
 pub mod probe;
 mod purpose;
 mod sfnt;
+pub mod sha256;
 mod system;
+pub mod tempfile;
+pub mod zip;
 
 pub use embedded_license::{
     EmbeddedLicense, EmbeddedName, EmbeddedText, EmbeddingFlags, LicenseStatus,
@@ -40,7 +45,6 @@ pub use purpose::{FontPurpose, FontSelection, FontSelectionBasis};
 pub use sfnt::{FaceMetadata, read_faces};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -49,7 +53,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// Returns a lowercase hexadecimal SHA-256 digest.
 pub fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    sha256::hex(sha256::digest(bytes))
 }
 
 /// Searches family names and styles in the given order.

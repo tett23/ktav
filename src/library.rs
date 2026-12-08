@@ -23,7 +23,7 @@ use std::{
 
 /// The shared management directory used by the CLI and GUI.
 pub fn default_state_dir() -> Result<PathBuf> {
-    dirs::data_local_dir()
+    crate::platform::dirs::data_local_dir()
         .map(|directory| directory.join("ktav"))
         .ok_or_else(|| Error::new("state_dir_unavailable", "Choose a ktav state directory"))
 }

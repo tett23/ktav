@@ -244,7 +244,7 @@ impl LocalStore {
     }
 
     fn save(&self, index: &Index) -> Result<()> {
-        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
+        let mut file = crate::tempfile::NamedTempFile::new_in(&self.directory)?;
         serde_json::to_writer(&mut file, index)?;
         file.as_file().sync_all()?;
         file.persist(self.directory.join("references.json"))

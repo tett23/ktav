@@ -1,4 +1,5 @@
 use super::{Catalog, active_path, catalog_error};
+use crate::tempfile::NamedTempFile;
 use crate::{FontInfo, Origin, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -8,7 +9,6 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
-use tempfile::NamedTempFile;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ROW_BYTES: usize = 16 * 1024 * 1024;

@@ -123,13 +123,12 @@ fn visit_selected(
 }
 
 fn identity(path: &Path, file_digest: &str, face: u32) -> String {
-    use sha2::{Digest, Sha256};
-    let mut digest = Sha256::new();
+    let mut digest = crate::sha256::Sha256::new();
     digest.update(path.as_os_str().as_encoded_bytes());
     digest.update(b"\0");
     digest.update(file_digest.as_bytes());
     digest.update(face.to_be_bytes());
-    format!("system-{:x}", digest.finalize())
+    format!("system-{}", crate::sha256::hex(digest.finalize()))
 }
 
 fn names(sfnt: Option<Sfnt<'_>>) -> [Option<String>; 3] {
@@ -304,7 +303,7 @@ mod tests {
     fn adr0019_i2_rejects_paths_outside_the_system_directory() {
         use std::os::unix::fs::symlink;
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::tempfile::tempdir().unwrap();
         let base = fs::canonicalize(directory.path()).unwrap();
         let root = base.join("Fonts");
         let outside = base.join("FontsOther");
@@ -348,7 +347,7 @@ mod tests {
 
     #[test]
     fn adr0027_i2_visits_system_rows_before_inspecting_the_next_file() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::tempfile::tempdir().unwrap();
         let first = directory.path().join("a.ttf");
         let second = directory.path().join("b.ttf");
         fs::write(&first, font_bytes(&[(1, "First")])).unwrap();
@@ -375,7 +374,7 @@ mod tests {
     fn adr0018_i3_a3_system_and_import_use_the_same_editions_and_permissions() {
         use crate::{FontPurpose, FontSelection, Library};
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::tempfile::tempdir().unwrap();
         let path = directory.path().join("compare.ttf");
         let bytes = font_bytes(&[
             (0, "Copyright Fixture Author"),
@@ -428,7 +427,7 @@ mod tests {
 
     #[test]
     fn adr0018_i1_duplicate_paths_and_invalid_files_keep_distinct_rows() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::tempfile::tempdir().unwrap();
         let source = directory.path().join("example.ttf");
         let other = directory.path().join("other.ttf");
         let invalid = directory.path().join("unreadable.ttf");
@@ -460,7 +459,7 @@ mod tests {
 
     #[test]
     fn adr0018_i2_refuses_extra_terms_before_the_canonical_license() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::tempfile::tempdir().unwrap();
         let source = directory.path().join("restricted.ttf");
         let extra = "Copyright Example Author. Redistribution requires permission.";
         let description = format!("{extra}\n{}", include_str!("catalog/ofl-1.1.txt"));
@@ -476,7 +475,7 @@ mod tests {
 
     #[test]
     fn adr0018_i2_uses_exact_embedded_terms_and_preserves_a_url_only_record() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::tempfile::tempdir().unwrap();
         let source = directory.path().join("verified.ttf");
         let ofl = include_str!("catalog/ofl-1.1.txt");
         fs::write(

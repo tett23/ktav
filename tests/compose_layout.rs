@@ -3,6 +3,7 @@
 
 #[path = "support/layout_faces.rs"]
 mod layout_faces;
+use ktav_fonts::tempfile;
 
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,

@@ -2,13 +2,14 @@ use ktav_fonts::catalog::{
     ArchiveFormat, Catalog, InputArchive, InputDocument, InputFile, InputFont, Inputs, build_with,
     install,
 };
+use ktav_fonts::tempfile;
+use ktav_fonts::zip::{ZipArchive, ZipWriter, write::FileOptions};
 use ktav_fonts::{DocumentRole, Error, LicenseKind, sha256};
 use std::{
     collections::BTreeMap,
     fs,
     io::{Cursor, Write},
 };
-use zip::{ZipArchive, ZipWriter, write::FileOptions};
 
 const URL: &str = "https://test.invalid/a.zip";
 const FONT_NAME: &str = "fonts/Example.ttf";

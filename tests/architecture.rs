@@ -1,3 +1,4 @@
+use ktav_fonts::tempfile;
 use ktav_fonts::{
     CopyItem, DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin, copy_files, read_faces,
     search, sha256,

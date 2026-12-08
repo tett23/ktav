@@ -1,6 +1,7 @@
 //! ADR 0031: the emoji class, Unicode variation sequences and sequence
 //! substitutions of composite fonts. Every face is assembled in the test.
 
+use ktav_fonts::tempfile;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{CharacterClass, Recipe, Source, SourceDocument},

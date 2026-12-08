@@ -2295,7 +2295,7 @@ fn publish(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let staging = tempfile::Builder::new()
+    let staging = crate::tempfile::Builder::new()
         .prefix(".ktav-compose-")
         .tempdir_in(parent)?;
     let folder = staging.path();

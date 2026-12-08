@@ -144,7 +144,7 @@ impl Cache {
                 Ok(data)
             })
             .collect::<Result<Vec<_>>>()?;
-        let staging = tempfile::Builder::new()
+        let staging = crate::tempfile::Builder::new()
             .prefix(STAGING_PREFIX)
             .tempdir_in(&self.directory)?;
         for (index, bytes) in files.iter().enumerate() {

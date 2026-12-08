@@ -190,7 +190,7 @@ ZIP の読みは WASI でも使うので、`sofel-inflate` は、すべての対
 
 ### 0014〜0017 を載せるときの依存
 
-提案中の ADR 0014〜0017（カタログの一覧と、配布元からの同期）の作業中の実装は、`base64`、`flate2`、`tar`、`lzma-rust2` を足している。
+提案中の [ADR 0014](0014-list-published-catalog-fonts.md)〜0017（カタログの一覧と、配布元からの同期）の作業中の実装は、`base64`、`flate2`、`tar`、`lzma-rust2` を足している。
 この実装を main に載せるときは、次のとおりにする。
 
 - `base64` は足さず、`STANDARD.encode` と `STANDARD.decode` だけを実装する（RFC 4648 の標準のアルファベット、`=` のパディング）。
