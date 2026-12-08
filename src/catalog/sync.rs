@@ -14,7 +14,10 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path, str::FromStr};
 
+mod fixed;
 mod sil;
+
+pub(super) use fixed::{Fixed, REGISTERED};
 
 /// The version of the `upstream.json` form.
 const FORMAT: u32 = 1;
@@ -57,24 +60,34 @@ pub fn sync(
     output: &Path,
 ) -> Result<Snapshot> {
     let agent = https_agent();
-    sync_with(&[(publisher, Some(revision))], version, output, |url| {
-        download(&agent, url)
-    })
+    sync_with(
+        &[(publisher, Some(revision))],
+        &[],
+        version,
+        output,
+        |url| download(&agent, url),
+    )
 }
 
-/// Synchronizes every registered publisher at the current head of its list into one ZIP.
+/// Synchronizes every registered publisher at the current head of its list, and the
+/// fixed distributions of ADR 0016, into one ZIP.
 pub fn sync_all(version: &str, output: &Path) -> Result<Snapshot> {
     let agent = https_agent();
     let publishers: Vec<_> = Publisher::ALL
         .into_iter()
         .map(|publisher| (publisher, None))
         .collect();
-    sync_with(&publishers, version, output, |url| download(&agent, url))
+    sync_with(&publishers, &REGISTERED, version, output, |url| {
+        download(&agent, url)
+    })
 }
 
-/// Synchronizes each publisher at its revision, or at the head of its list for `None`.
+/// Synchronizes each publisher at its revision, or at the head of its list for `None`,
+/// and the `fixed` distributions, recorded as one publisher when there are any. The
+/// output is written only after every publisher has been read and verified.
 pub(super) fn sync_with(
     publishers: &[(Publisher, Option<&str>)],
+    fixed: &[Fixed<'_>],
     version: &str,
     output: &Path,
     retrieve: impl FnMut(&str) -> AssetResponse,
@@ -88,12 +101,15 @@ pub(super) fn sync_with(
         }
     }
     let mut fetcher = Fetcher { retrieve };
-    let listings = publishers
+    let mut listings = publishers
         .iter()
         .map(|(publisher, revision)| match publisher {
             Publisher::Sil => sil::read(&mut fetcher, *revision),
         })
         .collect::<Result<Vec<_>>>()?;
+    if !fixed.is_empty() {
+        listings.push(fixed::read(&mut fetcher, fixed)?);
+    }
 
     let mut files = Files::new();
     let mut fonts = BTreeMap::new();
@@ -136,7 +152,7 @@ struct Listing {
 
 /// The fonts and documents of one entry, read from one distribution.
 struct Package {
-    source: &'static str,
+    source: String,
     release: String,
     url: String,
     archive_sha256: String,
@@ -151,7 +167,7 @@ fn add_package(
     package: Package,
 ) -> Result<()> {
     let provenance = |member: String| Provenance {
-        source: package.source.to_owned(),
+        source: package.source.clone(),
         release: package.release.clone(),
         url: package.url.clone(),
         archive_sha256: package.archive_sha256.clone(),
@@ -172,7 +188,7 @@ fn add_package(
             path: &path,
             sha256: &digest,
             documents: &documents,
-            source: package.source,
+            source: &package.source,
             release: &package.release,
             license_kind: package.license_kind,
         };
@@ -273,6 +289,15 @@ impl<F: FnMut(&str) -> AssetResponse> Fetcher<F> {
             Err(error) => Err(fetch_error(url, error)),
         }
     }
+}
+
+/// Whether a ZIP member is a TTF, OTF, TTC or OTC file by its extension.
+fn font_file(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, extension)| {
+        ["ttf", "otf", "ttc", "otc"]
+            .iter()
+            .any(|format| extension.eq_ignore_ascii_case(format))
+    })
 }
 
 fn fetch_error(url: &str, error: ureq::Error) -> Error {

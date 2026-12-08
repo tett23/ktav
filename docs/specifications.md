@@ -37,11 +37,12 @@ Rust では `catalog::list` と `catalog::list_from` が指定版のフォント
 
 `ktav catalog sync --publisher sil --revision COMMIT --version CATALOG_VERSION --to FILE` は、SIL のフォントコレクション（`silnrsi/fonts`）のコミット `COMMIT` の `families.json` を読み、ローカルのカタログ ZIP を `FILE` に書き、その SHA-256 を標準出力に返す。
 `COMMIT` は小文字の 40 桁の完全なコミット ID で、それ以外は取得の前に終了コード 1 で失敗する。
-`ktav catalog sync --all --version CATALOG_VERSION --to FILE` は、登録された全配布元（今は SIL だけ）を読む。
+`ktav catalog sync --all --version CATALOG_VERSION --to FILE` は、一覧を読む登録された全配布元（今は SIL だけ）を読み、さらに、ktav に固定した配布物（固定配布物。この節の後半で述べる）を読む。
 `--all` は、`https://api.github.com/repos/silnrsi/fonts` の `default_branch` と、`git/ref/heads/BRANCH` の `object.sha` で、既定のブランチの先頭を完全なコミット ID に解決してから読む。
 `--all` と `--publisher` か `--revision` の併用、`--revision` の無い `--publisher`、`--publisher` の無い `--revision`、どちらも無い指定は、終了コード 2 の引数エラーになる。
 同期は利用中のカタログを変えず、生成した ZIP は `catalog list --from` と `catalog update --from` に、返した SHA-256 とともに渡して読む。
 Rust では `catalog::sync(Publisher::Sil, COMMIT, VERSION, FILE)` と `catalog::sync_all(VERSION, FILE)` が同じ同期を行う。
+CLI の `--publisher` は `catalog::sync` で、`--all` は `catalog::sync_all` で同期し、Aleph も同じ二つの関数を呼べる。
 `catalog sync` は WASI の CLI に無い。
 [ADR 0015](adr/0015-sync-upstream-font-catalogs.md)
 
@@ -60,9 +61,9 @@ ZIP のルートからフォントのディレクトリまでのどれかに、�
 
 生成する ZIP は、`index.json` の `upstream_sha256` に `upstream.json` の SHA-256 を記録し、アセットの識別に配布元 URL を含める。
 `upstream.json` は、`format`（`1`）、`publishers`、`entries`、`report` を持つ。
-`publishers` の各要素は、`publisher`（`sil`）、`revision`（コミット ID）、`responses`（一覧を得るために受けた応答ごとの `url`、本文の `sha256`、本文を RFC 4648 の標準の字母とパディングの Base64 で書いた `body`）を持つ。
+`publishers` の SIL の要素は、`publisher`（`sil`）、`revision`（コミット ID）、`responses`（一覧を得るために受けた応答ごとの `url`、本文の `sha256`、本文を RFC 4648 の標準の字母とパディングの Base64 で書いた `body`）を持つ。
 `--all` の `responses` は、リポジトリ、ブランチ、`families.json` の三つの応答である。
-`entries` は `families.json` の全エントリーをキーの順に一度ずつ持ち、各要素は `publisher`、`id`（エントリーのキー）、`metadata`（元のエントリーの JSON）、`files`、`exclusion` を持つ。
+`entries` は、先頭に `families.json` の全エントリーをキーの順に一度ずつ持ち、その各要素は `publisher`、`id`（エントリーのキー）、`metadata`（元のエントリーの JSON）、`files`、`exclusion` を持つ。
 `files` は、取得した ZIP（`path` が `null`）と、読んだ `OFL.txt` とフォントの、`path`、`url`（ZIP の URL）、`sha256` である。
 ZIP を取得しなかったエントリーの `files` は空である。
 `exclusion` は、収録したエントリーでは `null`、見送ったエントリーでは理由の文字列である。
@@ -70,6 +71,42 @@ ZIP を取得しなかったエントリーの `files` は空である。
 `format` の無い `upstream.json`（カタログ版 `2`）は、以前の実装が書いた別の形である。
 `Catalog::upstream_json` は、選択済みのカタログの `upstream.json` のバイト列を、索引の SHA-256 と照合してから返し、`upstream.json` の無いカタログでは `None` を返す。
 [ADR 0015](adr/0015-sync-upstream-font-catalogs.md)
+
+固定配布物は、配布版、ZIP の URL、SHA-256、ライセンス文書のパスを ktav に固定した配布物で、`--all` だけが読む。
+今の固定配布物は次の三つで、表の配布元は [ADR 0017](adr/0017-discover-complete-upstream-font-inventories.md) の `publisher` の名前である。
+
+| `id` | 配布元 | 版 | URL | SHA-256 | ライセンス文書 |
+| --- | --- | --- | --- | --- | --- |
+| `source-serif-4.005R` | `adobe` | `4.005R` | `https://github.com/adobe-fonts/source-serif/releases/download/4.005R/source-serif-4.005_Desktop.zip` | `549fdb8f9a682bd06944298621404969f6de77c2e422ff3b8244a1dcd6a0c425` | `source-serif-4.005_Desktop/LICENSE.md` |
+| `league-spartan-2.220` | `theleague` | `2.220` | `https://github.com/theleagueof/league-spartan/releases/download/2.220/LeagueSpartan-2.220.zip` | `7de07d919332c1e7a95744fdff78facf44588f093ce023dc34826bda12bf56d0` | `LeagueSpartan-2.220/OFL.md` |
+| `bagnard-9747d80ddaf841eb2779ed45ea1d8ac2` | `fontlibrary` | `9747d80ddaf841eb2779ed45ea1d8ac2`（Font Library の `commit.hash`） | `https://fontlibrary.org/assets/downloads/bagnard/9747d80ddaf841eb2779ed45ea1d8ac2/bagnard.zip` | `dfa594015765ca34eb52d3bab074385d3f6101306ffd821038576b4810cedefb` | `Bagnard-master/OFL.txt` |
+
+同期は、固定配布物の ZIP の SHA-256 が表の値と一致したときにだけ、その ZIP を読む。
+一致した ZIP の中で、名前が `.ttf`、`.otf`、`.ttc`、`.otc`（大文字と小文字を区別しない）で終わる全ファイルを収録する。
+収録したフォントのライセンス文書は表のライセンス文書で、用途の判定では OFL 1.1 として扱う。
+収録したフォントの、索引の `source` と、アセットの識別に使う配布元は、表の配布元の名前（`adobe` など）で、版は表の版である。
+SIL のフォントの `source` が `SIL Global` であるのと違い、固定配布物のフォントの `source` は [ADR 0017](adr/0017-discover-complete-upstream-font-inventories.md) の `publisher` の名前を使う。
+[ADR 0016](adr/0016-sync-multiple-font-publishers.md)
+
+固定配布物を一つでも収録できないときは、同期を失敗させ、`FILE` を作らない。
+SHA-256 が表の値と違うときは、終了コード 1 の `hash_mismatch` で失敗する。
+ZIP の取得が失敗したとき（HTTP 404 と 410 を含む）は、終了コード 1 の `network` で失敗する。
+SHA-256 が一致した ZIP を読めないとき、表のライセンス文書が無いとき、フォントを読めないとき、フォントが一つも無いときも、終了コード 1 で失敗する。
+新しい ZIP は、SIL と固定配布物の全部を取得して確かめた後にだけ書く。
+[ADR 0016](adr/0016-sync-multiple-font-publishers.md)
+
+`--all` の `upstream.json` は、固定配布物を、`publishers` の SIL の要素の後の一つの要素として記録する。
+その要素は、`publisher` が `fixed`、`revision` が `null`、`responses` が空の配列である。
+`entries` には、SIL のエントリーの後に、固定配布物ごとに表の順で一つのエントリーを足す。
+そのエントリーの `publisher` は `fixed`、`id` は表の `id`、`exclusion` は `null` である。
+その `metadata` は、`publisher`（配布元の名前）、`version`、`url`、`sha256`（表の値）、`license`（ライセンス文書のパス）を持つオブジェクトである。
+その `files` は、取得した ZIP の一つ（`path` が `null`）だけである。
+`fixed` は `upstream.json` の中でだけ使い、索引の `source` には使わない。
+[ADR 0016](adr/0016-sync-multiple-font-publishers.md)
+
+同期とカタログの選択は、import したフォントと関連文書を変えない。
+そのため、選んだカタログに同じフォントがあっても、import の項目は同じ ID のまま、カタログの項目とは別の項目として検索できる。
+[ADR 0016](adr/0016-sync-multiple-font-publishers.md)
 
 ## 検索、コピー、キャッシュ
 

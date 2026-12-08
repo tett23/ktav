@@ -341,7 +341,8 @@ enum CatalogCommand {
     },
     /// Build a local snapshot from upstream font lists and print its SHA-256.
     Sync {
-        /// Read every registered publisher at the head of its list.
+        /// Read every registered publisher at the head of its list, and the distributions
+        /// pinned in ktav by URL and SHA-256.
         #[arg(long, conflicts_with_all = ["publisher", "revision"], required_unless_present = "publisher")]
         all: bool,
         /// Read this publisher's list.

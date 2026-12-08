@@ -1,6 +1,6 @@
 //! ADR 0015: synchronizing the SIL font collection through a local test distributor.
 
-use super::sync::{Publisher, sync_with};
+use super::sync::{Fixed, Publisher, sync_with};
 use super::*;
 use crate::base64::STANDARD;
 use crate::library::Library;
@@ -13,13 +13,13 @@ use std::{
     thread,
 };
 
-const REVISION: &str = "5a8982dae37a300eef2670b0023e810b0810d317";
+pub(super) const REVISION: &str = "5a8982dae37a300eef2670b0023e810b0810d317";
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 const LIST: &str = "raw.githubusercontent.com/silnrsi/fonts";
 const DOWNLOADS: &str = "https://software.sil.org/downloads/r";
 
 #[derive(Clone)]
-enum Reply {
+pub(super) enum Reply {
     Body(Vec<u8>),
     Status(u16),
     /// Promise a longer body than is sent, then close the connection.
@@ -27,14 +27,14 @@ enum Reply {
 }
 
 /// A local HTTP distributor. A request for `https://HOST/PATH` arrives as `/HOST/PATH`.
-struct Server {
+pub(super) struct Server {
     base: String,
     replies: Arc<Mutex<BTreeMap<String, Reply>>>,
     requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl Server {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let replies = Arc::new(Mutex::new(BTreeMap::new()));
@@ -54,12 +54,12 @@ impl Server {
     }
 
     /// Serves `url`, an `https://` URL that the sync requests.
-    fn serve(&self, url: &str, reply: Reply) {
+    pub(super) fn serve(&self, url: &str, reply: Reply) {
         let path = url.strip_prefix("https:/").unwrap().to_owned();
         self.replies.lock().unwrap().insert(path, reply);
     }
 
-    fn requested(&self, url: &str) -> usize {
+    pub(super) fn requested(&self, url: &str) -> usize {
         let path = url.strip_prefix("https:/").unwrap();
         self.requests
             .lock()
@@ -75,8 +75,19 @@ impl Server {
         version: &str,
         output: &Path,
     ) -> Result<Snapshot> {
+        self.sync_fixed(publishers, &[], version, output)
+    }
+
+    /// Synchronizes the publishers and the fixed distributions through this server.
+    pub(super) fn sync_fixed(
+        &self,
+        publishers: &[(Publisher, Option<&str>)],
+        fixed: &[Fixed<'_>],
+        version: &str,
+        output: &Path,
+    ) -> Result<Snapshot> {
         let agent = ureq::Agent::new_with_defaults();
-        sync_with(publishers, version, output, |url| {
+        sync_with(publishers, fixed, version, output, |url| {
             let url = url.replacen("https://", &format!("{}/", self.base), 1);
             download(&agent, &url)
         })
@@ -128,7 +139,7 @@ fn respond(
     let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
-fn font(family: &str, style: &str) -> Vec<u8> {
+pub(super) fn font(family: &str, style: &str) -> Vec<u8> {
     let name = [
         (1_u16, family.encode_utf16().collect::<Vec<_>>()),
         (2, style.encode_utf16().collect()),
@@ -159,7 +170,7 @@ fn font(family: &str, style: &str) -> Vec<u8> {
     font
 }
 
-fn zip(members: &[(&str, &[u8])]) -> Vec<u8> {
+pub(super) fn zip(members: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, bytes) in members {
         writer.start_file(*name, FileOptions::default()).unwrap();
@@ -169,7 +180,7 @@ fn zip(members: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 /// An OFL.txt in the form SIL distributes: the notice, a preamble, then the full license.
-fn ofl(notice: &str) -> Vec<u8> {
+pub(super) fn ofl(notice: &str) -> Vec<u8> {
     format!(
         "Copyright (c) {notice}\r\n\r\nThis Font Software is licensed under the SIL Open Font License, Version 1.1.\r\n\
          This license is copied below, and is also available with a FAQ at:\r\nhttps://openfontlicense.org\r\n\r\n\r\n\
@@ -204,19 +215,19 @@ fn entry(family: &str, version: &str, url: &str, root: Option<&str>, files: &[&s
     })
 }
 
-fn list_url(revision: &str) -> String {
+pub(super) fn list_url(revision: &str) -> String {
     format!("https://{LIST}/{revision}/families.json")
 }
 
-fn member(path: &Path, name: &str) -> Vec<u8> {
+pub(super) fn member(path: &Path, name: &str) -> Vec<u8> {
     let mut archive = ZipArchive::new(File::open(path).unwrap()).unwrap();
     member_bytes(&mut archive, name).unwrap()
 }
 
 /// A distributor whose list has one included two-face entry, an older version of the
 /// same family, and entries excluded for each reason the sync records.
-struct Collection {
-    server: Server,
+pub(super) struct Collection {
+    pub(super) server: Server,
     list: Vec<u8>,
     one: Vec<u8>,
     old: Vec<u8>,
@@ -231,7 +242,7 @@ const ONE: &str = "https://software.sil.org/downloads/r/one/One-2.000.zip";
 const OLD: &str = "https://software.sil.org/downloads/r/one/One-1.000.zip";
 
 impl Collection {
-    fn new(revision: &str) -> Self {
+    pub(super) fn new(revision: &str) -> Self {
         let server = Server::start();
         let regular = font("One", "Regular");
         let bold = font("One", "Bold");

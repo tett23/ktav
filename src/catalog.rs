@@ -1173,6 +1173,9 @@ mod list_tests;
 #[cfg(all(test, not(target_os = "wasi")))]
 mod sync_tests;
 
+#[cfg(all(test, not(target_os = "wasi")))]
+mod sync_fixed_tests;
+
 #[cfg(test)]
 mod url_tests {
     use super::check_url;

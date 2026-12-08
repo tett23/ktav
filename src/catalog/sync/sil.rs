@@ -2,6 +2,7 @@
 
 use super::{
     EntryRecord, Fetched, Fetcher, FileRecord, Listing, Package, Publisher, PublisherRecord,
+    font_file,
 };
 use crate::catalog::{
     AssetResponse, catalog_error, check_member_name, check_url, check_version, member_bytes,
@@ -214,14 +215,6 @@ fn versioned(relative: &str, version: &str) -> bool {
     })
 }
 
-fn font_file(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, extension)| {
-        ["ttf", "otf", "ttc", "otc"]
-            .iter()
-            .any(|format| extension.eq_ignore_ascii_case(format))
-    })
-}
-
 /// The files fetched for an entry, and its package or the reason it was excluded.
 struct Decision {
     files: Vec<FileRecord>,
@@ -324,7 +317,7 @@ fn package(
         })
         .collect::<std::result::Result<Vec<_>, String>>()?;
     Ok(Package {
-        source: SOURCE,
+        source: SOURCE.to_owned(),
         release: candidate.version.to_owned(),
         url: url.to_owned(),
         archive_sha256: digest.to_owned(),

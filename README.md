@@ -27,6 +27,7 @@ For a catalog ZIP you built or downloaded yourself, pass the file and its SHA-25
 
 To build your own catalog from the [SIL font collection](https://github.com/silnrsi/fonts), run `ktav catalog sync --publisher sil --revision COMMIT --version sil-1 --to sil-1.zip` with a complete commit ID, or `ktav catalog sync --all --version all-1 --to all-1.zip` to read the current head of every supported publisher.
 ktav downloads each OFL distribution the list names, keeps the fonts together with the distribution's `OFL.txt`, records skipped entries and their reasons in the ZIP's `upstream.json`, and prints the ZIP's SHA-256.
+`--all` also reads three distributions pinned in ktav by URL and SHA-256 (Adobe's Source Serif 4.005R, The League of Moveable Type's League Spartan 2.220 and Font Library's Bagnard), and fails without writing the ZIP if one of them cannot be downloaded or no longer has the pinned SHA-256.
 Pass that SHA-256 to `ktav catalog update sil-1 --from sil-1.zip --sha256 DIGEST` to select the catalog.
 
 Without `--source`, `ktav search` includes catalog, registered, imported, and system fonts. Use `--source system` to list fonts from Core Text on macOS or Fontconfig on Linux, and `--source import` to list only imports. `--source local` includes both registered fonts and imports.
