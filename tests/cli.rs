@@ -1626,3 +1626,133 @@ fn adr0014_cache_clear_removes_cached_indexes_without_counting_them() {
     );
     assert!(!cache.exists());
 }
+
+#[test]
+fn adr0015_a3_sync_rejects_mixed_or_incomplete_publisher_arguments() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let to = temp.path().join("sync.zip");
+    let to = to.to_str().unwrap();
+    let revision = "5a8982dae37a300eef2670b0023e810b0810d317";
+    for args in [
+        &[
+            "catalog",
+            "sync",
+            "--all",
+            "--publisher",
+            "sil",
+            "--revision",
+            revision,
+            "--version",
+            "1",
+            "--to",
+            to,
+        ][..],
+        &[
+            "catalog",
+            "sync",
+            "--all",
+            "--publisher",
+            "sil",
+            "--version",
+            "1",
+            "--to",
+            to,
+        ],
+        &[
+            "catalog",
+            "sync",
+            "--all",
+            "--revision",
+            revision,
+            "--version",
+            "1",
+            "--to",
+            to,
+        ],
+        &[
+            "catalog",
+            "sync",
+            "--publisher",
+            "sil",
+            "--version",
+            "1",
+            "--to",
+            to,
+        ],
+        &[
+            "catalog",
+            "sync",
+            "--revision",
+            revision,
+            "--version",
+            "1",
+            "--to",
+            to,
+        ],
+        &["catalog", "sync", "--version", "1", "--to", to],
+        &[
+            "catalog",
+            "sync",
+            "--publisher",
+            "sil",
+            "--revision",
+            revision,
+            "--to",
+            to,
+        ],
+        &[
+            "catalog",
+            "sync",
+            "--publisher",
+            "sil",
+            "--revision",
+            revision,
+            "--version",
+            "1",
+        ],
+        &[
+            "catalog",
+            "sync",
+            "--publisher",
+            "adobe",
+            "--revision",
+            revision,
+            "--version",
+            "1",
+            "--to",
+            to,
+        ],
+    ] {
+        let output = run(&state, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+    }
+    assert!(!state.exists());
+    assert!(!Path::new(to).exists());
+}
+
+#[test]
+fn adr0015_sync_rejects_an_abbreviated_revision_before_fetching() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let to = temp.path().join("sync.zip");
+    let output = run(
+        &state,
+        &[
+            "catalog",
+            "sync",
+            "--publisher",
+            "sil",
+            "--revision",
+            "5a8982d",
+            "--version",
+            "1",
+            "--to",
+            to.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("commit"));
+    assert!(!to.exists());
+}

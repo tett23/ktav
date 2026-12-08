@@ -1,5 +1,6 @@
 //! ADR 0039: the small dependencies that ktav implements itself.
 
+use ktav_fonts::base64::STANDARD;
 use ktav_fonts::deflate;
 use ktav_fonts::sha256::{self, Sha256};
 use ktav_fonts::tempfile::{self, Builder, NamedTempFile};
@@ -580,4 +581,45 @@ fn adr0039_i13_reads_info_zip_archives() {
             ("two.txt".to_owned(), b"second file\n".to_vec()),
         ]
     );
+}
+
+#[test]
+fn adr0039_i11_matches_the_rfc_4648_examples() {
+    for (bytes, text) in [
+        ("", ""),
+        ("f", "Zg=="),
+        ("fo", "Zm8="),
+        ("foo", "Zm9v"),
+        ("foob", "Zm9vYg=="),
+        ("fooba", "Zm9vYmE="),
+        ("foobar", "Zm9vYmFy"),
+    ] {
+        assert_eq!(STANDARD.encode(bytes), text, "{bytes:?}");
+        assert_eq!(STANDARD.decode(text).unwrap(), bytes.as_bytes(), "{text:?}");
+    }
+}
+
+#[test]
+fn adr0039_i11_round_trips_every_byte_value() {
+    for len in 0..=300 {
+        let bytes = random_bytes(len, 0x15b6 + len as u64);
+        assert_eq!(
+            STANDARD.decode(STANDARD.encode(&bytes)).unwrap(),
+            bytes,
+            "{len}"
+        );
+    }
+    let all: Vec<u8> = (0..=255).collect();
+    let text = STANDARD.encode(&all);
+    assert!(text.ends_with("+/w=="), "{text}");
+    assert_eq!(STANDARD.decode(text).unwrap(), all);
+}
+
+#[test]
+fn adr0039_i11_rejects_bad_padding_and_characters() {
+    for text in [
+        "Zg=", "Zg", "Z!==", "Z", "Zg==Zg==", "=Zg=", "Zm9v\n", "Zm-_", "Zh==",
+    ] {
+        assert!(STANDARD.decode(text).is_err(), "{text:?}");
+    }
 }
