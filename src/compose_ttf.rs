@@ -52,10 +52,8 @@ pub fn allocate(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocatio
             )
         };
         let font = FontRef::from_index(source.bytes, source.font.face).map_err(read_error)?;
-        let cmap = font.cmap().map_err(read_error)?;
-        let (_, _, table) = cmap
-            .best_subtable()
-            .filter(|(_, record, _)| !record.is_symbol() && !record.is_mac_roman())
+        let mapped = best_unicode_characters(&font)
+            .map_err(read_error)?
             .ok_or_else(|| {
                 crate::library::edition_error(
                     source.font,
@@ -65,11 +63,6 @@ pub fn allocate(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocatio
                     ),
                 )
             })?;
-        let mapped: BTreeSet<char> = table
-            .iter_with_limits(CmapIterLimits::default_for_font(&font))
-            .filter(|&(_, id)| id != GlyphId::NOTDEF)
-            .filter_map(|(point, _)| char::from_u32(point))
-            .collect();
         if Some(source.font.id.as_str()) == emoji_font {
             characters.extend(
                 mapped
@@ -129,6 +122,30 @@ pub fn allocate(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocatio
                 })
         })
         .collect()
+}
+
+/// The characters that the best Unicode subtable maps to a glyph other than
+/// `.notdef`; `None` when the best subtable is missing, a symbol or a
+/// Macintosh Roman subtable.
+fn best_unicode_characters(
+    font: &FontRef<'_>,
+) -> std::result::Result<Option<BTreeSet<char>>, read_fonts::ReadError> {
+    let cmap = font.cmap()?;
+    Ok(cmap
+        .best_subtable()
+        .filter(|(_, record, _)| !record.is_symbol() && !record.is_mac_roman())
+        .map(|(_, _, table)| {
+            table
+                .iter_with_limits(CmapIterLimits::default_for_font(font))
+                .filter(|&(_, id)| id != GlyphId::NOTDEF)
+                .filter_map(|(point, _)| char::from_u32(point))
+                .collect()
+        }))
+}
+
+/// The glyph that the cmap gives `codepoint`, `.notdef` included.
+fn nominal_glyph(font: &FontRef<'_>, codepoint: u32) -> Result<Option<GlyphId>> {
+    Ok(font.cmap().map_err(read_error)?.map_codepoint(codepoint))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -278,10 +295,7 @@ fn build_composite(
         let Some((_, face, _)) = &emoji else {
             return Ok(None);
         };
-        Ok(face
-            .cmap()
-            .map_err(read_error)?
-            .map_codepoint(character as u32)
+        Ok(nominal_glyph(face, character as u32)?
             .filter(|id| *id != GlyphId::NOTDEF)
             .map(compose_emoji::glyph_u16))
     };
@@ -319,10 +333,7 @@ fn build_composite(
             emoji_characters.insert(character);
             continue;
         }
-        let glyph = faces[adjustment.font.as_str()]
-            .cmap()
-            .map_err(read_error)?
-            .map_codepoint(character as u32)
+        let glyph = nominal_glyph(&faces[adjustment.font.as_str()], character as u32)?
             .filter(|id| *id != GlyphId::NOTDEF)
             .ok_or_else(|| missing_character(&adjustment.font, character))?;
         // ADR 0035: one copy of each glyph of a region.
@@ -2210,6 +2221,9 @@ fn name(family: &str, postscript: &str) -> Result<Vec<u8>> {
     bytes.extend(strings);
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod readback;
 
 pub(crate) fn sfnt(version: [u8; 4], mut tables: Vec<([u8; 4], Vec<u8>)>) -> Result<Vec<u8>> {
     tables.sort_unstable_by_key(|(tag, _)| *tag);

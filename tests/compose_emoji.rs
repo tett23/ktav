@@ -2,10 +2,13 @@
 //! substitutions of composite fonts. Every face is assembled in the test.
 
 use ktav_fonts::tempfile;
+#[path = "support/adr0040_export.rs"]
+mod adr0040_export;
+use adr0040_export::export;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{CharacterClass, Recipe, Source, SourceDocument},
-    compose_ttf::{Allocation, allocate, export},
+    compose_ttf::{Allocation, allocate},
     sha256,
 };
 use read_fonts::{

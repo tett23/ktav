@@ -1,8 +1,11 @@
 use ktav_fonts::tempfile;
+#[path = "support/adr0040_export.rs"]
+mod adr0040_export;
+use adr0040_export::export;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{CharacterClass, Recipe, Source, SourceDocument},
-    compose_ttf::{Allocation, export},
+    compose_ttf::Allocation,
     sha256,
 };
 use read_fonts::{FontRef, TableProvider, tables::glyf::Glyph};

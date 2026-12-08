@@ -72,6 +72,14 @@ pub(crate) fn outline(font: &FontRef<'_>, id: GlyphId, transform: Transform) -> 
     to_cubic_path(path, |x, y| transform.point(x, y).into())
 }
 
+impl CffGlyph {
+    /// The Type 2 path operators and operands of the glyph.
+    #[cfg(test)]
+    pub(crate) fn path_bytes(&self) -> &[u8] {
+        &self.path_bytes
+    }
+}
+
 /// An empty glyph, for a bitmap face without outlines (ADR 0032).
 pub(crate) fn empty() -> CffGlyph {
     CffGlyph {

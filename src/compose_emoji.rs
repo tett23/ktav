@@ -131,7 +131,7 @@ pub(crate) enum Lookup {
 }
 
 /// The `ccmp` lookups of the emoji face and the lookups they call.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct EmojiLayout {
     lookups: BTreeMap<u16, SourceLookup>,
     feature: BTreeSet<u16>,

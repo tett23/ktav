@@ -37,6 +37,7 @@ pub(crate) struct GsubPlan<'p> {
 }
 
 /// A substitution rule: its lookup type, inputs and outputs.
+#[derive(Debug)]
 struct Rule {
     kind: u16,
     inputs: Vec<u16>,
@@ -44,6 +45,7 @@ struct Rule {
 }
 
 /// The `GSUB` rules of a face that its features reach.
+#[derive(Debug)]
 pub(crate) struct FaceGsub {
     rules: Vec<Rule>,
 }

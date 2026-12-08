@@ -260,6 +260,17 @@ pub(crate) fn has_glyph_classes(font: &FontRef<'_>) -> Result<bool> {
     Ok(read_gdef(font)?.is_some_and(|gdef| gdef.classes.is_some()))
 }
 
+/// The `GSUB` and `GPOS` that the composite writer reads from a face, for
+/// the readback of ADR 0040.
+#[cfg(test)]
+pub(crate) fn readback_layouts(font: &FontRef<'_>) -> [Result<String>; 3] {
+    [
+        read_layout(font, Table::Gsub).map(|layout| format!("{layout:?}")),
+        read_gpos(font).map(|layout| format!("{layout:?}")),
+        read_gdef(font).map(|gdef| format!("{gdef:?}")),
+    ]
+}
+
 fn in_face(mut error: Error, font_id: &str) -> Error {
     if error.font_id.is_none() {
         error.message = format!("Face {font_id}: {}", error.message);
