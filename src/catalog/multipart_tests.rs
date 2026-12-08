@@ -66,7 +66,10 @@ impl Fixture {
             let suffix = url.strip_prefix(BASE).expect("unexpected release URL");
             requested.push(suffix.to_owned());
             match &assets[suffix] {
-                Ok(bytes) => Ok(Box::new(Cursor::new(bytes.clone()))),
+                Ok(bytes) => Ok(Download {
+                    body: Box::new(Cursor::new(bytes.clone())),
+                    length: Some(bytes.len() as u64),
+                }),
                 Err(status) => Err(ureq::Error::StatusCode(*status)),
             }
         });

@@ -418,14 +418,28 @@ fn collect_asset(
 #[cfg(not(target_os = "wasi"))]
 pub fn update(state_dir: &Path, version: &str) -> Result<String> {
     let agent = https_agent();
-    update_from(state_dir, version, |url| {
-        let response = agent.get(url).call()?;
-        Ok(Box::new(response.into_body().into_reader()))
-    })
+    update_from(state_dir, version, |url| download(&agent, url))
+}
+
+/// A response body with the `Content-Length` the server reported, if any.
+#[cfg(not(target_os = "wasi"))]
+pub(crate) struct Download {
+    body: Box<dyn Read>,
+    length: Option<u64>,
 }
 
 #[cfg(not(target_os = "wasi"))]
-type AssetResponse = std::result::Result<Box<dyn Read>, ureq::Error>;
+type AssetResponse = std::result::Result<Download, ureq::Error>;
+
+#[cfg(not(target_os = "wasi"))]
+fn download(agent: &ureq::Agent, url: &str) -> AssetResponse {
+    let response = agent.get(url).call()?;
+    let length = response.body().content_length();
+    Ok(Download {
+        body: Box::new(response.into_body().into_reader()),
+        length,
+    })
+}
 
 #[cfg(not(target_os = "wasi"))]
 fn update_from(
@@ -434,26 +448,83 @@ fn update_from(
     mut retrieve: impl FnMut(&str) -> AssetResponse,
 ) -> Result<String> {
     check_version(version)?;
-    let url = format!("{RELEASES}/catalog-{version}/catalog-{version}.zip");
-    let checksum_url = format!("{url}.sha256");
-    let checksum = String::from_utf8(read_bounded(
-        retrieve(&checksum_url).map_err(network_error)?,
-        4096,
-        &checksum_url,
-    )?)
-    .map_err(|error| catalog_error(error.to_string()))?;
+    let release = Release::locate(version, &mut retrieve)?;
+    let digest = release.digest.clone();
+    install_with(state_dir, version, &digest, |file| {
+        release.copy_to(file, retrieve)
+    })
+}
+
+/// A published catalog ZIP, either single or in parts (ADR 0026), with its expected digest.
+#[cfg(not(target_os = "wasi"))]
+struct Release {
+    url: String,
+    digest: String,
+    archive: Published,
+}
+
+#[cfg(not(target_os = "wasi"))]
+enum Published {
+    Single(Download),
+    Parts(multipart::Manifest),
+}
+
+#[cfg(not(target_os = "wasi"))]
+impl Release {
+    /// Reads the checksum and opens the single ZIP, or reads the parts manifest after a 404.
+    /// No ZIP or part body has been read when this returns.
+    fn locate(version: &str, mut retrieve: impl FnMut(&str) -> AssetResponse) -> Result<Self> {
+        let url = format!("{RELEASES}/catalog-{version}/catalog-{version}.zip");
+        let checksum_url = format!("{url}.sha256");
+        let digest = read_checksum(
+            retrieve(&checksum_url).map_err(network_error)?,
+            &checksum_url,
+        )?;
+        let archive = match retrieve(&url) {
+            Ok(input) => Published::Single(input),
+            Err(ureq::Error::StatusCode(404)) => {
+                Published::Parts(multipart::Manifest::fetch(version, &url, retrieve)?)
+            }
+            Err(error) => return Err(network_error(error)),
+        };
+        Ok(Self {
+            url,
+            digest,
+            archive,
+        })
+    }
+
+    /// The total number of bytes to transfer, when known.
+    fn size(&self) -> Option<u64> {
+        match &self.archive {
+            Published::Single(input) => input.length,
+            Published::Parts(manifest) => Some(manifest.size()),
+        }
+    }
+
+    /// Writes the joined ZIP and returns its SHA-256.
+    fn copy_to(
+        self,
+        output: &mut impl Write,
+        retrieve: impl FnMut(&str) -> AssetResponse,
+    ) -> Result<String> {
+        match self.archive {
+            Published::Single(input) => stream_digest(input.body, output),
+            Published::Parts(manifest) => manifest.copy_to(&self.url, output, retrieve),
+        }
+    }
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn read_checksum(input: Download, url: &str) -> Result<String> {
+    let checksum = String::from_utf8(read_bounded(input.body, 4096, url)?)
+        .map_err(|error| catalog_error(error.to_string()))?;
     let digest = checksum
         .split_whitespace()
         .next()
         .ok_or_else(|| catalog_error("The catalog checksum is empty"))?;
     check_digest(digest)?;
-    match retrieve(&url) {
-        Ok(input) => install_reader(state_dir, version, input, digest),
-        Err(ureq::Error::StatusCode(404)) => {
-            multipart::install_parts(state_dir, version, digest, &url, retrieve)
-        }
-        Err(error) => Err(network_error(error)),
-    }
+    Ok(digest.to_owned())
 }
 
 #[cfg(not(target_os = "wasi"))]
@@ -467,6 +538,153 @@ fn read_bounded(input: impl Read, limit: u64, url: &str) -> Result<Vec<u8>> {
         return Err(catalog_error(format!("{url} exceeds {limit} bytes")));
     }
     Ok(bytes)
+}
+
+/// The largest published index that `list` reads (ADR 0014).
+pub const INDEX_LIMIT: u64 = 1 << 30;
+
+/// Lists the fonts of a published catalog version without selecting it.
+///
+/// Reads a verified cached index unless `use_cache` is false, then the published
+/// `catalog-VERSION.index.json`. When either index asset is missing, downloads the
+/// catalog ZIP to a temporary file; `on_download` receives its total size, or `None`
+/// when unknown, before any ZIP body is read. With `use_cache` false, the cache is
+/// neither read nor written.
+#[cfg(not(target_os = "wasi"))]
+pub fn list(
+    state_dir: &Path,
+    version: &str,
+    use_cache: bool,
+    on_download: impl FnMut(Option<u64>),
+) -> Result<Vec<FontInfo>> {
+    let agent = https_agent();
+    list_with(
+        state_dir,
+        version,
+        use_cache,
+        INDEX_LIMIT,
+        |url| download(&agent, url),
+        on_download,
+    )
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn list_with(
+    state_dir: &Path,
+    version: &str,
+    use_cache: bool,
+    index_limit: u64,
+    mut retrieve: impl FnMut(&str) -> AssetResponse,
+    mut on_download: impl FnMut(Option<u64>),
+) -> Result<Vec<FontInfo>> {
+    check_version(version)?;
+    let cache = index_cache_path(state_dir, version);
+    if use_cache && let Some(index) = cached_index(&cache, version) {
+        return Ok(index.fonts);
+    }
+    let (bytes, index) = match published_index(version, index_limit, &mut retrieve)? {
+        Some(bytes) => {
+            let index = parse_index(&bytes, version)?;
+            (bytes, index)
+        }
+        None => {
+            let release = Release::locate(version, &mut retrieve)?;
+            on_download(release.size());
+            let mut staging = NamedTempFile::new_in(std::env::temp_dir())?;
+            let digest = release.digest.clone();
+            if release.copy_to(staging.as_file_mut(), retrieve)? != digest {
+                return Err(archive_mismatch());
+            }
+            staging.as_file_mut().rewind()?;
+            read_archive_index(staging.as_file_mut(), version)?
+        }
+    };
+    if use_cache {
+        // The listing is already verified, so a cache that cannot be written is only skipped.
+        let _ = store_index(&cache, &bytes);
+    }
+    Ok(index.fonts)
+}
+
+/// Returns the verified published index, or `None` when either asset is HTTP 404.
+#[cfg(not(target_os = "wasi"))]
+fn published_index(
+    version: &str,
+    limit: u64,
+    mut retrieve: impl FnMut(&str) -> AssetResponse,
+) -> Result<Option<Vec<u8>>> {
+    let url = format!("{RELEASES}/catalog-{version}/catalog-{version}.index.json");
+    let checksum_url = format!("{url}.sha256");
+    let digest = match retrieve(&checksum_url) {
+        Ok(input) => read_checksum(input, &checksum_url)?,
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
+        Err(error) => return Err(network_error(error)),
+    };
+    let input = match retrieve(&url) {
+        Ok(input) => input,
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
+        Err(error) => return Err(network_error(error)),
+    };
+    if input.length.is_some_and(|length| length > limit) {
+        return Err(catalog_error(format!("{url} exceeds {limit} bytes")));
+    }
+    let bytes = read_bounded(input.body, limit, &url)?;
+    check_hash(&bytes, &digest, &url)?;
+    Ok(Some(bytes))
+}
+
+/// Lists the fonts of a local catalog ZIP after checking its SHA-256, version and index.
+pub fn list_from(version: &str, path: &Path, digest: &str) -> Result<Vec<FontInfo>> {
+    check_version(version)?;
+    check_digest(digest)?;
+    let mut file = File::open(path)?;
+    if stream_digest(&mut file, io::sink())? != digest {
+        return Err(archive_mismatch());
+    }
+    file.rewind()?;
+    Ok(read_archive_index(file, version)?.1.fonts)
+}
+
+fn read_archive_index(input: impl Read + Seek, version: &str) -> Result<(Vec<u8>, Index)> {
+    let mut archive = ZipArchive::new(input).map_err(zip_error)?;
+    let (bytes, index) = load_archive_index(&mut archive)?;
+    check_index_version(&index, version)?;
+    Ok((bytes, index))
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn index_cache_path(state_dir: &Path, version: &str) -> PathBuf {
+    index_cache_directory(state_dir).join(format!("{version}.json"))
+}
+
+fn index_cache_directory(state_dir: &Path) -> PathBuf {
+    state_dir.join("cache").join("catalog-index")
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn cached_index(path: &Path, version: &str) -> Option<Index> {
+    parse_index(&fs::read(path).ok()?, version).ok()
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn store_index(path: &Path, bytes: &[u8]) -> Result<()> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| catalog_error("The index cache needs a directory"))?;
+    fs::create_dir_all(directory)?;
+    let mut staging = NamedTempFile::new_in(directory)?;
+    staging.write_all(bytes)?;
+    staging.as_file().sync_all()?;
+    staging.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// Removes the cached published indexes that `list` keeps.
+pub fn clear_index_cache(state_dir: &Path) -> Result<()> {
+    match fs::remove_dir_all(index_cache_directory(state_dir)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Select an explicit snapshot from a caller-provided local file and known digest.
@@ -499,20 +717,12 @@ fn install_with(
     let mut staging = NamedTempFile::new_in(directory)?;
     let actual = write(staging.as_file_mut())?;
     if actual != digest {
-        return Err(Error::new(
-            "hash_mismatch",
-            "Catalog archive SHA-256 mismatch",
-        ));
+        return Err(archive_mismatch());
     }
 
     let mut archive = ZipArchive::new(staging.as_file_mut()).map_err(zip_error)?;
     let index = load_index(&mut archive)?;
-    if index.version != version {
-        return Err(catalog_error(format!(
-            "Expected catalog {version}, found {}",
-            index.version
-        )));
-    }
+    check_index_version(&index, version)?;
     for (path, asset) in &index.assets {
         let bytes = member_bytes(&mut archive, archive_name(path)?)?;
         check_hash(&bytes, &asset.sha256, path.display())?;
@@ -529,21 +739,14 @@ fn install_with(
 }
 
 fn load_index(archive: &mut ZipArchive<impl Read + Seek>) -> Result<Index> {
-    let bytes = member_bytes(archive, INDEX)?;
-    let index: Index =
-        serde_json::from_slice(&bytes).map_err(|error| catalog_error(error.to_string()))?;
-    check_version(&index.version)?;
-    if index.schema != SCHEMA {
-        return Err(catalog_error(format!(
-            "Unknown catalog schema {}",
-            index.schema
-        )));
-    }
+    Ok(load_archive_index(archive)?.1)
+}
 
+/// Reads and checks the index together with the archive members it describes.
+fn load_archive_index(archive: &mut ZipArchive<impl Read + Seek>) -> Result<(Vec<u8>, Index)> {
+    let bytes = member_bytes(archive, INDEX)?;
+    let index = check_index(&bytes)?;
     let upstream = index.upstream_sha256.as_deref();
-    if let Some(digest) = upstream {
-        check_digest(digest)?;
-    }
 
     let mut names = 0;
     // The name index contains unique central-directory names. Check it without
@@ -578,6 +781,32 @@ fn load_index(archive: &mut ZipArchive<impl Read + Seek>) -> Result<Index> {
     }
     if let Some(digest) = upstream {
         check_hash(&member_bytes(archive, UPSTREAM)?, digest, UPSTREAM)?;
+    }
+    Ok((bytes, index))
+}
+
+#[cfg(not(target_os = "wasi"))]
+/// Checks an index without its archive for the expected version (ADR 0014).
+fn parse_index(bytes: &[u8], version: &str) -> Result<Index> {
+    let index = check_index(bytes)?;
+    check_index_version(&index, version)?;
+    Ok(index)
+}
+
+/// Checks the JSON, schema and version syntax of an index, and that its fonts and
+/// documents refer to its assets consistently.
+fn check_index(bytes: &[u8]) -> Result<Index> {
+    let index: Index =
+        serde_json::from_slice(bytes).map_err(|error| catalog_error(error.to_string()))?;
+    check_version(&index.version)?;
+    if index.schema != SCHEMA {
+        return Err(catalog_error(format!(
+            "Unknown catalog schema {}",
+            index.schema
+        )));
+    }
+    if let Some(digest) = index.upstream_sha256.as_deref() {
+        check_digest(digest)?;
     }
 
     let mut ids = BTreeSet::new();
@@ -618,6 +847,16 @@ fn load_index(archive: &mut ZipArchive<impl Read + Seek>) -> Result<Index> {
         return Err(catalog_error("The catalog contains unreferenced files"));
     }
     Ok(index)
+}
+
+fn check_index_version(index: &Index, version: &str) -> Result<()> {
+    if index.version != version {
+        return Err(catalog_error(format!(
+            "Expected catalog {version}, found {}",
+            index.version
+        )));
+    }
+    Ok(())
 }
 
 fn check_asset<'a>(
@@ -824,6 +1063,10 @@ fn https_agent() -> ureq::Agent {
         .into()
 }
 
+fn archive_mismatch() -> Error {
+    Error::new("hash_mismatch", "Catalog archive SHA-256 mismatch")
+}
+
 fn catalog_error(message: impl Into<String>) -> Error {
     Error::new("invalid_catalog", message)
 }
@@ -839,6 +1082,9 @@ fn network_error(error: ureq::Error) -> Error {
 
 #[cfg(all(test, not(target_os = "wasi")))]
 mod multipart_tests;
+
+#[cfg(all(test, not(target_os = "wasi")))]
+mod list_tests;
 
 #[cfg(test)]
 mod url_tests {

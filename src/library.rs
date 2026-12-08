@@ -90,6 +90,16 @@ impl FontSearchEntry {
     }
 }
 
+impl FontSearchEntry {
+    /// The row that `search --source catalog --for project` gives for an index entry,
+    /// using only the fields recorded in the catalog index.
+    pub fn catalog_listing(font: FontInfo) -> Self {
+        let mut entry = Self::new(font, None, Vec::new());
+        entry.purpose = Some(FontPurpose::Project);
+        entry
+    }
+}
+
 impl Library {
     pub fn open(state_dir: &Path) -> Result<Self> {
         Ok(Self {
@@ -336,8 +346,12 @@ impl Library {
         Cache::open(&self.state_dir)?.fetch(&catalog, font)
     }
 
+    /// Clears extracted bundles and cached published catalog indexes, and returns
+    /// the number of bundles removed.
     pub fn clear_cache(&self) -> Result<usize> {
-        Cache::open(&self.state_dir)?.clear()
+        let removed = Cache::open(&self.state_dir)?.clear()?;
+        crate::catalog::clear_index_cache(&self.state_dir)?;
+        Ok(removed)
     }
 
     /// Checks the exact managed editions and their public documents before export.

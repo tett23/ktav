@@ -326,11 +326,38 @@ enum CatalogCommand {
         #[arg(long, value_name = "FILE")]
         to: PathBuf,
     },
-    /// Select a published snapshot from the ktav repository.
+    /// List the fonts of a published or local snapshot without selecting it.
+    List {
+        #[arg(value_name = "CATALOG_VERSION")]
+        version: String,
+        /// Fetch the published index even when a verified copy is cached, and do not cache it.
+        #[arg(long, conflicts_with = "from")]
+        no_cache: bool,
+        #[command(flatten)]
+        local: LocalSnapshot,
+        /// Write one JSON object per font.
+        #[arg(long)]
+        jsonl: bool,
+    },
+    /// Select a published snapshot from the ktav repository, or a local snapshot.
     Update {
         #[arg(value_name = "CATALOG_VERSION")]
         version: String,
+        #[command(flatten)]
+        local: LocalSnapshot,
     },
+}
+
+/// A local catalog ZIP and the SHA-256 it must have.
+#[cfg(not(target_os = "wasi"))]
+#[derive(Args)]
+struct LocalSnapshot {
+    /// Read this catalog ZIP instead of the published one.
+    #[arg(long, value_name = "FILE", requires = "sha256")]
+    from: Option<PathBuf>,
+    /// The SHA-256 of the --from file.
+    #[arg(long, value_name = "DIGEST", requires = "from")]
+    sha256: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -479,6 +506,12 @@ fn parse_search_range(value: &str) -> std::result::Result<Range<usize>, &'static
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let jsonl = matches!(cli.command, Command::Search { jsonl: true, .. });
+    #[cfg(not(target_os = "wasi"))]
+    let jsonl = jsonl
+        || matches!(
+            cli.command,
+            Command::Catalog(CatalogCommand::List { jsonl: true, .. })
+        );
     // Validate after clap propagates the global flag to the subcommand.
     if cli.json && jsonl {
         Cli::command()
@@ -632,8 +665,47 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
             })
         }
         #[cfg(not(target_os = "wasi"))]
-        Command::Catalog(CatalogCommand::Update { version }) => {
-            emit(json, &catalog::update(&state_dir, &version)?, |version| {
+        Command::Catalog(CatalogCommand::List {
+            version,
+            no_cache,
+            local,
+            jsonl,
+        }) => {
+            let fonts = match (local.from, local.sha256) {
+                (Some(path), Some(digest)) => catalog::list_from(&version, &path, &digest)?,
+                _ => catalog::list(&state_dir, &version, !no_cache, |size| {
+                    eprintln!("{}", download_notice(&version, size));
+                })?,
+            };
+            let rows: Vec<_> = fonts
+                .into_iter()
+                .map(FontSearchEntry::catalog_listing)
+                .collect();
+            let mut stdout = io::stdout().lock();
+            if json {
+                writeln!(stdout, "{}", output_json(&rows)?)?;
+            } else if jsonl {
+                for row in &rows {
+                    writeln!(stdout, "{}", output_json(row)?)?;
+                }
+            } else if rows.is_empty() {
+                writeln!(stdout, "No matching fonts.")?;
+            } else {
+                for row in &rows {
+                    writeln!(stdout, "{}", display_search_row(row))?;
+                }
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "wasi"))]
+        Command::Catalog(CatalogCommand::Update { version, local }) => {
+            let selected = match (local.from, local.sha256) {
+                (Some(path), Some(digest)) => {
+                    catalog::install(&state_dir, &version, &path, &digest)?
+                }
+                _ => catalog::update(&state_dir, &version)?,
+            };
+            emit(json, &selected, |version| {
                 format!("Catalog {version} selected.")
             })
         }
@@ -694,6 +766,14 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
             })
         }
         Command::Font(_) => unreachable!("font commands do not open the library first"),
+    }
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn download_notice(version: &str, size: Option<u64>) -> String {
+    match size {
+        Some(bytes) => format!("Downloading the catalog {version} ZIP: {bytes} bytes."),
+        None => format!("Downloading the catalog {version} ZIP: size unknown."),
     }
 }
 

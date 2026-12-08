@@ -1,6 +1,6 @@
 # ADR 0014: 公開元とローカルファイルからカタログを読む
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

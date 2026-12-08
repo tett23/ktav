@@ -1419,3 +1419,210 @@ fn adr0023_i1_i2_i3_prepare_macos_pdf_uses_the_checked_edition() {
         "embedded_license_missing"
     );
 }
+
+/// Builds a catalog snapshot without selecting it and returns its path and SHA-256.
+fn build_snapshot(directory: &Path, version: &str, families: &[&str]) -> (PathBuf, String) {
+    let license = b"MIT fixture license.\n";
+    let fonts: Vec<(String, Vec<u8>)> = families
+        .iter()
+        .enumerate()
+        .map(|(index, family)| {
+            let name = format!("font-{version}-{index}.ttf");
+            let bytes = fs::read(write_font(directory, &name, family)).unwrap();
+            (name, bytes)
+        })
+        .collect();
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (path, bytes) in fonts
+        .iter()
+        .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+        .chain([("LICENSE.txt", license.as_slice())])
+    {
+        zip.start_file(path, FileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    let archive = zip.finish().unwrap().into_inner();
+    let input_file = |path: &str| InputFile {
+        archive: "example".into(),
+        path: path.into(),
+    };
+    let inputs = Inputs {
+        version: version.into(),
+        archives: BTreeMap::from([(
+            "example".into(),
+            InputArchive {
+                source: "Fixture Press".into(),
+                release: "v1".into(),
+                url: "https://example.invalid/source.zip".into(),
+                sha256: sha256(&archive),
+                format: ArchiveFormat::Zip,
+            },
+        )]),
+        fonts: fonts
+            .iter()
+            .map(|(path, _)| InputFont {
+                file: input_file(path),
+                license_kind: LicenseKind::Mit,
+                documents: vec![InputDocument {
+                    file: input_file("LICENSE.txt"),
+                    role: DocumentRole::License,
+                }],
+            })
+            .collect(),
+    };
+    let output = directory.join(format!("catalog-{version}.zip"));
+    let snapshot = build_with(&inputs, &output, |_| Ok(archive.clone())).unwrap();
+    (snapshot.path, snapshot.sha256)
+}
+
+fn selected_state(state: &Path) -> Vec<Option<Vec<u8>>> {
+    ["catalog/current.zip", "catalog/search-index.v1"]
+        .iter()
+        .map(|path| fs::read(state.join(path)).ok())
+        .collect()
+}
+
+fn stdout_of(state: &Path, arguments: &[&str]) -> String {
+    let output = run(state, arguments);
+    assert!(output.status.success(), "{arguments:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn adr0014_i1_i2_a2_lists_and_selects_a_local_zip_like_search() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let (previous, previous_digest) = build_snapshot(temp.path(), "1", &["Kept Sans"]);
+    let previous_path = previous.to_str().unwrap();
+    stdout_of(
+        &state,
+        &[
+            "catalog",
+            "update",
+            "1",
+            "--from",
+            previous_path,
+            "--sha256",
+            &previous_digest,
+        ],
+    );
+    let (next, digest) = build_snapshot(temp.path(), "2", &["Local Alpha", "Local\tBeta"]);
+    let next = next.to_str().unwrap();
+    // A published index of the same version must not be used for a local ZIP.
+    let cache = state.join("cache/catalog-index/2.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, b"{\"published\": true}").unwrap();
+    let before = selected_state(&state);
+    let search_before = stdout_of(&state, &["search", "--source", "catalog"]);
+
+    let list = ["catalog", "list", "2", "--from", next, "--sha256", &digest];
+    let human = stdout_of(&state, &list);
+    let jsonl = stdout_of(&state, &[&list[..], &["--jsonl"]].concat());
+    let listed = json(&state, &list);
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    assert_eq!(selected_state(&state), before);
+    assert_eq!(
+        stdout_of(&state, &["search", "--source", "catalog"]),
+        search_before
+    );
+    assert_eq!(fs::read(&cache).unwrap(), b"{\"published\": true}");
+
+    let selected = stdout_of(
+        &state,
+        &[
+            "catalog", "update", "2", "--from", next, "--sha256", &digest,
+        ],
+    );
+    assert_eq!(selected, "Catalog 2 selected.\n");
+    let search = ["search", "--source", "catalog", "--for", "project"];
+    assert_eq!(stdout_of(&state, &search), human);
+    assert_eq!(
+        stdout_of(&state, &[&search[..], &["--jsonl"]].concat()),
+        jsonl
+    );
+    assert_eq!(json(&state, &search), listed);
+    assert!(human.contains("Local\\tBeta"));
+}
+
+#[test]
+fn adr0014_i4_a2_local_selection_failures_keep_the_selected_catalog() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let (previous, previous_digest) = build_snapshot(temp.path(), "1", &["Kept Sans"]);
+    stdout_of(
+        &state,
+        &[
+            "catalog",
+            "update",
+            "1",
+            "--from",
+            previous.to_str().unwrap(),
+            "--sha256",
+            &previous_digest,
+        ],
+    );
+    let (next, digest) = build_snapshot(temp.path(), "2", &["Rejected Serif"]);
+    let next = next.to_str().unwrap();
+    let before = selected_state(&state);
+    let search_before = stdout_of(&state, &["search", "--source", "catalog"]);
+    assert!(search_before.contains("Kept Sans"));
+    for (version, sha) in [("2", previous_digest.as_str()), ("3", digest.as_str())] {
+        for command in ["list", "update"] {
+            let output = run(
+                &state,
+                &["catalog", command, version, "--from", next, "--sha256", sha],
+            );
+            assert_eq!(output.status.code(), Some(1), "{command} {version}");
+            assert!(output.stdout.is_empty());
+            assert!(!output.stderr.is_empty());
+        }
+        assert_eq!(selected_state(&state), before);
+        assert_eq!(
+            stdout_of(&state, &["search", "--source", "catalog"]),
+            search_before
+        );
+    }
+}
+
+#[test]
+fn adr0014_a2_rejects_incomplete_or_conflicting_local_arguments() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("unused");
+    let digest = sha256(b"unused");
+    for args in [
+        &["catalog", "list", "2", "--from", "catalog.zip"][..],
+        &["catalog", "list", "2", "--sha256", &digest],
+        &[
+            "catalog",
+            "list",
+            "2",
+            "--from",
+            "catalog.zip",
+            "--sha256",
+            &digest,
+            "--no-cache",
+        ],
+        &["catalog", "update", "2", "--from", "catalog.zip"],
+        &["catalog", "update", "2", "--sha256", &digest],
+        &["--json", "catalog", "list", "2", "--jsonl"],
+    ] {
+        let output = run(&state, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+    }
+    assert!(!state.exists());
+}
+
+#[test]
+fn adr0014_cache_clear_removes_cached_indexes_without_counting_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let cache = state.join("cache/catalog-index");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("2.json"), b"{}").unwrap();
+    assert_eq!(
+        stdout_of(&state, &["cache", "clear"]),
+        "Removed 0 cached bundles.\n"
+    );
+    assert!(!cache.exists());
+}
