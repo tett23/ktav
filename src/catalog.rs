@@ -22,7 +22,7 @@ mod multipart;
 #[cfg(not(target_os = "wasi"))]
 mod sync;
 #[cfg(not(target_os = "wasi"))]
-pub use sync::{Publisher, sync, sync_all};
+pub use sync::{Publisher, sync, sync_all, sync_inventory};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod search_index;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -389,53 +389,117 @@ fn write_snapshot(
     upstream: Option<&[u8]>,
     output: &Path,
 ) -> Result<Snapshot> {
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let mut staging = NamedTempFile::new_in(parent)?;
-    let mut writer = ZipWriter::new(staging.as_file_mut());
-    let opts = FileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .compression_level(Some(6))
-        .last_modified_time(DateTime::default())
-        .unix_permissions(0o644);
-
-    let mut assets = BTreeMap::new();
+    let mut writer = SnapshotWriter::new(output)?;
     for (path, (asset, bytes)) in files {
-        writer
-            .start_file(archive_name(&path)?, opts)
-            .map_err(zip_error)?;
-        writer.write_all(&bytes)?;
-        assets.insert(path, asset);
+        writer.write_member(path, asset, &bytes)?;
     }
-    let index = Index {
-        schema: SCHEMA,
-        version: version.to_owned(),
-        fonts: fonts.into_values().collect(),
-        assets,
-        upstream_sha256: upstream.map(sha256),
-    };
-    writer.start_file(INDEX, opts).map_err(zip_error)?;
-    serde_json::to_writer(&mut writer, &index).map_err(|error| catalog_error(error.to_string()))?;
-    if let Some(upstream) = upstream {
-        writer.start_file(UPSTREAM, opts).map_err(zip_error)?;
-        writer.write_all(upstream)?;
-    }
-    writer.finish().map_err(zip_error)?.sync_all()?;
-    drop(writer);
+    writer.fonts = fonts;
+    writer.finish(version, upstream, output)
+}
 
-    staging.as_file_mut().rewind()?;
-    let digest = stream_digest(staging.as_file_mut(), io::sink())?;
-    staging
-        .persist_noclobber(output)
-        .map_err(|error| error.error)?;
-    Ok(Snapshot {
-        path: output.to_path_buf(),
-        version: version.to_owned(),
-        sha256: digest,
-    })
+/// A snapshot written member by member to a temporary file next to its output, so that
+/// only one member is held in memory at a time (ADR 0017).
+struct SnapshotWriter {
+    staging: NamedTempFile,
+    writer: ZipWriter<File>,
+    assets: BTreeMap<PathBuf, Asset>,
+    fonts: BTreeMap<String, FontInfo>,
+}
+
+impl SnapshotWriter {
+    fn new(output: &Path) -> Result<Self> {
+        let parent = output
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+        let staging = NamedTempFile::new_in(parent)?;
+        let writer = ZipWriter::new(staging.as_file().try_clone()?);
+        Ok(Self {
+            staging,
+            writer,
+            assets: BTreeMap::new(),
+            fonts: BTreeMap::new(),
+        })
+    }
+
+    fn options() -> FileOptions {
+        FileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(6))
+            .last_modified_time(DateTime::default())
+            .unix_permissions(0o644)
+    }
+
+    fn write_member(&mut self, path: PathBuf, asset: Asset, bytes: &[u8]) -> Result<()> {
+        self.writer
+            .start_file(archive_name(&path)?, Self::options())
+            .map_err(zip_error)?;
+        self.writer.write_all(bytes)?;
+        self.assets.insert(path, asset);
+        Ok(())
+    }
+
+    /// Stores a member under `directory/IDENTITY/BASENAME`, once, and returns its path
+    /// and SHA-256. The identity includes the upstream URL (ADR 0021).
+    #[cfg(not(target_os = "wasi"))]
+    fn insert(
+        &mut self,
+        provenance: Provenance,
+        bytes: &[u8],
+        directory: &str,
+    ) -> Result<(PathBuf, String)> {
+        let basename = check_member_name(&provenance.member)?;
+        let digest = sha256(bytes);
+        let identity = asset_identity(&provenance, &digest, true)?;
+        let path = PathBuf::from(format!("{directory}/{identity}/{basename}"));
+        match self.assets.get(&path) {
+            Some(previous) if previous.provenance != provenance => Err(catalog_error(format!(
+                "Conflicting upstream source for {}",
+                path.display()
+            ))),
+            Some(_) => Ok((path, digest)),
+            None => {
+                let asset = Asset {
+                    sha256: digest.clone(),
+                    provenance,
+                };
+                self.write_member(path.clone(), asset, bytes)?;
+                Ok((path, digest))
+            }
+        }
+    }
+
+    fn finish(mut self, version: &str, upstream: Option<&[u8]>, output: &Path) -> Result<Snapshot> {
+        let opts = Self::options();
+        let index = Index {
+            schema: SCHEMA,
+            version: version.to_owned(),
+            fonts: std::mem::take(&mut self.fonts).into_values().collect(),
+            assets: std::mem::take(&mut self.assets),
+            upstream_sha256: upstream.map(sha256),
+        };
+        self.writer.start_file(INDEX, opts).map_err(zip_error)?;
+        serde_json::to_writer(&mut self.writer, &index)
+            .map_err(|error| catalog_error(error.to_string()))?;
+        if let Some(upstream) = upstream {
+            self.writer.start_file(UPSTREAM, opts).map_err(zip_error)?;
+            self.writer.write_all(upstream)?;
+        }
+        self.writer.finish().map_err(zip_error)?.sync_all()?;
+
+        let mut staging = self.staging;
+        staging.as_file_mut().rewind()?;
+        let digest = stream_digest(staging.as_file_mut(), io::sink())?;
+        staging
+            .persist_noclobber(output)
+            .map_err(|error| error.error)?;
+        Ok(Snapshot {
+            path: output.to_path_buf(),
+            version: version.to_owned(),
+            sha256: digest,
+        })
+    }
 }
 
 type Files = BTreeMap<PathBuf, (Asset, Vec<u8>)>;
@@ -510,6 +574,8 @@ pub fn update(state_dir: &Path, version: &str) -> Result<String> {
 pub(crate) struct Download {
     body: Box<dyn Read>,
     length: Option<u64>,
+    /// The `ETag` header, if any.
+    etag: Option<String>,
 }
 
 #[cfg(not(target_os = "wasi"))]
@@ -517,11 +583,21 @@ type AssetResponse = std::result::Result<Download, ureq::Error>;
 
 #[cfg(not(target_os = "wasi"))]
 fn download(agent: &ureq::Agent, url: &str) -> AssetResponse {
-    let response = agent.get(url).call()?;
+    into_download(agent.get(url).call()?)
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn into_download(response: ureq::http::Response<ureq::Body>) -> AssetResponse {
     let length = response.body().content_length();
+    let etag = response
+        .headers()
+        .get("etag")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     Ok(Download {
         body: Box::new(response.into_body().into_reader()),
         length,
+        etag,
     })
 }
 
@@ -1175,6 +1251,9 @@ mod sync_tests;
 
 #[cfg(all(test, not(target_os = "wasi")))]
 mod sync_fixed_tests;
+
+#[cfg(all(test, not(target_os = "wasi")))]
+mod sync_inventory_tests;
 
 #[cfg(test)]
 mod url_tests {

@@ -1,19 +1,19 @@
 //! The SIL font collection (`silnrsi/fonts`) and its `families.json` (ADR 0015).
 
 use super::{
-    EntryRecord, Fetched, Fetcher, FileRecord, Listing, Package, Publisher, PublisherRecord,
-    font_file,
+    Blob, EntryRecord, Fetched, Fetcher, FileRecord, FontMember, Member, Package, Plan, Planned,
+    Publisher, PublisherRecord, Request, changed, commit_id, font_file, github_head,
 };
 use crate::catalog::{
     AssetResponse, catalog_error, check_member_name, check_url, check_version, member_bytes,
 };
 use crate::zip::ZipArchive;
-use crate::{DocumentRole, LicenseKind, Result, read_faces, sha256};
+use crate::{LicenseKind, Result, read_faces, sha256};
 use serde_json::{Map, Value};
-use std::{collections::BTreeMap, io::Cursor, path::Path};
+use std::{collections::BTreeMap, fs::File, path::Path};
 
 const SOURCE: &str = "SIL Global";
-const REPOSITORY: &str = "https://api.github.com/repos/silnrsi/fonts";
+const REPOSITORY: &str = "silnrsi/fonts";
 const LIST_ROOT: &str = "https://raw.githubusercontent.com/silnrsi/fonts";
 const DOWNLOADS: &str = "https://software.sil.org/downloads/r/";
 const LICENSE: &str = "OFL.txt";
@@ -21,11 +21,7 @@ const OFL: &str = include_str!("../ofl-1.1.txt");
 
 /// A complete commit ID, in the lowercase form Git prints.
 pub(super) fn check_revision(revision: &str) -> Result<()> {
-    if revision.len() != 40
-        || !revision
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if !commit_id(revision) {
         return Err(catalog_error(format!(
             "The SIL revision must be a complete lowercase Git commit ID: {revision}"
         )));
@@ -34,14 +30,14 @@ pub(super) fn check_revision(revision: &str) -> Result<()> {
 }
 
 /// Reads `families.json` at `revision`, or at the head of the default branch for `None`,
-/// and decides every entry.
-pub(super) fn read<F: FnMut(&str) -> AssetResponse>(
+/// and plans every entry: a candidate fetches its distribution, others are excluded.
+pub(super) fn enumerate<F: FnMut(&Request<'_>) -> AssetResponse>(
     fetcher: &mut Fetcher<F>,
     revision: Option<&str>,
-) -> Result<Listing> {
+) -> Result<(PublisherRecord, Vec<Planned>)> {
     let (revision, mut responses) = match revision {
         Some(revision) => (revision.to_owned(), Vec::new()),
-        None => head(fetcher)?,
+        None => github_head(fetcher, REPOSITORY)?,
     };
     check_revision(&revision)?;
     let url = format!("{LIST_ROOT}/{revision}/families.json");
@@ -49,92 +45,111 @@ pub(super) fn read<F: FnMut(&str) -> AssetResponse>(
     responses.push(response);
     let list: Map<String, Value> = serde_json::from_slice(&list)
         .map_err(|error| catalog_error(format!("{url}: Invalid families.json: {error}")))?;
-
-    // Entries that share a distribution are decided after one fetch of it.
-    let candidates: Vec<(&String, &Value, std::result::Result<Candidate<'_>, String>)> = list
-        .iter()
-        .map(|(id, metadata)| (id, metadata, candidate(metadata)))
-        .collect();
-    let mut decisions = BTreeMap::<&str, Decision>::new();
-    let mut urls: Vec<&str> = candidates
-        .iter()
-        .filter_map(|(_, _, candidate)| candidate.as_ref().ok().map(|c| c.url))
-        .collect();
-    urls.sort_unstable();
-    urls.dedup();
-    for url in urls {
-        let fetched = fetcher.distribution(url)?;
-        let mut distribution = Distribution::open(url, fetched);
-        for (id, _, candidate) in &candidates {
-            if let Ok(candidate) = candidate
-                && candidate.url == url
-            {
-                decisions.insert(id.as_str(), distribution.decide(candidate));
-            }
-        }
-    }
-
-    let entries = candidates
+    let planned = list
         .into_iter()
-        .map(|(id, metadata, candidate)| {
-            let decision = match candidate {
-                Ok(_) => decisions.remove(id.as_str()).unwrap_or_else(|| Decision {
-                    files: Vec::new(),
-                    outcome: Err("The distribution was not fetched".into()),
-                }),
-                Err(reason) => Decision {
-                    files: Vec::new(),
-                    outcome: Err(reason),
-                },
+        .map(|(id, metadata)| {
+            let plan = match candidate(&metadata) {
+                Ok(candidate) => Plan::Sil(candidate.url.to_owned()),
+                Err(reason) => Plan::Excluded(reason),
             };
-            let (exclusion, package) = match decision.outcome {
-                Ok(package) => (None, Some(package)),
-                Err(reason) => (Some(reason), None),
-            };
-            let entry = EntryRecord {
-                publisher: Publisher::Sil.name(),
-                id: id.clone(),
-                metadata: metadata.clone(),
-                files: decision.files,
-                exclusion,
-            };
-            (entry, package)
+            Planned { id, metadata, plan }
         })
         .collect();
-    Ok(Listing {
-        record: PublisherRecord {
+    Ok((
+        PublisherRecord {
             publisher: Publisher::Sil.name(),
             revision: Some(revision),
             responses,
         },
-        entries,
-    })
+        planned,
+    ))
 }
 
-/// Resolves the head of the repository's default branch to a complete commit ID.
-fn head<F: FnMut(&str) -> AssetResponse>(
+/// Decides every entry. Entries that share a distribution are decided after one fetch
+/// of it; each included package is passed to `emit` as soon as it is read.
+pub(super) fn process<F: FnMut(&Request<'_>) -> AssetResponse>(
     fetcher: &mut Fetcher<F>,
-) -> Result<(String, Vec<super::ResponseRecord>)> {
-    let (repository, first) = fetcher.list(REPOSITORY)?;
-    let branch = serde_json::from_slice::<Value>(&repository)
-        .ok()
-        .and_then(|value| value["default_branch"].as_str().map(str::to_owned))
-        .filter(|branch| {
-            check_member_name(branch).is_ok()
-                && branch
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_./".contains(&byte))
+    planned: Vec<Planned>,
+    emit: &mut impl FnMut(Package) -> Result<()>,
+) -> Result<Vec<EntryRecord>> {
+    let mut urls: Vec<String> = planned
+        .iter()
+        .filter_map(|planned| match &planned.plan {
+            Plan::Sil(url) => Some(url.clone()),
+            _ => None,
         })
-        .ok_or_else(|| catalog_error(format!("{REPOSITORY}: No valid default branch")))?;
-    let url = format!("{REPOSITORY}/git/ref/heads/{branch}");
-    let (reference, second) = fetcher.list(&url)?;
-    let reference: Value = serde_json::from_slice(&reference)
-        .map_err(|error| catalog_error(format!("{url}: {error}")))?;
-    let object = &reference["object"];
-    match (object["type"].as_str(), object["sha"].as_str()) {
-        (Some("commit"), Some(sha)) => Ok((sha.to_owned(), vec![first, second])),
-        _ => Err(catalog_error(format!("{url}: The branch is not a commit"))),
+        .collect();
+    urls.sort_unstable();
+    urls.dedup();
+    let mut decisions = BTreeMap::<String, Decision>::new();
+    for url in &urls {
+        let fetched = fetcher.distribution(url)?;
+        let mut distribution = Distribution::open(url, fetched);
+        for entry in &planned {
+            if matches!(&entry.plan, Plan::Sil(entry_url) if entry_url == url)
+                && let Ok(candidate) = candidate(&entry.metadata)
+            {
+                let decision = distribution.decide(&candidate);
+                decisions.insert(entry.id.clone(), decision);
+            }
+        }
     }
+    planned
+        .into_iter()
+        .map(|Planned { id, metadata, plan }| {
+            let decision = match plan {
+                Plan::Excluded(reason) => Decision {
+                    files: Vec::new(),
+                    outcome: Err(reason),
+                },
+                _ => decisions.remove(&id).unwrap_or_else(|| Decision {
+                    files: Vec::new(),
+                    outcome: Err("The distribution was not fetched".into()),
+                }),
+            };
+            let exclusion = match decision.outcome {
+                Ok(package) => {
+                    emit(package)?;
+                    None
+                }
+                Err(reason) => Some(reason),
+            };
+            Ok(EntryRecord {
+                publisher: Publisher::Sil.name(),
+                id,
+                metadata,
+                files: decision.files,
+                exclusion,
+            })
+        })
+        .collect()
+}
+
+/// Fetches the distribution of an included entry of an inventory again, and checks that
+/// it is decided the same way with the same files.
+pub(super) fn recheck<F: FnMut(&Request<'_>) -> AssetResponse>(
+    fetcher: &mut Fetcher<F>,
+    entry: &Value,
+) -> Result<Package> {
+    let id = entry["id"].as_str().unwrap_or_default();
+    let candidate = candidate(&entry["metadata"]).map_err(|reason| changed("sil", id, &reason))?;
+    let url = entry["files"]
+        .as_array()
+        .and_then(|files| files.iter().find(|file| file["path"].is_null()))
+        .and_then(|file| file["url"].as_str())
+        .ok_or_else(|| catalog_error(format!("sil {id}: Invalid inventory entry")))?;
+    let fetched = fetcher.distribution(url)?;
+    let mut distribution = Distribution::open(url, fetched);
+    let decision = distribution.decide(&candidate);
+    if super::to_value(&decision.files)? != entry["files"] {
+        return Err(crate::Error::new(
+            "hash_mismatch",
+            format!("sil {id}: The fetched files differ from the inventory"),
+        ));
+    }
+    decision
+        .outcome
+        .map_err(|reason| changed("sil", id, &reason))
 }
 
 /// An entry whose list record names a redistributable, versioned SIL ZIP.
@@ -225,7 +240,7 @@ struct Decision {
 struct Distribution<'a> {
     url: &'a str,
     sha256: Option<String>,
-    archive: std::result::Result<ZipArchive<Cursor<Vec<u8>>>, String>,
+    archive: std::result::Result<(ZipArchive<File>, Blob), String>,
 }
 
 impl<'a> Distribution<'a> {
@@ -236,11 +251,18 @@ impl<'a> Distribution<'a> {
                 sha256: None,
                 archive: Err(format!("HTTP {status}")),
             },
-            Fetched::Body(bytes) => Self {
+            Fetched::Body(blob) => Self {
                 url,
-                sha256: Some(sha256(&bytes)),
-                archive: ZipArchive::new(Cursor::new(bytes))
-                    .map_err(|error| format!("Invalid ZIP: {error}")),
+                sha256: Some(blob.sha256.clone()),
+                archive: blob
+                    .file
+                    .as_file()
+                    .try_clone()
+                    .map_err(|error| error.to_string())
+                    .and_then(|file| {
+                        ZipArchive::new(file).map_err(|error| format!("Invalid ZIP: {error}"))
+                    })
+                    .map(|archive| (archive, blob)),
             },
         }
     }
@@ -250,10 +272,12 @@ impl<'a> Distribution<'a> {
         let mut files: Vec<FileRecord> = self
             .sha256
             .iter()
-            .map(|digest| file_record(url, None, digest.clone()))
+            .map(|digest| FileRecord::new(url, None, digest))
             .collect();
         let outcome = match (&mut self.archive, &self.sha256) {
-            (Ok(archive), Some(digest)) => package(url, candidate, archive, digest, &mut files),
+            (Ok((archive, _)), Some(digest)) => {
+                package(url, candidate, archive, digest, &mut files)
+            }
             (Err(reason), _) => Err(reason.clone()),
             (Ok(_), None) => Err("The distribution was not fetched".into()),
         };
@@ -261,19 +285,11 @@ impl<'a> Distribution<'a> {
     }
 }
 
-fn file_record(url: &str, path: Option<&str>, sha256: String) -> FileRecord {
-    FileRecord {
-        path: path.map(str::to_owned),
-        url: url.to_owned(),
-        sha256,
-    }
-}
-
 /// Reads the license and fonts of a candidate, recording each member read in `files`.
 fn package(
     url: &str,
     candidate: &Candidate<'_>,
-    archive: &mut ZipArchive<Cursor<Vec<u8>>>,
+    archive: &mut ZipArchive<File>,
     digest: &str,
     files: &mut Vec<FileRecord>,
 ) -> std::result::Result<Package, String> {
@@ -293,12 +309,18 @@ fn package(
         })?;
     let mut read = |member: &str| {
         member_bytes(archive, member)
-            .inspect(|bytes| files.push(file_record(url, Some(member), sha256(bytes))))
+            .inspect(|bytes| files.push(FileRecord::new(url, Some(member), &sha256(bytes))))
             .map_err(|error| error.message)
     };
     let license_bytes = read(&license)?;
     check_ofl(&license_bytes).map_err(|reason| format!("{license}: {reason}"))?;
 
+    let member = |name: String, bytes: Vec<u8>| Member {
+        member: name,
+        url: url.to_owned(),
+        archive_sha256: digest.to_owned(),
+        bytes,
+    };
     let fonts = candidate
         .fonts
         .iter()
@@ -313,16 +335,17 @@ fn package(
             }
             let bytes = read(font)?;
             read_faces(&bytes).map_err(|error| format!("{font}: {}", error.message))?;
-            Ok(((*font).to_owned(), bytes))
+            Ok(FontMember {
+                file: member((*font).to_owned(), bytes),
+                documents: vec![license.clone()],
+                license_kind: LicenseKind::Ofl11,
+            })
         })
         .collect::<std::result::Result<Vec<_>, String>>()?;
     Ok(Package {
         source: SOURCE.to_owned(),
         release: candidate.version.to_owned(),
-        url: url.to_owned(),
-        archive_sha256: digest.to_owned(),
-        license_kind: LicenseKind::Ofl11,
-        documents: vec![(license, license_bytes, DocumentRole::License)],
+        documents: vec![member(license, license_bytes)],
         fonts,
     })
 }

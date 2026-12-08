@@ -351,6 +351,15 @@ enum CatalogCommand {
         /// The complete Git commit ID of the publisher's list.
         #[arg(long, value_name = "COMMIT", requires = "publisher")]
         revision: Option<String>,
+        /// With --all, read no list: fetch again the entries recorded in the upstream.json
+        /// of FILE, a catalog ZIP made by an earlier sync.
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "all",
+            conflicts_with_all = ["publisher", "revision"]
+        )]
+        inventory: Option<PathBuf>,
         /// The catalog version recorded in the snapshot.
         #[arg(long = "version", value_name = "CATALOG_VERSION")]
         catalog_version: String,
@@ -727,13 +736,17 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
         Command::Catalog(CatalogCommand::Sync {
             publisher,
             revision,
+            inventory,
             catalog_version,
             to,
             ..
         }) => {
-            let snapshot = match (publisher, revision) {
-                (Some(SyncPublisher::Sil), Some(revision)) => {
+            let snapshot = match (publisher, revision, inventory) {
+                (Some(SyncPublisher::Sil), Some(revision), _) => {
                     catalog::sync(catalog::Publisher::Sil, &revision, &catalog_version, &to)?
+                }
+                (_, _, Some(inventory)) => {
+                    catalog::sync_inventory(&inventory, &catalog_version, &to)?
                 }
                 _ => catalog::sync_all(&catalog_version, &to)?,
             };

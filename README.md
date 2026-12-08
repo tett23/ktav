@@ -25,9 +25,14 @@ It downloads only the published index of that version, keeps a verified copy, an
 If a version has no published index, ktav prints the download size and downloads the whole catalog to read its index.
 For a catalog ZIP you built or downloaded yourself, pass the file and its SHA-256: `ktav catalog list 2 --from catalog-2.zip --sha256 DIGEST` lists it without a network connection, and `ktav catalog update 2 --from catalog-2.zip --sha256 DIGEST` selects it.
 
-To build your own catalog from the [SIL font collection](https://github.com/silnrsi/fonts), run `ktav catalog sync --publisher sil --revision COMMIT --version sil-1 --to sil-1.zip` with a complete commit ID, or `ktav catalog sync --all --version all-1 --to all-1.zip` to read the current head of every supported publisher.
+To build your own catalog from the [SIL font collection](https://github.com/silnrsi/fonts), run `ktav catalog sync --publisher sil --revision COMMIT --version sil-1 --to sil-1.zip` with a complete commit ID.
 ktav downloads each OFL distribution the list names, keeps the fonts together with the distribution's `OFL.txt`, records skipped entries and their reasons in the ZIP's `upstream.json`, and prints the ZIP's SHA-256.
+Run `ktav catalog sync --all --version all-1 --to all-1.zip` to read the complete current lists of every supported publisher: SIL, Adobe Fonts and The League of Moveable Type on GitHub, Font Library, Google Fonts, the `fonts` section of Debian stable, and Fontsource.
+ktav includes a font only when every license document that applies to it is the full text of the SIL Open Font License 1.1, MIT, Apache 2.0, IPA, the Ubuntu Font Licence or the GPL, skips the whole distribution otherwise, and retries transient network failures up to three times.
+Set `GITHUB_TOKEN` to raise GitHub's API rate limit.
 `--all` also reads three distributions pinned in ktav by URL and SHA-256 (Adobe's Source Serif 4.005R, The League of Moveable Type's League Spartan 2.220 and Font Library's Bagnard), and fails without writing the ZIP if one of them cannot be downloaded or no longer has the pinned SHA-256.
+The output is large, and ktav writes each distribution to a temporary file next to the output ZIP while it verifies it.
+To rebuild the same catalog later, pass a previous output as `--inventory all-1.zip`: ktav downloads exactly the files recorded in its `upstream.json` again and fails if any of them changed.
 Pass that SHA-256 to `ktav catalog update sil-1 --from sil-1.zip --sha256 DIGEST` to select the catalog.
 
 Without `--source`, `ktav search` includes catalog, registered, imported, and system fonts. Use `--source system` to list fonts from Core Text on macOS or Fontconfig on Linux, and `--source import` to list only imports. `--source local` includes both registered fonts and imports.

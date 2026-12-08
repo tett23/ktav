@@ -1756,3 +1756,105 @@ fn adr0015_sync_rejects_an_abbreviated_revision_before_fetching() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("commit"));
     assert!(!to.exists());
 }
+
+#[test]
+fn adr0017_i8_inventory_requires_all_without_publisher() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let to = temp.path().join("sync.zip");
+    let to = to.to_str().unwrap();
+    let inventory = temp.path().join("all-1.zip");
+    let inventory = inventory.to_str().unwrap();
+    let revision = "5a8982dae37a300eef2670b0023e810b0810d317";
+    for args in [
+        &[
+            "catalog",
+            "sync",
+            "--inventory",
+            inventory,
+            "--version",
+            "1",
+            "--to",
+            to,
+        ][..],
+        &[
+            "catalog",
+            "sync",
+            "--inventory",
+            inventory,
+            "--publisher",
+            "sil",
+            "--revision",
+            revision,
+            "--version",
+            "1",
+            "--to",
+            to,
+        ],
+        &[
+            "catalog",
+            "sync",
+            "--all",
+            "--inventory",
+            inventory,
+            "--publisher",
+            "sil",
+            "--revision",
+            revision,
+            "--version",
+            "1",
+            "--to",
+            to,
+        ],
+    ] {
+        let output = run(&state, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+    }
+    assert!(!Path::new(to).exists());
+}
+
+#[test]
+fn adr0017_i8_inventory_without_an_upstream_json_of_format_1_exits_1() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    for (case, members) in [
+        ("none", vec![("index.json", b"{}".to_vec())]),
+        (
+            "version-2",
+            vec![(
+                "upstream.json",
+                br#"{"manifest": {}, "inventories": [], "report": {}}"#.to_vec(),
+            )],
+        ),
+    ] {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in &members {
+            writer.start_file(*name, FileOptions::default()).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        let inventory = temp.path().join(format!("{case}-inventory.zip"));
+        fs::write(&inventory, writer.finish().unwrap().into_inner()).unwrap();
+        let to = temp.path().join(format!("{case}.zip"));
+        let output = run(
+            &state,
+            &[
+                "catalog",
+                "sync",
+                "--all",
+                "--inventory",
+                inventory.to_str().unwrap(),
+                "--version",
+                "1",
+                "--to",
+                to.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(output.status.code(), Some(1), "{case}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("upstream.json"),
+            "{case}"
+        );
+        assert!(!to.exists(), "{case}");
+    }
+}
