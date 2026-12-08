@@ -579,8 +579,8 @@ checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 
 [[package]]
 name = "sofel-bitmap"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-font",
  "sofel-png",
@@ -588,23 +588,23 @@ dependencies = [
 
 [[package]]
 name = "sofel-bitmapfont"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 
 [[package]]
 name = "sofel-brotli"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 
 [[package]]
 name = "sofel-bzip2"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 
 [[package]]
 name = "sofel-color"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-bitmap",
  "sofel-outline",
@@ -613,8 +613,8 @@ dependencies = [
 
 [[package]]
 name = "sofel-container"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-bzip2",
  "sofel-inflate",
@@ -624,8 +624,8 @@ dependencies = [
 
 [[package]]
 name = "sofel-font"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-bitmapfont",
  "sofel-geom",
@@ -636,13 +636,13 @@ dependencies = [
 
 [[package]]
 name = "sofel-geom"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 
 [[package]]
 name = "sofel-glyph-render"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-bitmap",
  "sofel-color",
@@ -658,18 +658,21 @@ dependencies = [
 
 [[package]]
 name = "sofel-inflate"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
+dependencies = [
+ "sofel-simd",
+]
 
 [[package]]
 name = "sofel-lzw"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 
 [[package]]
 name = "sofel-outline"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-font",
  "sofel-geom",
@@ -677,34 +680,34 @@ dependencies = [
 
 [[package]]
 name = "sofel-pfr"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 
 [[package]]
 name = "sofel-png"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-inflate",
 ]
 
 [[package]]
 name = "sofel-raster"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-geom",
 ]
 
 [[package]]
 name = "sofel-read"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 
 [[package]]
 name = "sofel-shape"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-font",
  "sofel-geom",
@@ -712,9 +715,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sofel-simd"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
+
+[[package]]
 name = "sofel-svg"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-geom",
  "sofel-inflate",
@@ -722,18 +730,18 @@ dependencies = [
 
 [[package]]
 name = "sofel-type1"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 
 [[package]]
 name = "sofel-unicode"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 
 [[package]]
 name = "sofel-validate"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-container",
  "sofel-font",
@@ -741,8 +749,8 @@ dependencies = [
 
 [[package]]
 name = "sofel-woff"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-brotli",
  "sofel-inflate",
@@ -752,8 +760,8 @@ dependencies = [
 
 [[package]]
 name = "sofel-write"
-version = "1.0.0-rc3"
-source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc3#2f5230cddd8e9a8a93df8f3004d5e3a59ed342a9"
+version = "1.0.0-rc4"
+source = "git+https://github.com/tett23/sofel.git?tag=v1.0.0-rc4#fd98015e8fb2399c91abb00666a9c2ee04f02b70"
 dependencies = [
  "sofel-read",
 ]
