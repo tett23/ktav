@@ -385,6 +385,7 @@ fn read_lookup(lookup: &LayoutLookup<'_>, index: u16) -> Result<SourceLookup> {
     let subtables = (0..count)
         .map(|i| {
             let data = subtable_bytes(lookup, i).map_err(bad)?;
+            check_context_offsets(kind, data).map_err(bad)?;
             let table = gsub::subtable(lookup, i).map_err(bad)?;
             Ok((format_of(data), table))
         })
@@ -503,6 +504,37 @@ fn read_lookup(lookup: &LayoutLookup<'_>, index: u16) -> Result<SourceLookup> {
                 .flatten()
                 .collect(),
         ),
+    })
+}
+
+/// Rejects a null or unreadable Coverage or ClassDef offset in a
+/// context (format 1 and 2) or chained context (format 1 and 2) subtable.
+/// sofel reads those as empty tables; ktav keeps them errors (ADR 0040 I3).
+fn check_context_offsets(kind: u16, data: &[u8]) -> std::result::Result<(), ReadError> {
+    let fields: &[(usize, bool)] = match (kind, format_of(data)) {
+        (gsub::CONTEXT | gsub::CHAIN_CONTEXT, 1) => &[(2, true)],
+        (gsub::CONTEXT, 2) => &[(2, true), (4, false)],
+        (gsub::CHAIN_CONTEXT, 2) => &[(2, true), (4, false), (6, false), (8, false)],
+        _ => &[],
+    };
+    fields.iter().try_for_each(|&(at, coverage)| {
+        let offset = data
+            .get(at..at + 2)
+            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+            .ok_or(ReadError::Truncated {
+                needed: at + 2,
+                available: data.len(),
+            })?;
+        let table = match offset {
+            0 => None,
+            offset => data.get(offset..),
+        }
+        .ok_or(ReadError::OutOfBounds)?;
+        match format_of(table) {
+            1 | 2 if coverage => Coverage::new(table).map(|_| ()),
+            1 | 2 => ClassDef::new(table).map(|_| ()),
+            format => Err(ReadError::UnknownFormat(format)),
+        }
     })
 }
 
@@ -976,4 +1008,73 @@ fn unsupported(message: impl Into<String>) -> Error {
 
 pub(crate) fn glyph_u16(glyph: GlyphId) -> u16 {
     glyph.to_u32() as u16
+}
+
+#[cfg(test)]
+mod adr0040_context_offsets {
+    use super::{check_context_offsets, gsub};
+
+    /// A Coverage of format 1 with one glyph.
+    const COVERAGE: [u8; 6] = [0, 1, 0, 1, 0, 5];
+    /// A ClassDef of format 1 with one glyph.
+    const CLASS_DEF: [u8; 8] = [0, 1, 0, 5, 0, 1, 0, 1];
+
+    /// A subtable of `header` (u16 fields) followed by `tables`, with
+    /// the fields at `slots` pointing at the tables in order. Offset
+    /// fields not in `slots` keep their value from `header`.
+    fn subtable(header: &[u16], slots: &[usize], tables: &[&[u8]]) -> Vec<u8> {
+        let mut fields = header.to_vec();
+        let mut at = 2 * header.len();
+        for (slot, table) in slots.iter().zip(tables) {
+            fields[*slot] = at as u16;
+            at += table.len();
+        }
+        let mut data: Vec<u8> = fields.iter().flat_map(|v| v.to_be_bytes()).collect();
+        tables
+            .iter()
+            .for_each(|table| data.extend_from_slice(table));
+        data
+    }
+
+    #[test]
+    fn adr0040_i3_context_format_1_and_2_need_coverage_and_class_def() {
+        let ok1 = subtable(&[1, 0, 0], &[1], &[&COVERAGE]);
+        let null1 = subtable(&[1, 0, 0], &[], &[]);
+        let ok2 = subtable(&[2, 0, 0, 0], &[1, 2], &[&COVERAGE, &CLASS_DEF]);
+        let null_class = subtable(&[2, 0, 0, 0], &[1], &[&COVERAGE]);
+        let out_of_bounds = subtable(&[2, 0, 0xfff0, 0], &[1], &[&COVERAGE]);
+        assert!(check_context_offsets(gsub::CONTEXT, &ok1).is_ok());
+        assert!(check_context_offsets(gsub::CONTEXT, &null1).is_err());
+        assert!(check_context_offsets(gsub::CONTEXT, &ok2).is_ok());
+        assert!(check_context_offsets(gsub::CONTEXT, &null_class).is_err());
+        let mut bad = ok2.clone();
+        bad[4..6].copy_from_slice(&0xfff0u16.to_be_bytes());
+        assert!(check_context_offsets(gsub::CONTEXT, &bad).is_err());
+        assert!(check_context_offsets(gsub::CONTEXT, &out_of_bounds).is_err());
+    }
+
+    #[test]
+    fn adr0040_i3_chain_context_format_2_needs_three_class_defs() {
+        let tables: [&[u8]; 4] = [&COVERAGE, &CLASS_DEF, &CLASS_DEF, &CLASS_DEF];
+        let ok = subtable(&[2, 0, 0, 0, 0, 0], &[1, 2, 3, 4], &tables);
+        assert!(check_context_offsets(gsub::CHAIN_CONTEXT, &ok).is_ok());
+        for missing in 1..5 {
+            let slots: Vec<usize> = (1..5).filter(|s| *s != missing).collect();
+            let kept: Vec<&[u8]> = slots.iter().map(|s| tables[s - 1]).collect();
+            let data = subtable(&[2, 0, 0, 0, 0, 0], &slots, &kept);
+            assert!(
+                check_context_offsets(gsub::CHAIN_CONTEXT, &data).is_err(),
+                "null offset at field {missing}"
+            );
+        }
+        let null1 = subtable(&[1, 0, 0], &[], &[]);
+        assert!(check_context_offsets(gsub::CHAIN_CONTEXT, &null1).is_err());
+    }
+
+    #[test]
+    fn adr0040_i3_a_24_bit_coverage_format_is_an_error_in_a_16_bit_context() {
+        let coverage3: [u8; 8] = [0, 3, 0, 0, 1, 0, 0, 5];
+        let data = subtable(&[1, 0, 0], &[1], &[&coverage3]);
+        assert!(check_context_offsets(gsub::CONTEXT, &data).is_err());
+    }
 }
