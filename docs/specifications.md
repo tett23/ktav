@@ -122,6 +122,8 @@ macOS の検索では、Core Text が列挙した通常ファイルの実パス�
 `copy_to` はフォント ID と、保存したか再利用したファイルのパスを返す。
 `resolve` はフォントと文書の SHA-256 で候補を特定し、異なる版の候補が複数なら一覧で返す。
 CLI は `--state-dir` で同じ管理データの場所を指定できる。
+`--state-dir` を省いたときの管理データは、macOS では `$HOME/Library/Application Support/ktav`、Linux では絶対パスの `$XDG_DATA_HOME` の下か `$HOME/.local/share` の下の `ktav` である。
+`HOME` が無いか空のとき、ほかの OS のときは、`state_dir_unavailable` の誤りになる。
 `Library::check_project_license`、`Library::add_project_permission` と `permissions` モジュールは、CLI と同じプロジェクトの個別許可を扱う。
 [ADR 0003](adr/0003-cli-commands.md)、[ADR 0008](adr/0008-aleph-font-integration.md)
 
@@ -499,6 +501,34 @@ CLI と同じ順で入力を確かめるため、`ShapeRequest::check` と `Rend
 返す誤りは、同じ要求を受けた `shape` か `render` がフォントを読む前に返すものと同じであり、誤りが無ければ `Ok(())` を返す。
 `shape` と `render` は、`check` を呼ばなくても同じ確かめを行う。
 [ADR 0037](adr/0037-settle-font-probe-details.md)
+
+## 依存
+
+ktav は、使う機能が限られ、再実装が容易な依存を外し、使う機能だけを自前で持つ。
+再実装したものは次のとおりである。
+
+| モジュール | 置き換えた依存 | 範囲 |
+| --- | --- | --- |
+| `sha256` | `sha2` | FIPS 180-4 の SHA-256。`Sha256`（`new`、`update`、`finalize`）、`digest`、16 進の文字列 |
+| `deflate` | `zip` の圧縮器 | LZ77（ウィンドウ 32 KiB、ハッシュチェーン）と動的ハフマン符号。全体が格納のブロックの列より長くなるときは、格納のブロックの列を出す |
+| `zip` | `zip` | 格納と deflate の読み書き、ZIP64、CRC-32 の確かめ。伸長には `sofel-inflate` を使う |
+| `tempfile` | `tempfile` | `NamedTempFile`、`TempDir`、`Builder`。Unix の一時ファイルの権限は 0o600 |
+| `platform::dirs` | `dirs` | `data_local_dir()`。`HOME` と `XDG_DATA_HOME` だけを読む |
+| カタログの URL の確かめ | `http` | `https://`、authority の有無、`@` の有無、使えない文字 |
+
+`zip` の読みは、メンバーごとに圧縮した列と伸長した列の両方をメモリに載せる。
+`zip` の書きは、メンバーの中身を書くまでメモリに持ち、一つのメンバーの圧縮前か圧縮後が 4 GiB 以上のときは誤りにする。
+ZIP の読みは WASI でも使うので、`sofel-inflate` はすべての対象の依存である。
+`tempfile` と `zip` はテストからも使えるように、ライブラリで公開する。
+
+カタログの URL は、空白か制御文字を含むか、authority に ASCII のほかの文字か、`<`、`>`、`"`、`{`、`}`、`|`、`\`、`^`、`` ` `` のどれかを含むと「Invalid upstream URL」になる。
+scheme が大文字と小文字を区別せずに `https` でないか、authority が空か `@` を含むと「An upstream archive requires an HTTPS URL」になる。
+
+次の依存は残す。
+`clap`、`serde`、`serde_json`、`toml`、`ureq` は、規模が大きいか、マクロや TLS を含む。
+`rustix` と `core-foundation` は、再実装すると OS の関数を呼ぶ `unsafe` のコードが増える。
+`read-fonts` と `skrifa` の扱いは [ADR 0040](adr/0040-read-fonts-with-sofel.md) で決める。
+[ADR 0039](adr/0039-reimplement-small-dependencies.md)
 
 ## リリース
 

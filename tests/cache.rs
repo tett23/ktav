@@ -3,6 +3,7 @@ use ktav_fonts::catalog::{
     ArchiveFormat, Catalog, InputArchive, InputDocument, InputFile, InputFont, Inputs, build_with,
     install,
 };
+use ktav_fonts::tempfile;
 use ktav_fonts::{DocumentRole, LicenseKind, sha256};
 use std::{
     collections::BTreeMap,

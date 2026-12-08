@@ -219,7 +219,7 @@ impl Imports {
             return Ok(existing.fonts(&destination, &key));
         }
 
-        let temporary = tempfile::tempdir_in(&self.directory)?;
+        let temporary = crate::tempfile::tempdir_in(&self.directory)?;
         let record = Record {
             original,
             font: font.blob,

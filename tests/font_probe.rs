@@ -1,5 +1,7 @@
 //! Tests for inspecting, validating, shaping and rendering font files (ADR 0033).
 
+use ktav_fonts::tempfile;
+use ktav_fonts::zip::{ZipWriter, write::FileOptions};
 use ktav_fonts::{
     DocumentRole, Library, LicenseKind, Origin,
     catalog::{
@@ -18,7 +20,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
-use zip::{ZipWriter, write::FileOptions};
 
 type Tables = Vec<([u8; 4], Vec<u8>)>;
 

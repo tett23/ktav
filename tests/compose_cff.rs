@@ -1,5 +1,6 @@
 #![cfg(any(target_vendor = "apple", target_os = "linux"))]
 
+use ktav_fonts::tempfile;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{CharacterClass, Recipe, Source, SourceDocument},

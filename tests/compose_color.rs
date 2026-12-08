@@ -3,6 +3,7 @@
 
 #[path = "support/color_faces.rs"]
 mod color_faces;
+use ktav_fonts::tempfile;
 
 use color_faces::{
     ColorFace, Paint, cbdt, cbdt_image, colr_v0, colr_v1, cpal, dupe, each_format, gzip, png, sbix,

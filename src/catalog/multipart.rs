@@ -1,9 +1,9 @@
 use super::{
     AssetResponse, catalog_error, check_digest, install_with, network_error, read_bounded,
 };
+use crate::sha256::{self as sha, Sha256};
 use crate::{Error, Result};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
     path::Path,
@@ -88,13 +88,13 @@ pub(super) fn install_parts(
                     part.size
                 )));
             }
-            if format!("{:x}", hash.finalize()) != part.sha256 {
+            if sha::hex(hash.finalize()) != part.sha256 {
                 return Err(Error::new(
                     "hash_mismatch",
                     format!("Catalog {name} SHA-256 mismatch"),
                 ));
             }
         }
-        Ok(format!("{:x}", joined_hash.finalize()))
+        Ok(sha::hex(joined_hash.finalize()))
     })
 }

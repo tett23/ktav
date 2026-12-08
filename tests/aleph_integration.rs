@@ -1,3 +1,4 @@
+use ktav_fonts::tempfile;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     matching::{Match, resolve, verified_license},

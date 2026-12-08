@@ -1,10 +1,14 @@
 //! Reproducible catalog snapshots and atomic selection of an installed version.
 
+use crate::sha256::{self as sha, Sha256};
+use crate::tempfile::NamedTempFile;
+use crate::zip::{
+    CompressionMethod, DateTime, ZipArchive, ZipError, ZipWriter, write::FileOptions,
+};
 use crate::{
     DocumentRole, Error, FontInfo, LicenseDocument, LicenseKind, Origin, Result, read_faces, sha256,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -12,8 +16,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
-use tempfile::NamedTempFile;
-use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::FileOptions};
 
 #[cfg(not(target_os = "wasi"))]
 mod multipart;
@@ -763,7 +765,7 @@ fn stream_digest(mut input: impl Read, mut output: impl Write) -> Result<String>
         hash.update(&block[..n]);
         output.write_all(&block[..n])?;
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(sha::hex(hash.finalize()))
 }
 
 fn check_digest(digest: &str) -> Result<()> {
@@ -791,15 +793,24 @@ fn check_version(version: &str) -> Result<()> {
     Ok(())
 }
 
+/// Accepts only `https://` URLs whose authority is present and has no user information.
 fn check_url(url: &str) -> Result<()> {
-    let uri: http::Uri = url
-        .parse()
-        .map_err(|_| catalog_error("Invalid upstream URL"))?;
-    if uri.scheme_str() != Some("https")
-        || !uri
-            .authority()
-            .is_some_and(|authority| !authority.as_str().contains('@'))
-    {
+    let invalid_character = |c: char| c == ' ' || c.is_ascii_control();
+    let authority_of = |rest: &str| rest.split(['/', '?', '#']).next().unwrap_or("").to_owned();
+    let authority = url.split_once("://").map(|(_, rest)| authority_of(rest));
+    let invalid_authority = authority.as_deref().is_some_and(|authority| {
+        authority
+            .chars()
+            .any(|c| !c.is_ascii() || "<>\"{}|\\^`".contains(c))
+    });
+    if url.chars().any(invalid_character) || invalid_authority {
+        return Err(catalog_error("Invalid upstream URL"));
+    }
+    let https = url
+        .get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+    let authority = https.then(|| authority_of(&url[8..]));
+    if !authority.is_some_and(|authority| !authority.is_empty() && !authority.contains('@')) {
         return Err(catalog_error("An upstream archive requires an HTTPS URL"));
     }
     Ok(())
@@ -817,7 +828,7 @@ fn catalog_error(message: impl Into<String>) -> Error {
     Error::new("invalid_catalog", message)
 }
 
-fn zip_error(error: zip::result::ZipError) -> Error {
+fn zip_error(error: ZipError) -> Error {
     catalog_error(error.to_string())
 }
 
@@ -828,3 +839,56 @@ fn network_error(error: ureq::Error) -> Error {
 
 #[cfg(all(test, not(target_os = "wasi")))]
 mod multipart_tests;
+
+#[cfg(test)]
+mod url_tests {
+    use super::check_url;
+
+    const INSECURE: &str = "An upstream archive requires an HTTPS URL";
+    const INVALID: &str = "Invalid upstream URL";
+
+    #[test]
+    fn adr0039_i12_accepts_https_urls_in_any_scheme_case() {
+        for url in [
+            "https://example.com/a.zip",
+            "HTTPS://example.com/a.zip",
+            "https://example.com",
+            "https://example.com:443/a.zip?x=1#part",
+            "https://example.com/日本語.zip",
+        ] {
+            assert!(check_url(url).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn adr0039_i12_rejects_urls_that_are_not_https_with_a_host() {
+        for url in [
+            "http://example.com/a.zip",
+            "https:///a.zip",
+            "https://",
+            "",
+            "https://u@example.com/a.zip",
+            "https://@/a.zip",
+            "ftp://example.com/a.zip",
+            "example.com/a.zip",
+        ] {
+            assert_eq!(check_url(url).unwrap_err().message, INSECURE, "{url}");
+        }
+    }
+
+    #[test]
+    fn adr0039_i12_rejects_invalid_characters() {
+        for url in [
+            "https://example.com/a b",
+            "https://exémple.com/",
+            "https://exa<mple.com/",
+            "https://example.com/a\n",
+            "https://example.com/a#frag ment",
+            "https://exa|mple.com/",
+            "https://exa^mple.com/",
+            "https://exa`mple.com/",
+        ] {
+            assert_eq!(check_url(url).unwrap_err().message, INVALID, "{url:?}");
+        }
+    }
+}
