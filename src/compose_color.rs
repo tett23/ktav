@@ -7,8 +7,8 @@
 
 use crate::compose::Adjustment;
 use crate::compose_ttf::Transform;
+use crate::font_data::{Face as FontRef, FontError};
 use crate::{Error, Result};
-use read_fonts::{FontRef, TableProvider, types::Tag};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The tables that hold color glyphs.
@@ -23,9 +23,7 @@ pub(crate) const MONOCHROME_TABLES: [[u8; 4]; 5] =
 const SVG_LIMIT: usize = 1 << 26;
 
 pub(crate) fn has_color_tables(font: &FontRef<'_>) -> bool {
-    COLOR_TABLES
-        .iter()
-        .any(|tag| font.table_data(Tag::new(tag)).is_some())
+    COLOR_TABLES.iter().any(|tag| font.has(tag))
 }
 
 /// How the composer copies an output glyph of the color face.
@@ -141,9 +139,9 @@ pub(crate) struct ColorFace<'a> {
 impl<'a> ColorFace<'a> {
     /// Reads and checks the color glyph tables of a face.
     pub(crate) fn read(font: &FontRef<'a>) -> Result<Self> {
-        let table = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).map(|data| data.as_bytes());
+        let table = |tag: &[u8; 4]| font.table_data(tag);
         let units = font.head().map_err(read_error)?.units_per_em();
-        let glyph_count = font.maxp().map_err(read_error)?.num_glyphs();
+        let glyph_count = font.num_glyphs().map_err(read_error)? as u16;
         let mut face = Self {
             units,
             glyph_count,
@@ -1467,6 +1465,6 @@ fn unsupported(message: impl Into<String>) -> Error {
     Error::new("unsupported_composite_font", message)
 }
 
-fn read_error(error: read_fonts::ReadError) -> Error {
+fn read_error(error: FontError) -> Error {
     unsupported(error.to_string())
 }

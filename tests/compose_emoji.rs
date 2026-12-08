@@ -2,24 +2,25 @@
 //! substitutions of composite fonts. Every face is assembled in the test.
 
 use ktav_fonts::tempfile;
+#[path = "support/adr0040_export.rs"]
+mod adr0040_export;
+use adr0040_export::export;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{CharacterClass, Recipe, Source, SourceDocument},
-    compose_ttf::{Allocation, allocate, export},
+    compose_ttf::{Allocation, allocate},
     sha256,
 };
-use read_fonts::{
-    FontRef, TableProvider,
-    tables::{
-        cmap::{CmapSubtable, MapVariant},
-        glyf::Glyph,
-        gsub::{
-            LigatureSubst, MultipleSubst, SingleSubst, SubstitutionChainContext,
-            SubstitutionSubtables,
-        },
-        layout::CoverageTable,
+#[path = "support/sofel_reader.rs"]
+mod sofel_reader;
+use sofel_reader::{
+    Cmap, FontRef, Glyph, GlyphId, MapVariant, coverages, covered,
+    sofel::{
+        self,
+        gsub::SubstSubtable,
+        layout::{ChainedSequenceContext, Coverage},
     },
-    types::GlyphId,
+    subtable_format, subtables,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -537,12 +538,7 @@ fn compose_error(recipe: &Recipe, faces: &[(&str, Vec<u8>)]) -> ktav_fonts::Erro
 
 /// The x extent of an output or source glyph; 0 for an empty glyph.
 fn width(font: &FontRef<'_>, glyph: GlyphId) -> u16 {
-    match font
-        .loca(None)
-        .unwrap()
-        .get_glyf(glyph, &font.glyf().unwrap())
-        .unwrap()
-    {
+    match font.glyph(glyph).unwrap() {
         Some(Glyph::Simple(outline)) => outline.x_max() as u16,
         Some(Glyph::Composite(_)) => panic!("unexpected composite"),
         None => 0,
@@ -550,7 +546,7 @@ fn width(font: &FontRef<'_>, glyph: GlyphId) -> u16 {
 }
 
 fn glyph_count(font: &FontRef<'_>) -> u32 {
-    u32::from(font.maxp().unwrap().num_glyphs())
+    u32::from(font.num_glyphs().unwrap())
 }
 
 fn cmap_glyph(font: &FontRef<'_>, character: u32) -> Option<GlyphId> {
@@ -561,26 +557,22 @@ fn cmap_glyph(font: &FontRef<'_>, character: u32) -> Option<GlyphId> {
 fn uvs_records(font: &FontRef<'_>) -> BTreeMap<(u32, u32), Option<GlyphId>> {
     let cmap = font.cmap().unwrap();
     let mut records = BTreeMap::new();
-    for record in cmap.encoding_records() {
-        let CmapSubtable::Format14(table) = record.subtable(cmap.offset_data()).unwrap() else {
+    for (format, table) in cmap.formats() {
+        if format != 14 {
             continue;
-        };
-        for selector in table.var_selector() {
-            let value = selector.var_selector().to_u32();
-            if let Some(defaults) = selector.default_uvs(table.offset_data()) {
-                for range in defaults.unwrap().ranges() {
-                    let start = range.start_unicode_value().to_u32();
-                    for character in start..=start + u32::from(range.additional_count()) {
+        }
+        for selector in Cmap::variation_selectors(table) {
+            let value = selector.selector;
+            if let Some(defaults) = selector.defaults {
+                for (start, additional) in defaults {
+                    for character in start..=start + u32::from(additional) {
                         records.insert((character, value), None);
                     }
                 }
             }
-            if let Some(mapped) = selector.non_default_uvs(table.offset_data()) {
-                for entry in mapped.unwrap().uvs_mapping() {
-                    records.insert(
-                        (entry.unicode_value().to_u32(), value),
-                        Some(GlyphId::from(entry.glyph_id())),
-                    );
+            if let Some(mapped) = selector.mappings {
+                for (character, glyph) in mapped {
+                    records.insert((character, value), Some(glyph));
                 }
             }
         }
@@ -592,12 +584,6 @@ fn uvs_records(font: &FontRef<'_>) -> BTreeMap<(u32, u32), Option<GlyphId>> {
 /// a format 14 record selects that record and leaves the glyph string.
 fn nominal(font: &FontRef<'_>, text: &[u32]) -> Vec<GlyphId> {
     let cmap = font.cmap().unwrap();
-    let uvs = cmap.encoding_records().iter().find_map(|record| {
-        match record.subtable(cmap.offset_data()).unwrap() {
-            CmapSubtable::Format14(table) => Some(table),
-            _ => None,
-        }
-    });
     let mut glyphs = Vec::new();
     let mut index = 0;
     while index < text.len() {
@@ -605,7 +591,7 @@ fn nominal(font: &FontRef<'_>, text: &[u32]) -> Vec<GlyphId> {
         let variant = text
             .get(index + 1)
             .filter(|&&next| next == 0xFE0F)
-            .and_then(|_| uvs.as_ref()?.map_variant(character, 0xFE0Fu32));
+            .and_then(|_| cmap.map_variant(character, 0xFE0Fu32));
         match variant {
             Some(MapVariant::Variant(glyph)) => {
                 glyphs.push(glyph);
@@ -624,64 +610,57 @@ fn nominal(font: &FontRef<'_>, text: &[u32]) -> Vec<GlyphId> {
     glyphs
 }
 
-fn lookup_list<'a>(font: &FontRef<'a>) -> Vec<read_fonts::tables::gsub::SubstitutionLookup<'a>> {
-    font.gsub()
-        .unwrap()
-        .lookup_list()
-        .unwrap()
-        .lookups()
-        .iter()
-        .map(Result::unwrap)
-        .collect()
+fn lookup_list<'a>(font: &FontRef<'a>) -> Vec<sofel::layout::Lookup<'a>> {
+    sofel_reader::lookups(&font.gsub().unwrap())
 }
 
 fn feature_lookups(font: &FontRef<'_>, tag: &[u8; 4]) -> Vec<u16> {
     let Ok(gsub) = font.gsub() else {
         return Vec::new();
     };
-    let features = gsub.feature_list().unwrap();
-    let mut indices: Vec<u16> = features
-        .feature_records()
-        .iter()
-        .filter(|record| record.feature_tag().to_be_bytes() == *tag)
-        .flat_map(|record| {
-            record
-                .feature(features.offset_data())
-                .unwrap()
-                .lookup_list_indices()
-                .iter()
-                .map(|index| index.get())
-                .collect::<Vec<_>>()
-        })
+    let mut indices: Vec<u16> = sofel_reader::features(&gsub)
+        .into_iter()
+        .filter(|(feature, _)| feature == tag)
+        .flat_map(|(_, lookups)| lookups)
         .collect();
     indices.sort();
     indices
 }
 
-fn covers(table: &CoverageTable<'_>, glyph: GlyphId) -> bool {
-    table.get(glyph).is_some()
+fn covers(table: &Coverage<'_>, glyph: GlyphId) -> bool {
+    table.get(glyph.sofel()).is_some()
+}
+
+/// The subtables of a lookup with their formats, through its extensions.
+fn formats<'a>(lookup: &sofel::layout::Lookup<'a>) -> Vec<(u16, SubstSubtable<'a>)> {
+    subtables(lookup)
+        .into_iter()
+        .enumerate()
+        .map(|(index, table)| (subtable_format(lookup, index), table))
+        .collect()
 }
 
 /// Applies one lookup at one position. Returns the next position when it applied.
 fn apply_at(font: &FontRef<'_>, index: u16, glyphs: &mut Vec<GlyphId>, at: usize) -> Option<usize> {
     let lookups = lookup_list(font);
     let glyph = *glyphs.get(at)?;
-    match lookups[usize::from(index)].subtables().unwrap() {
-        SubstitutionSubtables::Single(tables) => {
-            for table in tables.iter().map(Result::unwrap) {
-                let replaced = match &table {
-                    SingleSubst::Format1(table) => {
-                        covers(&table.coverage().unwrap(), glyph).then(|| {
-                            GlyphId::new(u32::from(
-                                (glyph.to_u32() as u16).wrapping_add_signed(table.delta_glyph_id()),
-                            ))
-                        })
-                    }
-                    SingleSubst::Format2(table) => table
-                        .coverage()
-                        .unwrap()
-                        .get(glyph)
-                        .map(|i| table.substitute_glyph_ids()[i as usize].get().into()),
+    let lookup = &lookups[usize::from(index)];
+    match sofel::gsub::effective_type(lookup) {
+        1 => {
+            for (format, table) in formats(lookup) {
+                let replaced = match table {
+                    SubstSubtable::SingleDelta {
+                        coverage,
+                        delta,
+                        mask,
+                    } if format == 1 => covers(&coverage, glyph)
+                        .then(|| GlyphId::new(glyph.to_u32().wrapping_add(delta) & mask)),
+                    SubstSubtable::SingleList {
+                        coverage,
+                        substitutes,
+                    } if format == 2 => coverage
+                        .get(glyph.sofel())
+                        .map(|i| GlyphId::new(substitutes.get(i as usize).unwrap())),
                     _ => panic!("single format 1 or 2 expected"),
                 };
                 if let Some(replaced) = replaced {
@@ -690,73 +669,78 @@ fn apply_at(font: &FontRef<'_>, index: u16, glyphs: &mut Vec<GlyphId>, at: usize
                 }
             }
         }
-        SubstitutionSubtables::Multiple(tables) => {
-            for table in tables.iter().map(Result::unwrap) {
-                let MultipleSubst::Format1(table) = table else {
+        2 => {
+            for (format, table) in formats(lookup) {
+                let SubstSubtable::Multiple {
+                    coverage,
+                    sequences,
+                } = table
+                else {
                     panic!("multiple format 1 expected");
                 };
-                if let Some(i) = table.coverage().unwrap().get(glyph) {
-                    let sequence = table.sequences().get(i as usize).unwrap();
-                    let output: Vec<GlyphId> = sequence
-                        .substitute_glyph_ids()
-                        .iter()
-                        .map(|id| id.get().into())
-                        .collect();
+                assert_eq!(format, 1, "multiple format 1 expected");
+                if let Some(i) = coverage.get(glyph.sofel()) {
+                    let sequence = sequences.get(i as usize).unwrap().unwrap();
+                    let output: Vec<GlyphId> = sequence.iter().map(GlyphId::new).collect();
                     let len = output.len();
                     glyphs.splice(at..=at, output);
                     return Some(at + len);
                 }
             }
         }
-        SubstitutionSubtables::Ligature(tables) => {
-            for table in tables.iter().map(Result::unwrap) {
-                let LigatureSubst::Format1(table) = table else {
+        4 => {
+            for (format, table) in formats(lookup) {
+                let SubstSubtable::Ligature {
+                    coverage,
+                    ligature_sets,
+                } = table
+                else {
                     panic!("ligature format 1 expected");
                 };
-                let Some(i) = table.coverage().unwrap().get(glyph) else {
+                assert_eq!(format, 1, "ligature format 1 expected");
+                let Some(i) = coverage.get(glyph.sofel()) else {
                     continue;
                 };
-                let set = table.ligature_sets().get(i as usize).unwrap();
-                for entry in set.ligatures().iter().map(Result::unwrap) {
-                    let rest: Vec<GlyphId> = entry
-                        .component_glyph_ids()
-                        .iter()
-                        .map(|id| id.get().into())
-                        .collect();
+                let set = ligature_sets.get(i as usize).unwrap().unwrap();
+                for entry in (0..set.len()).map(|k| set.get(k).unwrap().unwrap()) {
+                    let rest: Vec<GlyphId> = entry.components.iter().map(GlyphId::new).collect();
                     if glyphs.get(at + 1..at + 1 + rest.len()) == Some(&rest[..]) {
-                        glyphs.splice(at..at + 1 + rest.len(), [entry.ligature_glyph().into()]);
+                        glyphs.splice(at..at + 1 + rest.len(), [GlyphId::from(entry.glyph)]);
                         return Some(at + 1);
                     }
                 }
             }
         }
-        SubstitutionSubtables::ChainContextual(tables) => {
-            for table in tables.iter().map(Result::unwrap) {
-                let SubstitutionChainContext::Format3(table) = table else {
+        6 => {
+            for (_, table) in formats(lookup) {
+                let SubstSubtable::ChainContext(ChainedSequenceContext::Coverages {
+                    backtrack,
+                    input,
+                    lookahead,
+                    lookups: records,
+                }) = table
+                else {
                     panic!("the composer writes chained format 3 only");
                 };
-                let backtrack = table.backtrack_coverages();
-                let input = table.input_coverages();
-                let lookahead = table.lookahead_coverages();
+                let [backtrack, input, lookahead] =
+                    [backtrack, input, lookahead].map(|array| coverages(&array));
                 let matches = (0..backtrack.len()).all(|k| {
                     at.checked_sub(k + 1)
-                        .is_some_and(|p| covers(&backtrack.get(k).unwrap(), glyphs[p]))
-                }) && (0..input.len()).all(|k| {
-                    glyphs
-                        .get(at + k)
-                        .is_some_and(|g| covers(&input.get(k).unwrap(), *g))
-                }) && (0..lookahead.len()).all(|k| {
-                    glyphs
-                        .get(at + input.len() + k)
-                        .is_some_and(|g| covers(&lookahead.get(k).unwrap(), *g))
-                });
+                        .is_some_and(|p| covers(&backtrack[k], glyphs[p]))
+                }) && (0..input.len())
+                    .all(|k| glyphs.get(at + k).is_some_and(|g| covers(&input[k], *g)))
+                    && (0..lookahead.len()).all(|k| {
+                        glyphs
+                            .get(at + input.len() + k)
+                            .is_some_and(|g| covers(&lookahead[k], *g))
+                    });
                 if matches {
-                    for record in table.seq_lookup_records() {
+                    for record in records.iter() {
                         apply_at(
                             font,
-                            record.lookup_list_index(),
+                            record.lookup_index,
                             glyphs,
-                            at + usize::from(record.sequence_index()),
+                            at + usize::from(record.sequence_index),
                         );
                     }
                     return Some(at + input.len());
@@ -790,71 +774,80 @@ fn referenced_glyphs(font: &FontRef<'_>) -> BTreeSet<u32> {
     let Ok(_) = font.gsub() else {
         return glyphs;
     };
-    let coverage_glyphs =
-        |table: CoverageTable<'_>| table.iter().map(GlyphId::to_u32).collect::<Vec<_>>();
+    let coverage_glyphs = |table: Coverage<'_>| {
+        covered(&table)
+            .into_iter()
+            .map(GlyphId::to_u32)
+            .collect::<Vec<_>>()
+    };
     for lookup in lookup_list(font) {
-        match lookup.subtables().unwrap() {
-            SubstitutionSubtables::Single(tables) => {
-                for table in tables.iter().map(Result::unwrap) {
-                    let SingleSubst::Format2(table) = table else {
+        match sofel::gsub::effective_type(&lookup) {
+            1 => {
+                for (format, table) in formats(&lookup) {
+                    let SubstSubtable::SingleList {
+                        coverage,
+                        substitutes,
+                    } = table
+                    else {
                         panic!("the composer writes single format 2");
                     };
-                    glyphs.extend(coverage_glyphs(table.coverage().unwrap()));
-                    glyphs.extend(
-                        table
-                            .substitute_glyph_ids()
-                            .iter()
-                            .map(|g| u32::from(g.get().to_u16())),
-                    );
+                    assert_eq!(format, 2, "the composer writes single format 2");
+                    glyphs.extend(coverage_glyphs(coverage));
+                    glyphs.extend(substitutes.iter().map(|g| u32::from(g as u16)));
                 }
             }
-            SubstitutionSubtables::Multiple(tables) => {
-                for table in tables.iter().map(Result::unwrap) {
-                    let MultipleSubst::Format1(table) = table else {
+            2 => {
+                for (format, table) in formats(&lookup) {
+                    let SubstSubtable::Multiple {
+                        coverage,
+                        sequences,
+                    } = table
+                    else {
                         panic!("multiple format 1 expected");
                     };
-                    glyphs.extend(coverage_glyphs(table.coverage().unwrap()));
-                    for sequence in table.sequences().iter().map(Result::unwrap) {
-                        glyphs.extend(
-                            sequence
-                                .substitute_glyph_ids()
-                                .iter()
-                                .map(|g| u32::from(g.get().to_u16())),
-                        );
+                    assert_eq!(format, 1, "multiple format 1 expected");
+                    glyphs.extend(coverage_glyphs(coverage));
+                    for sequence in (0..sequences.len()).map(|k| sequences.get(k).unwrap().unwrap())
+                    {
+                        glyphs.extend(sequence.iter().map(|g| u32::from(g as u16)));
                     }
                 }
             }
-            SubstitutionSubtables::Ligature(tables) => {
-                for table in tables.iter().map(Result::unwrap) {
-                    let LigatureSubst::Format1(table) = table else {
+            4 => {
+                for (format, table) in formats(&lookup) {
+                    let SubstSubtable::Ligature {
+                        coverage,
+                        ligature_sets,
+                    } = table
+                    else {
                         panic!("ligature format 1 expected");
                     };
-                    glyphs.extend(coverage_glyphs(table.coverage().unwrap()));
-                    for set in table.ligature_sets().iter().map(Result::unwrap) {
-                        for entry in set.ligatures().iter().map(Result::unwrap) {
-                            glyphs.insert(u32::from(entry.ligature_glyph().to_u16()));
-                            glyphs.extend(
-                                entry
-                                    .component_glyph_ids()
-                                    .iter()
-                                    .map(|g| u32::from(g.get().to_u16())),
-                            );
+                    assert_eq!(format, 1, "ligature format 1 expected");
+                    glyphs.extend(coverage_glyphs(coverage));
+                    for set in
+                        (0..ligature_sets.len()).map(|k| ligature_sets.get(k).unwrap().unwrap())
+                    {
+                        for entry in (0..set.len()).map(|k| set.get(k).unwrap().unwrap()) {
+                            glyphs.insert(u32::from(entry.glyph.0 as u16));
+                            glyphs.extend(entry.components.iter().map(|g| u32::from(g as u16)));
                         }
                     }
                 }
             }
-            SubstitutionSubtables::ChainContextual(tables) => {
-                for table in tables.iter().map(Result::unwrap) {
-                    let SubstitutionChainContext::Format3(table) = table else {
+            6 => {
+                for (_, table) in formats(&lookup) {
+                    let SubstSubtable::ChainContext(ChainedSequenceContext::Coverages {
+                        backtrack,
+                        input,
+                        lookahead,
+                        ..
+                    }) = table
+                    else {
                         panic!("the composer writes chained format 3");
                     };
-                    for group in [
-                        table.backtrack_coverages(),
-                        table.input_coverages(),
-                        table.lookahead_coverages(),
-                    ] {
-                        for cover in group.iter() {
-                            glyphs.extend(coverage_glyphs(cover.unwrap()));
+                    for group in [backtrack, input, lookahead] {
+                        for cover in coverages(&group) {
+                            glyphs.extend(coverage_glyphs(cover));
                         }
                     }
                 }
@@ -885,79 +878,80 @@ enum Rules {
 fn rules(font: &FontRef<'_>, index: u16) -> Rules {
     let w = |glyph: GlyphId| width(font, glyph);
     let lookup = &lookup_list(font)[usize::from(index)];
-    let set = |table: CoverageTable<'_>| table.iter().map(w).collect::<BTreeSet<_>>();
-    match lookup.subtables().unwrap() {
-        SubstitutionSubtables::Single(tables) => Rules::Single(
-            tables
-                .iter()
-                .map(Result::unwrap)
-                .flat_map(|table| {
-                    let SingleSubst::Format2(table) = table else {
+    let set = |table: Coverage<'_>| covered(&table).into_iter().map(w).collect::<BTreeSet<_>>();
+    match sofel::gsub::effective_type(lookup) {
+        1 => Rules::Single(
+            formats(lookup)
+                .into_iter()
+                .flat_map(|(format, table)| {
+                    let SubstSubtable::SingleList {
+                        coverage,
+                        substitutes,
+                    } = table
+                    else {
                         panic!("single format 2 expected");
                     };
-                    table
-                        .coverage()
-                        .unwrap()
-                        .iter()
-                        .zip(table.substitute_glyph_ids())
-                        .map(|(from, to)| (w(from), w(to.get().into())))
+                    assert_eq!(format, 2, "single format 2 expected");
+                    covered(&coverage)
+                        .into_iter()
+                        .zip(substitutes.iter())
+                        .map(|(from, to)| (w(from), w(GlyphId::new(to))))
                         .collect::<Vec<_>>()
                 })
                 .collect(),
         ),
-        SubstitutionSubtables::Multiple(tables) => Rules::Multiple(
-            tables
-                .iter()
-                .map(Result::unwrap)
-                .flat_map(|table| {
-                    let MultipleSubst::Format1(table) = table else {
+        2 => Rules::Multiple(
+            formats(lookup)
+                .into_iter()
+                .flat_map(|(format, table)| {
+                    let SubstSubtable::Multiple {
+                        coverage,
+                        sequences,
+                    } = table
+                    else {
                         panic!("multiple format 1 expected");
                     };
-                    table
-                        .coverage()
-                        .unwrap()
-                        .iter()
-                        .zip(table.sequences().iter().map(Result::unwrap))
+                    assert_eq!(format, 1, "multiple format 1 expected");
+                    covered(&coverage)
+                        .into_iter()
+                        .zip((0..sequences.len()).map(|k| sequences.get(k).unwrap().unwrap()))
                         .map(|(from, sequence)| {
                             (
                                 w(from),
-                                sequence
-                                    .substitute_glyph_ids()
-                                    .iter()
-                                    .map(|g| w(g.get().into()))
-                                    .collect(),
+                                sequence.iter().map(|g| w(GlyphId::new(g))).collect(),
                             )
                         })
                         .collect::<Vec<_>>()
                 })
                 .collect(),
         ),
-        SubstitutionSubtables::Ligature(tables) => Rules::Ligature(
-            tables
-                .iter()
-                .map(Result::unwrap)
-                .flat_map(|table| {
-                    let LigatureSubst::Format1(table) = table else {
+        4 => Rules::Ligature(
+            formats(lookup)
+                .into_iter()
+                .flat_map(|(format, table)| {
+                    let SubstSubtable::Ligature {
+                        coverage,
+                        ligature_sets,
+                    } = table
+                    else {
                         panic!("ligature format 1 expected");
                     };
-                    table
-                        .coverage()
-                        .unwrap()
-                        .iter()
-                        .zip(table.ligature_sets().iter().map(Result::unwrap))
+                    assert_eq!(format, 1, "ligature format 1 expected");
+                    covered(&coverage)
+                        .into_iter()
+                        .zip(
+                            (0..ligature_sets.len())
+                                .map(|k| ligature_sets.get(k).unwrap().unwrap()),
+                        )
                         .flat_map(|(first, set)| {
-                            set.ligatures()
-                                .iter()
-                                .map(Result::unwrap)
+                            (0..set.len())
+                                .map(|k| set.get(k).unwrap().unwrap())
                                 .map(|entry| {
                                     let mut input = vec![w(first)];
                                     input.extend(
-                                        entry
-                                            .component_glyph_ids()
-                                            .iter()
-                                            .map(|g| w(g.get().into())),
+                                        entry.components.iter().map(|g| w(GlyphId::new(g))),
                                     );
-                                    (input, w(entry.ligature_glyph().into()))
+                                    (input, w(GlyphId::from(entry.glyph)))
                                 })
                                 .collect::<Vec<_>>()
                         })
@@ -965,33 +959,28 @@ fn rules(font: &FontRef<'_>, index: u16) -> Rules {
                 })
                 .collect(),
         ),
-        SubstitutionSubtables::ChainContextual(tables) => Rules::Chain(
-            tables
-                .iter()
-                .map(Result::unwrap)
-                .map(|table| {
-                    let SubstitutionChainContext::Format3(table) = table else {
+        6 => Rules::Chain(
+            formats(lookup)
+                .into_iter()
+                .map(|(_, table)| {
+                    let SubstSubtable::ChainContext(ChainedSequenceContext::Coverages {
+                        backtrack,
+                        input,
+                        lookahead,
+                        lookups,
+                    }) = table
+                    else {
                         panic!("chained format 3 expected");
                     };
-                    let [backtrack, input, lookahead] = [
-                        table.backtrack_coverages(),
-                        table.input_coverages(),
-                        table.lookahead_coverages(),
-                    ]
-                    .map(|coverages| {
-                        coverages
-                            .iter()
-                            .map(|c| set(c.unwrap()))
-                            .collect::<Vec<_>>()
-                    });
+                    let [backtrack, input, lookahead] = [backtrack, input, lookahead]
+                        .map(|array| coverages(&array).into_iter().map(set).collect::<Vec<_>>());
                     (
                         backtrack,
                         input,
                         lookahead,
-                        table
-                            .seq_lookup_records()
+                        lookups
                             .iter()
-                            .map(|r| (r.sequence_index(), r.lookup_list_index()))
+                            .map(|r| (r.sequence_index, r.lookup_index))
                             .collect(),
                     )
                 })
@@ -1254,13 +1243,8 @@ fn adr0031_i2_identity_keeps_one_unadjusted_face_including_the_emoji_class() {
     let font = FontRef::new(&bytes).unwrap();
     assert_eq!(glyph_count(&font), glyph_count(&source_font));
     assert_eq!(
-        font.table_data(read_fonts::types::Tag::new(b"GSUB"))
-            .unwrap()
-            .as_bytes(),
-        source_font
-            .table_data(read_fonts::types::Tag::new(b"GSUB"))
-            .unwrap()
-            .as_bytes()
+        font.table_data(b"GSUB").unwrap(),
+        source_font.table_data(b"GSUB").unwrap()
     );
     let (bytes, _) = compose(
         &recipe(all, "emoji = { font = \"emoji\", size = 90 }\n"),
@@ -1268,13 +1252,8 @@ fn adr0031_i2_identity_keeps_one_unadjusted_face_including_the_emoji_class() {
     );
     let font = FontRef::new(&bytes).unwrap();
     assert_ne!(
-        font.table_data(read_fonts::types::Tag::new(b"GSUB"))
-            .unwrap()
-            .as_bytes(),
-        source_font
-            .table_data(read_fonts::types::Tag::new(b"GSUB"))
-            .unwrap()
-            .as_bytes()
+        font.table_data(b"GSUB").unwrap(),
+        source_font.table_data(b"GSUB").unwrap()
     );
 }
 

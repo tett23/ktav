@@ -1,17 +1,23 @@
 #![cfg(any(target_vendor = "apple", target_os = "linux"))]
 
 use ktav_fonts::tempfile;
+#[path = "support/adr0040_export.rs"]
+mod adr0040_export;
+use adr0040_export::export;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{CharacterClass, Recipe, Source, SourceDocument},
-    compose_ttf::{Allocation, export},
+    compose_ttf::Allocation,
     sha256,
 };
-use read_fonts::{
-    FontRef, TableProvider,
-    model::glyph::outline::PathElement,
-    ps::{cff::CffFontRef, charstring::CommandSink},
-    types::{Fixed, GlyphId, Tag},
+#[path = "support/sofel_reader.rs"]
+mod sofel_reader;
+use sofel_reader::{
+    FontRef, GlyphId,
+    sofel::{
+        self,
+        cff::charstring::{Context, PathSink, Work, decode},
+    },
 };
 
 const RECIPE: &str = r#"
@@ -144,32 +150,62 @@ fn with_sources(first_is_cff: bool, check: impl FnOnce(&[Source<'_>; 2])) {
     check(&sources);
 }
 
-fn draw(cff: &CffFontRef<'_>, glyph: GlyphId) -> (Option<f32>, Vec<PathElement>) {
-    let mut path = Vec::new();
-    let subfont = cff.subfont(cff.subfont_index(glyph).unwrap(), &[]).unwrap();
-    let width = cff.draw(&subfont, glyph, &[], None, &mut path).unwrap();
-    (width, path)
+/// Opens a `CFF ` table with no variation axes.
+fn open_cff(data: &[u8], units_per_em: u16) -> sofel_font::Cff<'_> {
+    sofel_font::Cff::from_table(data, sofel::cff::Version::Cff, units_per_em, None).unwrap()
 }
 
+/// The cubic curves of a charstring, in font units.
 #[derive(Default)]
 struct Cubics(Vec<[f32; 6]>);
 
-impl CommandSink for Cubics {
-    fn move_to(&mut self, _: Fixed, _: Fixed) {}
-    fn line_to(&mut self, _: Fixed, _: Fixed) {}
-    fn close(&mut self) {}
+impl PathSink for Cubics {
+    fn move_to(&mut self) {}
+    fn line_to(&mut self, _: (i32, i32), _: (i32, i32)) {}
 
-    fn curve_to(&mut self, cx0: Fixed, cy0: Fixed, cx1: Fixed, cy1: Fixed, x: Fixed, y: Fixed) {
-        self.0.push([cx0, cy0, cx1, cy1, x, y].map(Fixed::to_f32));
+    fn cubic_to(&mut self, _: (i32, i32), c1: (i32, i32), c2: (i32, i32), to: (i32, i32)) {
+        self.0
+            .push([c1.0, c1.1, c2.0, c2.1, to.0, to.1].map(|value| value as f32 / 65536.0));
     }
 }
 
-fn curves(cff: &CffFontRef<'_>, glyph: GlyphId) -> Vec<[f32; 6]> {
+/// Decodes the charstring of `glyph` with points in 16.16 font units: its
+/// width and its curves.
+fn draw(cff: &sofel_font::Cff<'_>, glyph: GlyphId) -> (Option<f32>, Vec<[f32; 6]>) {
+    let id = glyph.sofel();
+    let subfont = cff.subfont(id).unwrap();
+    let data = cff.char_strings().ft_element(id.0).unwrap();
+    let (global_subrs, global_subrs_sorted) = cff.global_subrs();
+    let top = cff.top_dict();
+    let private = &subfont.private;
+    let blend = cff.default_blend();
+    let context = Context {
+        version: cff.version(),
+        char_strings: cff.char_strings(),
+        charset: cff.charset(),
+        global_subrs,
+        global_subrs_sorted,
+        local_subrs: subfont.local_subrs,
+        local_subrs_sorted: cff.local_subrs_sorted(subfont.fd),
+        charstring_type: top.charstring_type,
+        default_width_x: private.default_width_x,
+        nominal_width_x: private.nominal_width_x,
+        max_stack: top.maxstack,
+        has_variations: cff
+            .variation_store()
+            .is_some_and(|store| store.data_count() != 0),
+        vsindex: private.vsindex,
+        blend: &blend,
+        random_seed: sofel::cff::ft::low32(private.initial_random_seed.cast_unsigned()),
+        scale: 0x10000,
+    };
     let mut curves = Cubics::default();
-    let subfont = cff.subfont(cff.subfont_index(glyph).unwrap(), &[]).unwrap();
-    cff.evaluate_charstring(&subfont, glyph, &[], &mut curves)
-        .unwrap();
-    curves.0
+    let decoded = decode(data, &context, &mut Work::default(), &mut curves).unwrap();
+    (Some(decoded.width as f32 / 65536.0), curves.0)
+}
+
+fn curves(cff: &sofel_font::Cff<'_>, glyph: GlyphId) -> Vec<[f32; 6]> {
+    draw(cff, glyph).1
 }
 
 const ALLOCATIONS: [Allocation; 2] = [
@@ -185,7 +221,7 @@ const ALLOCATIONS: [Allocation; 2] = [
 
 #[test]
 fn adr0011_i4_i5_a1_exports_cff_and_quadratic_truetype_as_one_otf() {
-    let input_cff = CffFontRef::new_cff(CFF_FIXTURE, 0, Some(1000)).unwrap();
+    let input_cff = open_cff(CFF_FIXTURE, 1000);
     assert_eq!(draw(&input_cff, GlyphId::new(1)).0, Some(600.0));
     with_sources(false, |sources| {
         let folder = tempfile::tempdir().unwrap();
@@ -197,10 +233,10 @@ fn adr0011_i4_i5_a1_exports_cff_and_quadratic_truetype_as_one_otf() {
         let font = FontRef::new(&output).unwrap();
         let units = font.head().unwrap().units_per_em();
         assert_eq!(units, 2000);
-        assert_eq!(font.maxp().unwrap().num_glyphs(), 3);
-        assert!(font.glyf().is_err());
-        let data = font.table_data(Tag::new(b"CFF ")).unwrap();
-        let cff = CffFontRef::new_cff(data.as_bytes(), 0, Some(i32::from(units))).unwrap();
+        assert_eq!(font.num_glyphs().unwrap(), 3);
+        assert!(font.table_data(b"glyf").is_none());
+        let data = font.table_data(b"CFF ").unwrap();
+        let cff = open_cff(data, units);
         assert_eq!(cff.num_glyphs(), 3);
         let cmap = font.cmap().unwrap();
         let a = cmap.map_codepoint('A' as u32).unwrap();
@@ -254,8 +290,8 @@ fn adr0011_a1_exports_two_cff_faces_without_losing_fractional_controls() {
         .unwrap();
         let contents = std::fs::read(output.font).unwrap();
         let font = FontRef::new(&contents).unwrap();
-        let cff_data = font.table_data(Tag::new(b"CFF ")).unwrap();
-        let cff = CffFontRef::new_cff(cff_data.as_bytes(), 0, Some(1000)).unwrap();
+        let cff_data = font.table_data(b"CFF ").unwrap();
+        let cff = open_cff(cff_data, 1000);
         for character in ['A', 'B'] {
             let glyph = font
                 .cmap()

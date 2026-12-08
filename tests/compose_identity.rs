@@ -1,15 +1,16 @@
 use ktav_fonts::tempfile;
+#[path = "support/adr0040_export.rs"]
+mod adr0040_export;
+use adr0040_export::export;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{CharacterClass, Recipe, Source, SourceDocument},
-    compose_ttf::{Allocation, export},
+    compose_ttf::Allocation,
     sha256,
 };
-use read_fonts::{
-    FontRef, TableProvider,
-    tables::cmap::MapVariant,
-    types::{GlyphId, Tag},
-};
+#[path = "support/sofel_reader.rs"]
+mod sofel_reader;
+use sofel_reader::{FontRef, GlyphId, MapVariant};
 use std::fs;
 
 const LICENSE: &[u8] = b"Copyright Fixture Authors. MIT permission notice.";
@@ -217,15 +218,9 @@ fn adr0011_i4_preserves_full_layout_and_names_referenced_in_the_font() {
         for tag in [
             b"GSUB", b"GPOS", b"GDEF", b"cmap", b"maxp", b"vhea", b"vmtx",
         ] {
-            assert_eq!(
-                result.table_data(Tag::new(tag)).map(|data| data.as_bytes()),
-                original
-                    .table_data(Tag::new(tag))
-                    .map(|data| data.as_bytes()),
-                "{tag:?}"
-            );
+            assert_eq!(result.table_data(tag), original.table_data(tag), "{tag:?}");
         }
-        assert!(result.table_data(Tag::new(b"DSIG")).is_none());
+        assert!(result.table_data(b"DSIG").is_none());
         assert_eq!(
             result.cmap().unwrap().map_codepoint('A'),
             Some(GlyphId::new(2))
@@ -234,34 +229,15 @@ fn adr0011_i4_preserves_full_layout_and_names_referenced_in_the_font() {
             result
                 .cmap()
                 .unwrap()
-                .uvs_subtable()
-                .unwrap()
-                .1
-                .map_variant('A', 0xFE0Fu32),
+                .map_variant(u32::from('A'), 0xFE0Fu32),
             Some(MapVariant::Variant(GlyphId::new(1)))
         );
-        let name = result.name().unwrap();
-        let strings = name.string_data();
-        let read_name = |id| {
-            name.name_record()
-                .iter()
-                .find(|entry| entry.name_id().to_u16() == id)
-                .unwrap()
-                .string(strings)
-                .unwrap()
-                .to_string()
-        };
+        let read_name = |id| result.name_string(id).unwrap();
         assert_eq!(read_name(1), "Derived Family");
         assert_ne!(read_name(3), "Original identity");
         assert_ne!(read_name(6), "SourceFamily");
         assert_eq!(read_name(300), "Layout label");
-        assert_eq!(
-            name.lang_tag_record().unwrap()[0]
-                .lang_tag(strings)
-                .unwrap()
-                .to_string(),
-            "en"
-        );
+        assert_eq!(result.lang_tag(0).unwrap(), "en");
         assert_eq!(
             bytes.as_chunks::<4>().0.iter().fold(0u32, |sum, word| sum
                 .wrapping_add(u32::from_be_bytes(*word))),
@@ -296,13 +272,7 @@ fn adr0011_i4_identity_export_rejects_partial_variable_and_color_fonts() {
 fn adr0011_i4_identity_export_rejects_an_out_of_range_glyph_reference() {
     let mut bytes = fixture(None);
     let font = FontRef::new(&bytes).unwrap();
-    let cmap_offset = font
-        .table_directory()
-        .table_records()
-        .iter()
-        .find(|table| table.tag() == Tag::new(b"cmap"))
-        .unwrap()
-        .offset() as usize;
+    let cmap_offset = font.table_offset(b"cmap").unwrap();
     // Replace the non-default A + U+FE0F glyph in format 14.
     bytes[cmap_offset + 88..cmap_offset + 90].copy_from_slice(&12u16.to_be_bytes());
     with_bytes(bytes, |source| {
@@ -328,21 +298,9 @@ fn adr0011_i4_preserves_static_cff_programs_and_uses_the_derived_open_type_name(
         let original = FontRef::new(source.bytes).unwrap();
         let new = FontRef::new(&bytes).unwrap();
         assert_eq!(
-            new.cff().unwrap().offset_data().as_bytes(),
-            original.cff().unwrap().offset_data().as_bytes()
+            new.table_data(b"CFF ").unwrap(),
+            original.table_data(b"CFF ").unwrap()
         );
-        let table = new.name().unwrap();
-        let postscript = table
-            .name_record()
-            .iter()
-            .find(|record| record.name_id().to_u16() == 6)
-            .unwrap();
-        assert!(
-            postscript
-                .string(table.string_data())
-                .unwrap()
-                .to_string()
-                .starts_with("Derived-Family-")
-        );
+        assert!(new.name_string(6).unwrap().starts_with("Derived-Family-"));
     });
 }

@@ -1,6 +1,6 @@
 # ADR 0040: フォントの表の読みと輪郭の取得を sofel に置き換える
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

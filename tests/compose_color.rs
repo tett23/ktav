@@ -9,16 +9,21 @@ use color_faces::{
     ColorFace, Paint, cbdt, cbdt_image, colr_v0, colr_v1, cpal, dupe, each_format, gzip, png, sbix,
     svg, unpack, words,
 };
+#[path = "support/adr0040_export.rs"]
+mod adr0040_export;
+use adr0040_export::export;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{Recipe, Source, SourceDocument},
-    compose_ttf::{allocate, export},
+    compose_ttf::allocate,
     sha256,
 };
-use read_fonts::{
-    FontRef, TableProvider,
-    tables::{cmap::CmapSubtable, glyf::Glyph, gsub::SingleSubst, gsub::SubstitutionSubtables},
-    types::{GlyphId, Tag},
+#[path = "support/sofel_reader.rs"]
+mod sofel_reader;
+use sofel_reader::{
+    Cmap, FontRef, Glyph, GlyphId, covered, lookups,
+    sofel::{self, gsub::SubstSubtable},
+    subtables,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -159,7 +164,7 @@ fn tags(font: &[u8]) -> BTreeSet<String> {
 }
 
 fn glyph_count(font: &[u8]) -> u16 {
-    FontRef::new(font).unwrap().maxp().unwrap().num_glyphs()
+    FontRef::new(font).unwrap().num_glyphs().unwrap()
 }
 
 fn cmap_glyph(font: &[u8], character: u32) -> u16 {
@@ -175,12 +180,7 @@ fn cmap_glyph(font: &[u8], character: u32) -> u16 {
 /// The x extent of a glyph; 0 for an empty glyph.
 fn width(font: &[u8], glyph: u16) -> u16 {
     let font = FontRef::new(font).unwrap();
-    match font
-        .loca(None)
-        .unwrap()
-        .get_glyf(GlyphId::new(u32::from(glyph)), &font.glyf().unwrap())
-        .unwrap()
-    {
+    match font.glyph(GlyphId::new(u32::from(glyph))).unwrap() {
         Some(Glyph::Simple(outline)) => outline.x_max() as u16,
         Some(Glyph::Composite(_)) => panic!("unexpected composite"),
         None => 0,
@@ -192,50 +192,48 @@ fn text_glyphs(bytes: &[u8]) -> BTreeSet<u16> {
     let font = FontRef::new(bytes).unwrap();
     let cmap = font.cmap().unwrap();
     let mut glyphs = BTreeSet::new();
-    for record in cmap.encoding_records() {
-        match record.subtable(cmap.offset_data()).unwrap() {
-            CmapSubtable::Format12(table) => {
-                for group in table.groups() {
-                    let start = group.start_char_code();
-                    for code in start..=group.end_char_code() {
-                        glyphs.insert((group.start_glyph_id() + code - start) as u16);
+    for (format, table) in cmap.formats() {
+        match format {
+            12 => {
+                for (start, end, glyph) in Cmap::groups(table) {
+                    for code in start..=end {
+                        glyphs.insert((glyph + code - start) as u16);
                     }
                 }
             }
-            CmapSubtable::Format14(table) => {
-                for selector in table.var_selector() {
-                    if let Some(mapped) = selector.non_default_uvs(table.offset_data()) {
-                        for entry in mapped.unwrap().uvs_mapping() {
-                            glyphs.insert(entry.glyph_id());
+            14 => {
+                for selector in Cmap::variation_selectors(table) {
+                    if let Some(mapped) = selector.mappings {
+                        for (_, glyph) in mapped {
+                            glyphs.insert(glyph.to_u32() as u16);
                         }
                     }
                 }
             }
-            other => panic!("unexpected cmap subtable {}", other.format()),
+            other => panic!("unexpected cmap subtable {other}"),
         }
     }
-    if font.table_data(Tag::new(b"GSUB")).is_some() {
-        for lookup in font.gsub().unwrap().lookup_list().unwrap().lookups().iter() {
-            let SubstitutionSubtables::Single(tables) = lookup.unwrap().subtables().unwrap() else {
-                panic!("unexpected GSUB lookup");
-            };
-            for table in tables.iter() {
-                let SingleSubst::Format2(table) = table.unwrap() else {
+    if font.table_data(b"GSUB").is_some() {
+        for lookup in lookups(&font.gsub().unwrap()) {
+            assert_eq!(
+                sofel::gsub::effective_type(&lookup),
+                1,
+                "unexpected GSUB lookup"
+            );
+            for table in subtables(&lookup) {
+                let SubstSubtable::SingleList {
+                    coverage,
+                    substitutes,
+                } = table
+                else {
                     panic!("unexpected single substitution");
                 };
                 glyphs.extend(
-                    table
-                        .coverage()
-                        .unwrap()
-                        .iter()
+                    covered(&coverage)
+                        .into_iter()
                         .map(|glyph| glyph.to_u32() as u16),
                 );
-                glyphs.extend(
-                    table
-                        .substitute_glyph_ids()
-                        .iter()
-                        .map(|glyph| glyph.get().to_u16()),
-                );
+                glyphs.extend(substitutes.iter().map(|glyph| glyph as u16));
             }
         }
     }
@@ -1111,30 +1109,27 @@ fn adr0032_a1_api_writes_each_color_format() {
             expected.iter().copied().collect(),
             "{format}"
         );
-        // read-fonts reads every written table.
+        // sofel reads every written table.
         let parsed = FontRef::new(&font).unwrap();
+        let table = |tag: &[u8; 4]| parsed.table_data(tag).unwrap();
         if written.contains("COLR") {
-            parsed.colr().unwrap();
-            parsed.cpal().unwrap();
+            sofel::colr::Colr::new(table(b"COLR")).unwrap();
+            sofel::cpal::Cpal::new(table(b"CPAL")).unwrap();
         }
         if written.contains("CBDT") {
-            let sizes = parsed.cblc().unwrap();
-            assert_eq!(sizes.bitmap_sizes().len(), 1);
-            parsed.cbdt().unwrap();
+            let sizes = sofel::cblc::Cblc::new(table(b"CBLC")).unwrap();
+            assert_eq!(sizes.num_sizes(), 1);
+            sofel::cbdt::Cbdt::new(table(b"CBDT")).unwrap();
         }
         if written.contains("sbix") {
-            let table = parsed.sbix().unwrap();
-            assert_eq!(table.strikes().len(), 1);
+            let sbix = sofel::sbix::Sbix::new(table(b"sbix")).unwrap();
+            assert_eq!(sbix.num_strikes(), 1);
         }
         if written.contains("SVG ") {
             assert_eq!(
-                parsed
-                    .svg()
+                sofel::svg::Svg::new(table(b"SVG "))
                     .unwrap()
-                    .svg_document_list()
-                    .unwrap()
-                    .document_records()
-                    .len(),
+                    .num_documents(),
                 1
             );
         }

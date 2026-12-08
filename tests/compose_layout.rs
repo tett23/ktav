@@ -5,10 +5,13 @@
 mod layout_faces;
 use ktav_fonts::tempfile;
 
+#[path = "support/adr0040_export.rs"]
+mod adr0040_export;
+use adr0040_export::export;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{Recipe, Source, SourceDocument},
-    compose_ttf::{allocate, export},
+    compose_ttf::allocate,
     sha256,
 };
 use layout_faces::{
@@ -16,10 +19,9 @@ use layout_faces::{
     latin_gdef, layout, lookup, pair1, plain_face, script, single1, single2, single2_with, table,
     words,
 };
-use read_fonts::{
-    FontRef, TableProvider,
-    tables::gsub::{SingleSubst, SubstitutionSubtables},
-};
+#[path = "support/sofel_reader.rs"]
+mod sofel_reader;
+use sofel_reader::{FontRef, covered, features, sofel::gsub::SubstSubtable, subtables};
 use std::collections::{BTreeMap, BTreeSet};
 
 // ---------------------------------------------------------------------------
@@ -157,7 +159,7 @@ fn long(data: &[u8], at: usize) -> usize {
 }
 
 fn glyph_count(font: &[u8]) -> u16 {
-    FontRef::new(font).unwrap().maxp().unwrap().num_glyphs()
+    FontRef::new(font).unwrap().num_glyphs().unwrap()
 }
 
 fn cmap_glyph(font: &[u8], character: char) -> u16 {
@@ -174,30 +176,29 @@ fn cmap_glyph(font: &[u8], character: char) -> u16 {
 fn vertical(font: &[u8]) -> BTreeMap<u16, u16> {
     let font = FontRef::new(font).unwrap();
     let gsub = font.gsub().unwrap();
-    let features = gsub.feature_list().unwrap();
-    let lookups = gsub.lookup_list().unwrap().lookups();
+    let lookups = sofel_reader::lookups(&gsub);
     let mut map = BTreeMap::new();
-    for record in features.feature_records() {
-        if record.feature_tag().to_be_bytes() != *b"vert" {
+    for (tag, indices) in features(&gsub) {
+        if tag != *b"vert" {
             continue;
         }
-        let feature = record.feature(features.offset_data()).unwrap();
-        for index in feature.lookup_list_indices() {
-            let lookup = lookups.get(usize::from(index.get())).unwrap();
-            let SubstitutionSubtables::Single(tables) = lookup.subtables().unwrap() else {
-                panic!("vert is single");
-            };
-            for table in tables.iter() {
-                let SingleSubst::Format2(table) = table.unwrap() else {
+        for index in indices {
+            let lookup = lookups[usize::from(index)];
+            assert_eq!(
+                sofel_reader::sofel::gsub::effective_type(&lookup),
+                1,
+                "vert is single"
+            );
+            for table in subtables(&lookup) {
+                let SubstSubtable::SingleList {
+                    coverage,
+                    substitutes,
+                } = table
+                else {
                     panic!("format 2");
                 };
-                for (from, to) in table
-                    .coverage()
-                    .unwrap()
-                    .iter()
-                    .zip(table.substitute_glyph_ids())
-                {
-                    map.insert(from.to_u32() as u16, to.get().to_u16());
+                for (from, to) in covered(&coverage).into_iter().zip(substitutes.iter()) {
+                    map.insert(from.to_u32() as u16, to as u16);
                 }
             }
         }
@@ -1394,9 +1395,9 @@ fn adr0034_a1_api_writes_base_gdef_and_gpos() {
     for tag in [b"BASE", b"GDEF", b"GPOS"] {
         assert!(table(&font, tag).is_some());
     }
-    // read-fonts reads the tables.
+    // sofel reads the tables.
     let font = FontRef::new(&font).unwrap();
     assert!(font.gpos().unwrap().lookup_list().is_ok());
-    assert!(font.gdef().unwrap().glyph_class_def().is_some());
-    assert!(font.base().unwrap().horiz_axis().is_some());
+    assert!(font.gdef().unwrap().glyph_class_def().unwrap().is_some());
+    assert!(font.base().unwrap().horiz_axis().unwrap().is_some());
 }

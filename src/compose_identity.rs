@@ -2,16 +2,10 @@
 
 use crate::compose::{Recipe, Source};
 use crate::compose_ttf::{Allocation, sfnt};
-use crate::{Error, Result, sha256};
-use read_fonts::{
-    FontRef, Offset, TableProvider,
-    ps::cff::CffFontRef,
-    tables::{
-        cmap::{CmapIterLimits, CmapSubtable, PlatformId},
-        name::{Encoding, Name},
-    },
-    types::GlyphId,
+use crate::font_data::{
+    Face as FontRef, FontError, GlyphId, NameEncoding, Names, Subtable, tag_text,
 };
+use crate::{Error, Result, sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn try_build(
@@ -43,12 +37,12 @@ pub(crate) fn try_build(
 
     let font = FontRef::from_index(source.bytes, source.font.face).map_err(read_error)?;
     let mut tables = BTreeMap::new();
-    for record in font.table_directory().table_records() {
-        let tag = record.tag();
-        let Some(data) = font.table_data(tag) else {
+    for record in font.records() {
+        let tag = tag_text(&record.tag.0);
+        let Some(data) = font.table_data(&record.tag.0) else {
             return Err(unsupported(format!("The {tag} table is truncated.")));
         };
-        if tables.insert(tag.to_be_bytes(), data.as_bytes()).is_some() {
+        if tables.insert(record.tag.0, data).is_some() {
             return Err(unsupported(format!(
                 "The {tag} table occurs more than once."
             )));
@@ -69,12 +63,12 @@ pub(crate) fn try_build(
     }
     font.os2().map_err(read_error)?;
     font.post().map_err(read_error)?;
-    let glyph_count = usize::from(font.maxp().map_err(read_error)?.num_glyphs());
+    let glyph_count = font.num_glyphs().map_err(read_error)? as usize;
     font.hmtx().map_err(read_error)?;
     if tables.contains_key(b"vhea") || tables.contains_key(b"vmtx") {
         font.vmtx().map_err(read_error)?;
     }
-    let version = font.table_directory().sfnt_version().to_be_bytes();
+    let version = font.sfnt_version().to_be_bytes();
     let filename =
         if version == *b"OTTO" && !tables.contains_key(b"glyf") && !tables.contains_key(b"loca") {
             // Displayed CFF names come from the OpenType name table. Keep out
@@ -85,13 +79,7 @@ pub(crate) fn try_build(
             {
                 return Ok(None);
             }
-            let cff = font.cff().map_err(read_error)?;
-            let cff = CffFontRef::new_cff(
-                cff.offset_data().as_bytes(),
-                0,
-                Some(i32::from(head.units_per_em())),
-            )
-            .map_err(|error| unsupported(error.to_string()))?;
+            let cff = font.cff(head.units_per_em()).map_err(unsupported)?;
             if cff.num_glyphs() != glyph_count as u32 {
                 return Err(unsupported("The CFF glyph count differs from maxp."));
             }
@@ -101,12 +89,11 @@ pub(crate) fn try_build(
             && tables.contains_key(b"loca")
             && !tables.contains_key(b"CFF ")
         {
-            font.glyf().map_err(read_error)?;
-            let loca = font.loca(None).map_err(read_error)?;
+            let loca = font.glyf().map_err(read_error)?;
             if loca.len() != glyph_count
                 || !loca.all_offsets_are_ascending()
                 || loca
-                    .get_raw(glyph_count)
+                    .offset(glyph_count)
                     .is_none_or(|offset| offset as usize > tables[b"glyf"].len())
             {
                 return Err(unsupported("The TrueType glyph locations are invalid."));
@@ -120,7 +107,7 @@ pub(crate) fn try_build(
     }
 
     let names = rename(&font.name().map_err(read_error)?, recipe, source)?;
-    let adjustment = head.checksum_adjustment_byte_range();
+    let adjustment = 8..12;
     tables.remove(b"DSIG");
     let mut output = Vec::with_capacity(tables.len());
     for (tag, data) in tables {
@@ -154,28 +141,24 @@ fn covers_full_unicode(font: &FontRef<'_>, allocations: &[Allocation]) -> Result
 
 pub(crate) fn unicode_characters(font: &FontRef<'_>) -> Result<Option<BTreeSet<char>>> {
     let cmap = font.cmap().map_err(read_error)?;
-    let glyph_count = u32::from(font.maxp().map_err(read_error)?.num_glyphs());
-    let limits = CmapIterLimits {
-        max_char: u32::from(char::MAX),
-        glyph_count: u32::MAX,
-    };
+    let glyph_count = font.num_glyphs().map_err(read_error)?;
+    let max_char = u32::from(char::MAX);
     let mut mapped = BTreeSet::new();
     let mut seen_subtables = BTreeSet::new();
-    for record in cmap.encoding_records() {
-        let unicode = record.platform_id() == PlatformId::Unicode
-            || (record.platform_id() == PlatformId::Windows
-                && matches!(record.encoding_id(), 1 | 10));
-        if !seen_subtables.insert((unicode, record.subtable_offset().non_null())) {
+    for record in cmap.records() {
+        let unicode = record.platform_id == 0
+            || (record.platform_id == 3 && matches!(record.encoding_id, 1 | 10));
+        if !seen_subtables.insert((unicode, (record.offset != 0).then_some(record.offset))) {
             continue;
         }
-        let subtable = record.subtable(cmap.offset_data()).map_err(read_error)?;
-        if !valid_cmap_references(&subtable, glyph_count, limits)? {
+        let subtable = record.subtable().map_err(read_error)?;
+        if !valid_cmap_references(&subtable, glyph_count, max_char)? {
             return Ok(None);
         }
         if unicode {
             mapped.extend(
                 subtable
-                    .iter_with_limits(limits)
+                    .pairs(max_char, u32::MAX)
                     .filter(|&(_, id)| id != GlyphId::NOTDEF)
                     .filter_map(|(codepoint, _)| char::from_u32(codepoint)),
             );
@@ -184,54 +167,35 @@ pub(crate) fn unicode_characters(font: &FontRef<'_>) -> Result<Option<BTreeSet<c
     Ok(Some(mapped))
 }
 
-fn valid_cmap_references(
-    table: &CmapSubtable<'_>,
-    glyph_count: u32,
-    limits: CmapIterLimits,
-) -> Result<bool> {
-    let valid_range = |first, last| first <= last && last <= limits.max_char;
-    let valid = match table {
-        CmapSubtable::Format12(table) => table.groups().iter().all(|group| {
-            let begin = group.start_char_code();
-            let end = group.end_char_code();
+fn valid_cmap_references(table: &Subtable<'_>, glyph_count: u32, max_char: u32) -> Result<bool> {
+    let valid_range = |first, last| first <= last && last <= max_char;
+    let valid = match table.format() {
+        12 => table.groups().all(|(begin, end, glyph)| {
             valid_range(begin, end)
-                && group
-                    .start_glyph_id()
-                    .checked_add(end - begin)
+                && glyph
+                    .checked_add(end.wrapping_sub(begin))
                     .is_some_and(|id| id < glyph_count)
         }),
-        CmapSubtable::Format13(table) => table.groups().iter().all(|group| {
-            valid_range(group.start_char_code(), group.end_char_code())
-                && group.glyph_id() < glyph_count
-        }),
-        CmapSubtable::Format14(table) => {
-            for selector in table.var_selector() {
-                selector
-                    .default_uvs(table.offset_data())
-                    .transpose()
-                    .map_err(read_error)?;
-                if let Some(non_default) = selector
-                    .non_default_uvs(table.offset_data())
-                    .transpose()
-                    .map_err(read_error)?
-                    && non_default
-                        .uvs_mapping()
-                        .iter()
-                        .any(|entry| u32::from(entry.glyph_id()) >= glyph_count)
-                {
-                    return Err(unsupported(
-                        "A Unicode variation sequence refers to an absent glyph.",
-                    ));
-                }
+        13 => table
+            .groups()
+            .all(|(begin, end, glyph)| valid_range(begin, end) && glyph < glyph_count),
+        14 => {
+            if table
+                .variation_selectors()
+                .map_err(read_error)?
+                .iter()
+                .flat_map(|selector| selector.mappings.iter().flatten())
+                .any(|&(_, glyph)| glyph >= glyph_count)
+            {
+                return Err(unsupported(
+                    "A Unicode variation sequence refers to an absent glyph.",
+                ));
             }
             true
         }
-        CmapSubtable::Format0(_)
-        | CmapSubtable::Format4(_)
-        | CmapSubtable::Format6(_)
-        | CmapSubtable::Format10(_) => table
-            .iter_with_limits(limits)
-            .all(|(character, id)| character <= limits.max_char && id.to_u32() < glyph_count),
+        0 | 4 | 6 | 10 => table
+            .pairs(max_char, u32::MAX)
+            .all(|(character, id)| character <= max_char && id.to_u32() < glyph_count),
         _ => return Ok(false),
     };
     if !valid {
@@ -242,7 +206,7 @@ fn valid_cmap_references(
     Ok(true)
 }
 
-fn rename(input: &Name<'_>, recipe: &Recipe, source: &Source<'_>) -> Result<Vec<u8>> {
+fn rename(input: &Names<'_>, recipe: &Recipe, source: &Source<'_>) -> Result<Vec<u8>> {
     if !matches!(input.version(), 0 | 1) {
         return Err(unsupported("Unknown name table version."));
     }
@@ -280,22 +244,21 @@ fn rename(input: &Name<'_>, recipe: &Recipe, source: &Source<'_>) -> Result<Vec<
     ]);
     validate_names(&replacements, source)?;
 
-    let raw = input.string_data().as_bytes();
+    let raw = input.storage();
     let mut rows = BTreeMap::new();
-    for record in input.name_record() {
-        let platform = record.platform_id();
-        let encoding = record.encoding_id();
-        let language = record.language_id();
-        let id = record.name_id().to_u16();
+    for record in input.records() {
+        let platform = record.platform_id;
+        let encoding = record.encoding_id;
+        let language = record.language_id;
+        let id = record.name_id;
         let bytes = if let Some(value) = replacements.get(&id) {
-            match Encoding::new(platform, encoding) {
-                Encoding::Utf16Be => utf16(value),
-                Encoding::MacRoman if value.is_ascii() => value.as_bytes().to_vec(),
+            match NameEncoding::new(platform, encoding) {
+                NameEncoding::Utf16Be => utf16(value),
+                NameEncoding::MacRoman if value.is_ascii() => value.as_bytes().to_vec(),
                 _ => continue,
             }
         } else {
-            let offset = record.string_offset().non_null().unwrap_or(0);
-            read_string(raw, offset, record.length())?.to_vec()
+            read_string(raw, usize::from(record.offset), record.length)?.to_vec()
         };
         if rows
             .insert([platform, encoding, language, id], bytes)
@@ -311,7 +274,7 @@ fn rename(input: &Name<'_>, recipe: &Recipe, source: &Source<'_>) -> Result<Vec<
     rows.entry([3, 1, 0x0409, 2])
         .or_insert_with(|| utf16(if style.is_empty() { "Regular" } else { style }));
 
-    let lang_tags = input.lang_tag_record().unwrap_or_default();
+    let lang_tags: Vec<_> = input.lang_tags().collect();
     let language_bytes = if input.version() == 1 {
         2 + lang_tags.len() * 4
     } else {
@@ -332,8 +295,7 @@ fn rename(input: &Name<'_>, recipe: &Recipe, source: &Source<'_>) -> Result<Vec<
     if input.version() == 1 {
         output.extend(short(lang_tags.len())?.to_be_bytes());
         for record in lang_tags {
-            let offset = record.lang_tag_offset().non_null().unwrap_or(0);
-            let bytes = read_string(raw, offset, record.length())?;
+            let bytes = read_string(raw, usize::from(record.offset), record.length)?;
             store_string(&mut output, &mut strings, &mut offsets, bytes)?;
         }
     }
@@ -405,7 +367,7 @@ fn words(values: &[u16]) -> Vec<u8> {
     values.iter().flat_map(|word| word.to_be_bytes()).collect()
 }
 
-fn read_error(error: read_fonts::ReadError) -> Error {
+fn read_error(error: FontError) -> Error {
     unsupported(error.to_string())
 }
 
