@@ -133,6 +133,19 @@ jobs:
           restore-keys: ${{ steps.rust_cache_key.outputs.restore_key }}
       - name: Check Rust formatting
         run: cargo +stable fmt --all -- --check
+      - name: Check that read-fonts and skrifa are not dependencies
+        # ADR 0040: cargo tree -i fails for a package that is not in the graph.
+        run: |
+          for crate in read-fonts skrifa; do
+            if output=$(cargo +stable tree --workspace --locked --target all -i "$crate" 2>&1); then
+              printf '%s is still a dependency:\n%s\n' "$crate" "$output" >&2
+              exit 1
+            fi
+            case $output in
+              *"did not match any packages"*) ;;
+              *) printf '%s\n' "$output" >&2; exit 1 ;;
+            esac
+          done
       - name: Run Clippy
         run: cargo +stable clippy --workspace --locked --all-targets -- -D warnings
       - name: Build Rust targets

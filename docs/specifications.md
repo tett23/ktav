@@ -339,6 +339,12 @@ macOS と Linux の `ktav compose RECIPE --to DIR` は `Library::compose` を呼
 出力ディレクトリには `font.ttf` または `font.otf`、構成と入力のハッシュを記録する `composition.json`、ライセンス文書を置く `notices/` が入る。
 すべての検証が終わった時点で新しいディレクトリを公開する。出力先がすでにある場合はエラーを返す。
 
+合成は、構成フォントの表と CFF の輪郭を sofel で読む。
+面は `sofel_read::sfnt::Sfnt` で開き、受けるファイルの形は、版が `0x00010000`、`OTTO`、`true` の sfnt と、コレクションである。
+CFF の輪郭は `sofel_read::cff::charstring::decode` で 16.16 の固定小数点の精度のまま得るので、小数の制御点を保つ。
+フォントを読めないときの誤りの文言は、sofel の誤りの文字列を含む。
+[ADR 0040](adr/0040-read-fonts-with-sofel.md)
+
 ### 絵文字の文字種
 
 合成設定は、六つの文字種のほかに、省ける文字種 `emoji` を持てる。
@@ -708,8 +714,10 @@ scheme が大文字と小文字を区別せずに `https` でないか、authori
 `clap`、`serde`、`serde_json`、`toml`、`ureq` は、規模が大きいか、マクロや TLS を含む。
 `rustix` と `core-foundation` は、再実装すると OS の関数を呼ぶ `unsafe` のコードが増える。
 `lzma-rust2` は、Debian の `Packages.xz` と `data.tar.xz` の伸長に使い、LZMA2 と xz のコンテナは規模が大きい。
-`read-fonts` と `skrifa` の扱いは [ADR 0040](adr/0040-read-fonts-with-sofel.md) で決める。
 [ADR 0039](adr/0039-reimplement-small-dependencies.md)
+
+フォントの表の読みと CFF の輪郭の取得には `sofel` を使い、`read-fonts` と `skrifa` には依存しない。
+[ADR 0040](adr/0040-read-fonts-with-sofel.md)
 
 ## リリース
 
@@ -726,9 +734,9 @@ Release ワークフローは、版の確認、各ターゲットのパッケー
 ## CI
 
 `adr` ジョブは `main` への push と pull request で、ADR と変更不可の記録、文書のリンクを検査する。文書だけの差分では `rust` をスキップする。ルートの `LICENSE` はテストの入力として扱う。
-Rust の検査が必要な場合は、`adr` が成功した後に `rust` で整形、clippy、ビルド、テストを実行する。clippy は既定の lint で動き、警告が一つでもあればジョブが失敗する。Cargo の依存取得物とビルド出力はキャッシュから復元できる。
+Rust の検査が必要な場合は、`adr` が成功した後に `rust` で整形、依存の確かめ、clippy、ビルド、テストを実行する。依存の確かめでは、`cargo tree -i` で `read-fonts` と `skrifa` が依存に無いことを確かめる。clippy は既定の lint で動き、警告が一つでもあればジョブが失敗する。Cargo の依存取得物とビルド出力はキャッシュから復元できる。
 実行したジョブの計測時間の合計を 300 秒以内とし、各ジョブのランナー割り当て前の待ち時間を除く。
-[ADR 0013](adr/0013-separate-adr-and-rust-ci.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)、[ADR 0038](adr/0038-run-clippy-in-ci.md)
+[ADR 0013](adr/0013-separate-adr-and-rust-ci.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)、[ADR 0038](adr/0038-run-clippy-in-ci.md)、[ADR 0040](adr/0040-read-fonts-with-sofel.md)
 
 通常 CI の `main` への push と、配布 CI の配布条件を満たすタグの push または `main` での手動実行で、合計が予算を超えたら GitHub Issue に記録する。通常 CI と配布 CI は別の Issue で追跡する。超過の悪化、回復、回復後の再超過は、開いている Issue にコメントする。
 [ADR 0030](adr/0030-report-ci-budget-violations-in-github-issues.md)
