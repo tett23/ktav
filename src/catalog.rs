@@ -19,6 +19,10 @@ use std::{
 
 #[cfg(not(target_os = "wasi"))]
 mod multipart;
+#[cfg(not(target_os = "wasi"))]
+mod sync;
+#[cfg(not(target_os = "wasi"))]
+pub use sync::{Publisher, sync, sync_all};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod search_index;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -166,18 +170,37 @@ impl Catalog {
             .map(|asset| &asset.provenance)
     }
 
+    /// The verified bytes of the selected catalog's `upstream.json`, or `None` when the
+    /// catalog has none (ADR 0015).
+    pub fn upstream_json(&self) -> Result<Option<Vec<u8>>> {
+        let Some(digest) = self
+            .index
+            .as_ref()
+            .and_then(|index| index.upstream_sha256.as_deref())
+        else {
+            return Ok(None);
+        };
+        let mut archive = self.locked_archive()?;
+        let bytes = member_bytes(&mut archive, UPSTREAM)?;
+        check_hash(&bytes, digest, UPSTREAM)?;
+        Ok(Some(bytes))
+    }
+
+    fn locked_archive(&self) -> Result<std::sync::MutexGuard<'_, ZipArchive<File>>> {
+        self.archive
+            .as_ref()
+            .ok_or_else(|| catalog_error("No catalog is installed"))?
+            .lock()
+            .map_err(|_| catalog_error("The catalog archive is unavailable"))
+    }
+
     pub fn bytes(&self, path: &Path) -> Result<Vec<u8>> {
         let asset = self
             .index
             .as_ref()
             .and_then(|index| index.assets.get(path))
             .ok_or_else(|| catalog_error(format!("No catalog member {}", path.display())))?;
-        let mut archive = self
-            .archive
-            .as_ref()
-            .ok_or_else(|| catalog_error("No catalog is installed"))?
-            .lock()
-            .map_err(|_| catalog_error("The catalog archive is unavailable"))?;
+        let mut archive = self.locked_archive()?;
         let data = member_bytes(&mut archive, archive_name(path)?)?;
         check_hash(&data, &asset.sha256, path.display())?;
         Ok(data)
@@ -284,8 +307,7 @@ pub fn build_with(
                 role: document.role,
             });
         }
-        documents.sort_by(|a, b| (role_key(a.role), &a.path).cmp(&(role_key(b.role), &b.path)));
-        documents.dedup();
+        let documents = sorted_documents(documents);
         if !documents
             .iter()
             .any(|document| document.role == DocumentRole::License)
@@ -295,33 +317,78 @@ pub fn build_with(
                 input.file.path
             )));
         }
-        for face in read_faces(&files[&path].1)? {
-            let id = font_identity(&path, &documents, face.face)?;
-            let entry = FontInfo {
-                id: id.clone(),
-                origin: Origin::Catalog,
-                family: face.family,
-                style: face.style,
-                version: Some(source.release.clone()),
-                source: Some(source.source.clone()),
-                path: path.clone(),
-                face: face.face,
-                sha256: font_hash.clone(),
-                licenses: documents.clone(),
-                license_kind: Some(input.license_kind),
-                license_unconfirmed: false,
-                available: true,
-            };
-            if let Some(previous) = fonts.insert(id, entry.clone())
-                && previous != entry
-            {
-                return Err(catalog_error(
-                    "Conflicting metadata for the same catalog font",
-                ));
-            }
+        let face = CatalogFace {
+            path: &path,
+            sha256: &font_hash,
+            documents: &documents,
+            source: &source.source,
+            release: &source.release,
+            license_kind: input.license_kind,
+        };
+        add_faces(&mut fonts, &face, &files[&path].1)?;
+    }
+    write_snapshot(&inputs.version, files, fonts, None, output)
+}
+
+fn sorted_documents(mut documents: Vec<LicenseDocument>) -> Vec<LicenseDocument> {
+    documents.sort_by(|a, b| (role_key(a.role), &a.path).cmp(&(role_key(b.role), &b.path)));
+    documents.dedup();
+    documents
+}
+
+/// A font file stored in a snapshot, with the documents that apply to it.
+struct CatalogFace<'a> {
+    path: &'a Path,
+    sha256: &'a str,
+    documents: &'a [LicenseDocument],
+    source: &'a str,
+    release: &'a str,
+    license_kind: LicenseKind,
+}
+
+/// Adds one index entry per face, rejecting different metadata for the same ID.
+fn add_faces(
+    fonts: &mut BTreeMap<String, FontInfo>,
+    font: &CatalogFace<'_>,
+    bytes: &[u8],
+) -> Result<()> {
+    for face in read_faces(bytes)? {
+        let id = font_identity(font.path, font.documents, face.face)?;
+        let entry = FontInfo {
+            id: id.clone(),
+            origin: Origin::Catalog,
+            family: face.family,
+            style: face.style,
+            version: Some(font.release.to_owned()),
+            source: Some(font.source.to_owned()),
+            path: font.path.to_path_buf(),
+            face: face.face,
+            sha256: font.sha256.to_owned(),
+            licenses: font.documents.to_vec(),
+            license_kind: Some(font.license_kind),
+            license_unconfirmed: false,
+            available: true,
+        };
+        if let Some(previous) = fonts.insert(id, entry.clone())
+            && previous != entry
+        {
+            return Err(catalog_error(
+                "Conflicting metadata for the same catalog font",
+            ));
         }
     }
+    Ok(())
+}
 
+/// Writes the members, the index and the optional `upstream.json` to a new `output`.
+/// `output` is created only when the whole snapshot has been written.
+fn write_snapshot(
+    version: &str,
+    files: Files,
+    fonts: BTreeMap<String, FontInfo>,
+    upstream: Option<&[u8]>,
+    output: &Path,
+) -> Result<Snapshot> {
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -345,13 +412,17 @@ pub fn build_with(
     }
     let index = Index {
         schema: SCHEMA,
-        version: inputs.version.clone(),
+        version: version.to_owned(),
         fonts: fonts.into_values().collect(),
         assets,
-        upstream_sha256: None,
+        upstream_sha256: upstream.map(sha256),
     };
     writer.start_file(INDEX, opts).map_err(zip_error)?;
     serde_json::to_writer(&mut writer, &index).map_err(|error| catalog_error(error.to_string()))?;
+    if let Some(upstream) = upstream {
+        writer.start_file(UPSTREAM, opts).map_err(zip_error)?;
+        writer.write_all(upstream)?;
+    }
     writer.finish().map_err(zip_error)?.sync_all()?;
     drop(writer);
 
@@ -362,7 +433,7 @@ pub fn build_with(
         .map_err(|error| error.error)?;
     Ok(Snapshot {
         path: output.to_path_buf(),
-        version: inputs.version.clone(),
+        version: version.to_owned(),
         sha256: digest,
     })
 }
@@ -379,7 +450,7 @@ fn collect_asset(
     let source = archives
         .get(&input.archive)
         .ok_or_else(|| catalog_error(format!("Unknown archive {}", input.archive)))?;
-    let basename = check_member_name(&input.path)?;
+    check_member_name(&input.path)?;
     let provenance = Provenance {
         source: source.source.clone(),
         release: source.release.clone(),
@@ -391,8 +462,21 @@ fn collect_asset(
         .get_mut(&input.archive)
         .ok_or_else(|| catalog_error(format!("Missing archive {}", input.archive)))?;
     let bytes = distribution.read(&input.path)?;
+    insert_asset(files, provenance, bytes, directory, false)
+}
+
+/// Stores a member under `directory/IDENTITY/BASENAME` and returns its path and SHA-256.
+/// The identity includes the upstream URL when the snapshot has `upstream.json` (ADR 0021).
+fn insert_asset(
+    files: &mut Files,
+    provenance: Provenance,
+    bytes: Vec<u8>,
+    directory: &str,
+    include_url: bool,
+) -> Result<(PathBuf, String)> {
+    let basename = check_member_name(&provenance.member)?;
     let digest = sha256(&bytes);
-    let identity = asset_identity(&provenance, &digest, false)?;
+    let identity = asset_identity(&provenance, &digest, include_url)?;
     let path = PathBuf::from(format!("{directory}/{identity}/{basename}"));
     let asset = Asset {
         sha256: digest.clone(),
@@ -1085,6 +1169,9 @@ mod multipart_tests;
 
 #[cfg(all(test, not(target_os = "wasi")))]
 mod list_tests;
+
+#[cfg(all(test, not(target_os = "wasi")))]
+mod sync_tests;
 
 #[cfg(test)]
 mod url_tests {

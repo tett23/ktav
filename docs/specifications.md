@@ -33,6 +33,44 @@ Rust では `catalog::list` と `catalog::list_from` が指定版のフォント
 配布元メタデータを含むカタログは、インデックスの `upstream_sha256` と `upstream.json` の内容を照合してから読み込む。
 この形式ではアセットの識別に配布元 URL も含める。[ADR 0021](adr/0021-read-catalogs-with-upstream-metadata.md)
 
+### 配布元の一覧からの同期
+
+`ktav catalog sync --publisher sil --revision COMMIT --version CATALOG_VERSION --to FILE` は、SIL のフォントコレクション（`silnrsi/fonts`）のコミット `COMMIT` の `families.json` を読み、ローカルのカタログ ZIP を `FILE` に書き、その SHA-256 を標準出力に返す。
+`COMMIT` は小文字の 40 桁の完全なコミット ID で、それ以外は取得の前に終了コード 1 で失敗する。
+`ktav catalog sync --all --version CATALOG_VERSION --to FILE` は、登録された全配布元（今は SIL だけ）を読む。
+`--all` は、`https://api.github.com/repos/silnrsi/fonts` の `default_branch` と、`git/ref/heads/BRANCH` の `object.sha` で、既定のブランチの先頭を完全なコミット ID に解決してから読む。
+`--all` と `--publisher` か `--revision` の併用、`--revision` の無い `--publisher`、`--publisher` の無い `--revision`、どちらも無い指定は、終了コード 2 の引数エラーになる。
+同期は利用中のカタログを変えず、生成した ZIP は `catalog list --from` と `catalog update --from` に、返した SHA-256 とともに渡して読む。
+Rust では `catalog::sync(Publisher::Sil, COMMIT, VERSION, FILE)` と `catalog::sync_all(VERSION, FILE)` が同じ同期を行う。
+`catalog sync` は WASI の CLI に無い。
+[ADR 0015](adr/0015-sync-upstream-font-catalogs.md)
+
+収録するのは、`distributable` が `true` で `license` が `OFL` のエントリーのうち、`packageurl` が `https://software.sil.org/downloads/r/` の下の、ファイル名に `-VERSION`（`VERSION` はエントリーの `version`）を持つ ZIP を指すものである。
+ZIP の中の `ziproot/OFL.txt`、無ければルートの `OFL.txt` を読み、OFL 1.1 の見出しの後の本文が OFL 1.1 の全文と語の列で一致し、見出しより前に `Copyright` で始まる行があることを確かめる。
+エントリーの `files` のうち `zippath` が `.ttf`、`.otf`、`.ttc`、`.otc` で終わる全ファイルを、その `OFL.txt` をライセンス文書（用途の判定では OFL 1.1）として収録する。
+ZIP のルートからフォントのディレクトリまでのどれかに、選んだ `OFL.txt` のほかに、拡張子を除いた名前が `OFL`、`LICENSE`、`LICENCE`、`COPYING`（大文字と小文字を区別しない）のファイルがあれば、そのエントリーを収録しない。
+収録したフォントの配布元は `SIL Global`、版はエントリーの `version` である。
+同じ ZIP を指すエントリーがあっても、ZIP は一度だけ取得する。
+
+配布物が HTTP 404 か 410 のとき、条件を満たさないとき、ZIP を読めないとき、一覧のフォントが ZIP に無いか読めないときは、理由を記録してそのエントリーを見送る。
+一覧の取得か解析に失敗したとき、配布物の取得でほかの HTTP の状態か通信の障害を受けたとき、収録したフォントが 0 件のときは、同期を終了コード 1 で失敗させる。
+再試行はしない。
+失敗したときは、`FILE` を作らない。
+一覧の応答は 64 MiB、配布物は 1 GiB を上限としてメモリに読み、超えたら失敗させる。
+
+生成する ZIP は、`index.json` の `upstream_sha256` に `upstream.json` の SHA-256 を記録し、アセットの識別に配布元 URL を含める。
+`upstream.json` は、`format`（`1`）、`publishers`、`entries`、`report` を持つ。
+`publishers` の各要素は、`publisher`（`sil`）、`revision`（コミット ID）、`responses`（一覧を得るために受けた応答ごとの `url`、本文の `sha256`、本文を RFC 4648 の標準の字母とパディングの Base64 で書いた `body`）を持つ。
+`--all` の `responses` は、リポジトリ、ブランチ、`families.json` の三つの応答である。
+`entries` は `families.json` の全エントリーをキーの順に一度ずつ持ち、各要素は `publisher`、`id`（エントリーのキー）、`metadata`（元のエントリーの JSON）、`files`、`exclusion` を持つ。
+`files` は、取得した ZIP（`path` が `null`）と、読んだ `OFL.txt` とフォントの、`path`、`url`（ZIP の URL）、`sha256` である。
+ZIP を取得しなかったエントリーの `files` は空である。
+`exclusion` は、収録したエントリーでは `null`、見送ったエントリーでは理由の文字列である。
+`report` は、`included_fonts`（索引のフォントの数で、フェイスごとに数える）と `excluded_entries`（見送ったエントリーの数）を持つ。
+`format` の無い `upstream.json`（カタログ版 `2`）は、以前の実装が書いた別の形である。
+`Catalog::upstream_json` は、選択済みのカタログの `upstream.json` のバイト列を、索引の SHA-256 と照合してから返し、`upstream.json` の無いカタログでは `None` を返す。
+[ADR 0015](adr/0015-sync-upstream-font-catalogs.md)
+
 ## 検索、コピー、キャッシュ
 
 `ktav search` はカタログと手元のフォントを同じ一覧に出す。
@@ -534,6 +572,7 @@ ktav は、使う機能が限られ、再実装が容易な依存を外し、使
 | `zip` | `zip` | 格納と deflate の読み書き、ZIP64、CRC-32 の確かめ。伸長には `sofel-inflate` を使う |
 | `tempfile` | `tempfile` | `NamedTempFile`、`TempDir`、`Builder`。Unix の一時ファイルの権限は 0o600 |
 | `platform::dirs` | `dirs` | `data_local_dir()`。`HOME` と `XDG_DATA_HOME` だけを読む |
+| `base64` | `base64` | RFC 4648 の標準の字母とパディングの `STANDARD.encode` と `STANDARD.decode`。復号は、字母のほかの文字、パディングの誤り、最後のバイトの後の 0 でないビットを誤りにする |
 | カタログの URL の確かめ | `http` | `https://`、authority の有無、`@` の有無、使えない文字 |
 
 `zip` の読みは、メンバーごとに圧縮した列と伸長した列の両方をメモリに載せる。

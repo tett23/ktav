@@ -339,6 +339,23 @@ enum CatalogCommand {
         #[arg(long)]
         jsonl: bool,
     },
+    /// Build a local snapshot from upstream font lists and print its SHA-256.
+    Sync {
+        /// Read every registered publisher at the head of its list.
+        #[arg(long, conflicts_with_all = ["publisher", "revision"], required_unless_present = "publisher")]
+        all: bool,
+        /// Read this publisher's list.
+        #[arg(long, value_enum, requires = "revision")]
+        publisher: Option<SyncPublisher>,
+        /// The complete Git commit ID of the publisher's list.
+        #[arg(long, value_name = "COMMIT", requires = "publisher")]
+        revision: Option<String>,
+        /// The catalog version recorded in the snapshot.
+        #[arg(long = "version", value_name = "CATALOG_VERSION")]
+        catalog_version: String,
+        #[arg(long, value_name = "FILE")]
+        to: PathBuf,
+    },
     /// Select a published snapshot from the ktav repository, or a local snapshot.
     Update {
         #[arg(value_name = "CATALOG_VERSION")]
@@ -346,6 +363,14 @@ enum CatalogCommand {
         #[command(flatten)]
         local: LocalSnapshot,
     },
+}
+
+/// A publisher that `catalog sync` reads.
+#[cfg(not(target_os = "wasi"))]
+#[derive(Clone, Copy, ValueEnum)]
+enum SyncPublisher {
+    /// The SIL font collection (silnrsi/fonts).
+    Sil,
 }
 
 /// A local catalog ZIP and the SHA-256 it must have.
@@ -696,6 +721,22 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
                 }
             }
             Ok(())
+        }
+        #[cfg(not(target_os = "wasi"))]
+        Command::Catalog(CatalogCommand::Sync {
+            publisher,
+            revision,
+            catalog_version,
+            to,
+            ..
+        }) => {
+            let snapshot = match (publisher, revision) {
+                (Some(SyncPublisher::Sil), Some(revision)) => {
+                    catalog::sync(catalog::Publisher::Sil, &revision, &catalog_version, &to)?
+                }
+                _ => catalog::sync_all(&catalog_version, &to)?,
+            };
+            emit(json, &snapshot, |snapshot| snapshot.sha256.clone())
         }
         #[cfg(not(target_os = "wasi"))]
         Command::Catalog(CatalogCommand::Update { version, local }) => {
