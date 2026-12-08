@@ -51,4 +51,19 @@ Debian から追加するときは、パッケージ内の文書からフォン�
 
 [Fontsource](https://fontsource.org/docs/getting-started/introduction) は Google Fonts 以外のフォントも含む npm の Web フォント配布元である。
 今回はデスクトップ用フォントの配布物を確認した。
-Fontsource は Web フォントを扱う場合の調査候補に残す。
+Fontsource のデスクトップ用 ZIP は、下の「自動同期のための一覧」の節で確かめた。
+WOFF と WOFF2 は、Web フォントを扱う場合の調査候補に残す。
+
+## 自動同期のための一覧
+
+配布元ごとに、一覧の取得方法と、フォント本体およびライセンス全文を版に結び付ける方法を確認した。
+
+| 配布元 | 一覧の取得方法 | 収録前に確かめること |
+| --- | --- | --- |
+| Adobe、The League | 2026-12-05 に GitHub の公開リポジトリを 1 ページあたり最大 100 件で取得した。[Adobe](https://api.github.com/orgs/adobe-fonts/repos?type=public&per_page=100) は 40 件、[The League](https://api.github.com/orgs/theleagueof/repos?type=public&per_page=100) は 20 件だった。どちらにも次ページはなかった。Adobe の一覧には仕様の資料も含まれる。 | フォントを配布するリポジトリを識別し、版ごとに公開資産の ZIP とライセンス文書の適用範囲を確定する。 |
+| Google Fonts | Git リポジトリをコミットで固定し、ファミリーごとのフォント、`METADATA.pb`、ライセンス文書を読む。公式 README は全体 ZIP が 1 GB を超えると記載する。 | 資産を順に検証し、配布物全体をメモリに保持せずに生成する。 |
+| Debian | 公式スナップショットのパッケージ索引から、配布ファイルのパスと SHA-256 を取得できる。 | パッケージの著作権ファイルで、フォントに適用される本文と著作権表示を確かめる。 |
+| Font Library | 2026-12-05 にカタログ画面が読む `/api/catalogue` を `limit=100&order=new` で取得した。応答の上限は 60 件で、24 ページを通じて報告された全件数は 1417 件だった。取得した `project_name` も重複なしで 1417 件だった。Bagnard の詳細 JSON で、配布 ZIP のパスと `commit.hash` を確認した。 | 走査中のカタログ更新による重複や欠落を検出する。開発者向けの公開 API は告知されていないため、画面用の応答形式を検査する。 |
+| Fontsource | 公式のファミリー一覧と npm パッケージ一覧はどちらも 2103 件だった。ファミリー「Content」の公式のデスクトップ用 ZIP から、TTF 2 ファイルと OFL 全文を取得した。応答に強い ETag があることを確かめた。ETag と ZIP の SHA-256 の値は、この文書に記録していない。 | デスクトップ用 ZIP の完全性と対応文書を検証する。WOFF と WOFF2 の収録仕様は別に決める。 |
+
+参照先は、[GitHub の組織リポジトリ API](https://docs.github.com/en/rest/repos/repos#list-organization-repositories)、[Google Fonts のリポジトリ](https://github.com/google/fonts/blob/main/README.md)、[Debian のリポジトリ形式](https://wiki.debian.org/DebianRepository/Format)、[Font Library の開発者ページ](https://fontlibrary.org/developers/)、[Fontsource の API](https://fontsource.org/docs/api/introduction) にある。
