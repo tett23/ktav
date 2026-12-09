@@ -1860,3 +1860,58 @@ fn adr0017_i8_inventory_without_an_upstream_json_of_format_1_exits_1() {
         assert!(!to.exists(), "{case}");
     }
 }
+
+#[test]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn adr0047_a3_edit_then_validate_has_no_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let font =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/adr0047/edit.ttf"))
+            .unwrap();
+    install_fixture(
+        &state,
+        &font,
+        b"Copyright Fixture Press. MIT permission notice.",
+    );
+    let library = Library::open(&state).unwrap();
+    let id = library.search(None, Some(Origin::Catalog)).unwrap()[0]
+        .id
+        .clone();
+    fs::create_dir(temp.path().join("glyphs")).unwrap();
+    fs::write(
+        temp.path().join("glyphs/square.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"><path d="M100 100 H900 V900 H100 Z"/></svg>"#,
+    )
+    .unwrap();
+    let manifest = temp.path().join("edit.toml");
+    fs::write(
+        &manifest,
+        format!(
+            "[source]\nfont = \"{id}\"\n\n[font]\nfamily = \"Kotoba Gaiji\"\n\n[[replace]]\ntarget = \"U+0042\"\nsvg = \"glyphs/square.svg\"\n\n[[glyph]]\nname = \"gaiji_001\"\nsvg = \"glyphs/square.svg\"\ncodepoint = \"U+E000\"\n"
+        ),
+    )
+    .unwrap();
+    let to = temp.path().join("edited");
+    let output = json(
+        &state,
+        &[
+            "font",
+            "edit",
+            manifest.to_str().unwrap(),
+            "--to",
+            to.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output["font"], to.join("font.ttf").to_str().unwrap());
+    let validation = json(
+        &state,
+        &[
+            "font",
+            "validate",
+            "--file",
+            to.join("font.ttf").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(validation["errors"], 0, "{validation:#}");
+}
