@@ -73,9 +73,14 @@ pub struct Build {
 /// Writes a `GSUB` of built lookups for the scripts.
 type GsubWriter = fn(&[[u8; 4]], &BuiltLayout) -> Result<Vec<u8>>;
 
+/// Writes the subtables of a lookup (ADR 0049 I9).
+type SubtableWriter = fn(&Lookup) -> Result<Vec<(u16, Vec<u8>)>>;
+
 struct Seams {
     write_gsub: GsubWriter,
     findings: fn(&[u8]) -> Vec<String>,
+    lookup_subtables: SubtableWriter,
+    word_ligatures: fn(&BuiltGsub) -> WordLigatures,
 }
 
 impl Default for Seams {
@@ -83,8 +88,18 @@ impl Default for Seams {
         Seams {
             write_gsub: compose_layout::write_built_gsub,
             findings: validation_findings,
+            lookup_subtables: compose_emoji::lookup_subtables,
+            word_ligatures: read_word_ligatures,
         }
     }
+}
+
+/// The word ligatures of a read `GSUB` (ADR 0049, 出力の確かめ).
+pub(crate) type WordLigatures = BTreeMap<[u8; 4], Vec<BuiltRules>>;
+
+/// Not implemented yet.
+fn read_word_ligatures(_gsub: &BuiltGsub) -> WordLigatures {
+    WordLigatures::new()
 }
 
 /// The findings of `sofel_validate`, the check of `ktav font validate`.

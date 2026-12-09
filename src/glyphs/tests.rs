@@ -132,3 +132,76 @@ feature = "ss01"
         .collect();
     assert_eq!(left, [std::ffi::OsString::from("a.svg")]);
 }
+
+/// ADR 0049 I9: a manifest with one word ligature, `k a` to `a`.
+const WORD_MANIFEST: &str = r#"
+[font]
+family = "Test"
+version = "1.000"
+
+[[glyph]]
+name = "k"
+svg = "a.svg"
+codepoint = "U+006B"
+
+[[glyph]]
+name = "a"
+svg = "a.svg"
+codepoint = "U+0061"
+
+[[ligature]]
+components = ["k", "a"]
+glyph = "a"
+boundary = "word"
+"#;
+
+fn failing_word_build(seams: &Seams) -> Error {
+    let dir = crate::tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5"/></svg>"#,
+    )
+    .unwrap();
+    let manifest = Manifest::parse(WORD_MANIFEST, dir.path()).unwrap();
+    // The manifest builds without the replacements.
+    build_with(&manifest, &dir.path().join("built"), &Seams::default()).unwrap();
+    let out = dir.path().join("out");
+    let error = build_with(&manifest, &out, seams).unwrap_err();
+    assert!(!out.exists());
+    let left: BTreeSet<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        left,
+        BTreeSet::from(["a.svg".into(), "built".into()]),
+        "an error left files"
+    );
+    error
+}
+
+#[test]
+fn adr0049_i9_word_subtables_that_do_not_fit_are_layout_overflow() {
+    let seams = Seams {
+        lookup_subtables: |lookup| match lookup {
+            Lookup::Context(_) => Err(Error::new(
+                "unsupported_composite_font",
+                "The output GSUB exceeds its 16-bit offset limits.",
+            )),
+            other => compose_emoji::lookup_subtables(other),
+        },
+        ..Seams::default()
+    };
+    assert_eq!(failing_word_build(&seams).code, "layout_overflow");
+}
+
+#[test]
+fn adr0049_i9_a_readback_of_other_word_ligatures_is_invalid_output() {
+    let seams = Seams {
+        word_ligatures: |_| WordLigatures::new(),
+        ..Seams::default()
+    };
+    let error = failing_word_build(&seams);
+    assert_eq!(error.code, "invalid_output");
+    assert!(error.message.contains("word"), "{}", error.message);
+}
