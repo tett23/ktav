@@ -1,5 +1,5 @@
 //! Fonts built from SVG glyphs and a TOML manifest: `ktav font build`
-//! (ADR 0045), with glyph variants (ADR 0046).
+//! (ADR 0045), with glyph variants (ADR 0046) and kern pairs (ADR 0050).
 //!
 //! The output is a CFF OpenType font, `font.otf`, with `build.json` beside
 //! it. Every table is written here or by the composite font writers that
@@ -14,13 +14,15 @@ mod tables;
 mod tests;
 mod variants;
 
-pub use manifest::{Boundary, Feature, Font, Glyph, Ligature, Manifest};
+pub use manifest::{Boundary, Feature, Font, Glyph, Kerning, Ligature, Manifest};
 pub use variants::{Alternate, AlternateFeature, VariationSequence};
 
 use crate::compose_cff::{self, CffGlyph};
 use crate::compose_emoji::ContextRule;
 use crate::compose_emoji::{self, Lookup};
-use crate::compose_layout::{self, BuiltContext, BuiltGsub, BuiltLayout, BuiltRules, KernPairs};
+use crate::compose_layout::{
+    self, BuiltContext, BuiltGpos, BuiltGsub, BuiltLayout, BuiltRules, KernPairs,
+};
 use crate::compose_ttf;
 use crate::font_data::{Face, GlyphId};
 use crate::{Error, Result};
@@ -340,13 +342,28 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         ));
         Some(expected)
     };
-    // ADR 0045, OS/2 の値: alternates without ligatures give 1.
+    let pairs = kern_pairs(manifest, &glyph_ids);
+    let expected_gpos = if pairs.is_empty() {
+        None
+    } else {
+        // ADR 0050, GPOS: one `kern` lookup of PairPos format 1 subtables.
+        let parts = (seams.kern_subtables)(&pairs).map_err(layout_overflow)?;
+        let built: BuiltLayout = vec![(parts, vec![*b"kern"])];
+        extra.push((
+            *b"GPOS",
+            (seams.write_gpos)(&SCRIPTS, &built).map_err(layout_overflow)?,
+        ));
+        Some(BuiltGpos::kern(&SCRIPTS, &pairs))
+    };
+    // ADR 0045, OS/2 の値: alternates without ligatures give 1; ADR 0050:
+    // kern pairs give at least 2.
     let max_context = manifest
         .ligatures
         .iter()
         .map(|ligature| ligature.components.len())
         .max()
-        .unwrap_or(usize::from(!alternates.is_empty())) as u16;
+        .unwrap_or(usize::from(!alternates.is_empty()))
+        .max(if pairs.is_empty() { 0 } else { 2 }) as u16;
     if !color_glyphs.is_empty() {
         let (colr, cpal) = color::tables(&color_glyphs);
         extra.push((*b"COLR", colr));
@@ -392,6 +409,7 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         &advances,
         expected_layout.as_ref(),
         seams.word_ligatures,
+        expected_gpos.as_ref(),
     )?;
     let findings = (seams.findings)(&bytes);
     if !findings.is_empty() {
@@ -678,6 +696,19 @@ fn ligature_lookup(ligatures: &[&Ligature], ids: &BTreeMap<&str, u16>) -> Lookup
     Lookup::Ligature(sets)
 }
 
+/// The kern pairs of the manifest by glyph id (ADR 0050). The names were
+/// checked against the manifest glyphs when it was read.
+fn kern_pairs(manifest: &Manifest, ids: &BTreeMap<&str, u16>) -> KernPairs {
+    let mut pairs = KernPairs::new();
+    for entry in &manifest.kerning {
+        pairs
+            .entry(ids[entry.left.as_str()])
+            .or_default()
+            .insert(ids[entry.right.as_str()], entry.value);
+    }
+    pairs
+}
+
 /// The rules that the readback expects of a lookup.
 fn built_rules(lookup: &Lookup) -> BuiltRules {
     match lookup {
@@ -744,8 +775,8 @@ fn gsub_layout(
 }
 
 /// Reads the output back (ADR 0045, 書き出しと記録): its glyph count,
-/// cmap, variation sequences, advances and GSUB lookups must be the
-/// manifest's.
+/// cmap, variation sequences, advances, GSUB lookups and GPOS kern pairs
+/// (ADR 0050) must be the manifest's.
 fn check_output(
     bytes: &[u8],
     mapping: &[(u32, u16)],
@@ -753,6 +784,7 @@ fn check_output(
     advances: &[u16],
     layout: Option<&BuiltGsub>,
     word_ligatures: fn(&BuiltGsub) -> WordLigatures,
+    gpos: Option<&BuiltGpos>,
 ) -> Result<()> {
     let read = |error: crate::font_data::FontError| invalid_output(error.to_string());
     let face = Face::new(bytes).map_err(read)?;
@@ -806,6 +838,14 @@ fn check_output(
     {
         return Err(invalid_output(
             "The output GSUB does not have the manifest's word ligatures.",
+        ));
+    }
+    // ADR 0050, 公開の前の読み直し: the kern pairs.
+    let actual =
+        compose_layout::read_built_gpos(&face).map_err(|error| invalid_output(error.message))?;
+    if actual.as_ref() != gpos {
+        return Err(invalid_output(
+            "The output GPOS does not have the manifest's kerning pairs.",
         ));
     }
     Ok(())
