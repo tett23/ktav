@@ -1,6 +1,6 @@
 # ADR 0043: `font inspect` で絵文字の覆い方と、絵文字の書体として使えるかを返す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

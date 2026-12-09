@@ -1,6 +1,6 @@
 # ADR 0041: システムフォントの検索のために、端末ごとの索引を持つ
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

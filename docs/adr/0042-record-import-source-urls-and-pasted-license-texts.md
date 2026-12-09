@@ -1,6 +1,6 @@
 # ADR 0042: 取り込んだフォントの入手元の URL と、貼り付けた許諾の本文を記録する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

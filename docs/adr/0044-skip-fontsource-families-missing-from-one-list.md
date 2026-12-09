@@ -1,6 +1,6 @@
 # ADR 0044: Fontsource の二つの一覧の片方にだけあるファミリーを見送る
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
