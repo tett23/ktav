@@ -842,7 +842,7 @@ fn adr0017_i1_i3_i4_reads_the_font_library_catalogue_before_any_zip() {
 }
 
 #[test]
-fn adr0017_i1_i3_reads_fontsource_families_packages_and_strong_etags() {
+fn adr0017_i1_reads_fontsource_families_packages_and_strong_etags() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::start();
     let content = serve_fontsource(&server);
