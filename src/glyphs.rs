@@ -1,29 +1,61 @@
 //! Fonts built from SVG glyphs and a TOML manifest: `ktav font build`
-//! (ADR 0045). Not implemented yet: the tests of ADR 0045 fail.
+//! (ADR 0045).
+//!
+//! The output is a CFF OpenType font, `font.otf`, with `build.json` beside
+//! it. Every table is written here or by the composite font writers that
+//! ADR 0045 shares: `cff_table`, `write_layout` and the format 14 writer.
 
+mod color;
+mod manifest;
+mod outline;
+mod tables;
 #[cfg(test)]
 mod tests;
 
+pub use manifest::{Feature, Font, Glyph, Ligature, Manifest};
+
+use crate::compose_cff::{self, CffGlyph};
+use crate::compose_emoji::{self, Lookup};
+use crate::compose_layout::{self, BuiltLayout, LigatureLayout};
+use crate::compose_ttf;
+use crate::font_data::{Face, GlyphId};
 use crate::{Error, Result};
+use color::{ColorGlyphs, Fill};
+use compose_cff::Segment;
+use outline::Contour;
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
-fn not_implemented() -> Error {
-    Error::new("not_implemented", "ADR 0045 is not implemented yet.")
+pub(crate) fn invalid_manifest(message: impl Into<String>) -> Error {
+    Error::new("invalid_manifest", message)
 }
 
-/// A manifest of `ktav font build`.
-#[derive(Clone, Debug)]
-pub struct Manifest;
-
-impl Manifest {
-    pub fn from_path(_path: &Path) -> Result<Manifest> {
-        Err(not_implemented())
+fn svg_unreadable(path: &Path, message: impl std::fmt::Display) -> Error {
+    Error {
+        path: Some(path.to_owned()),
+        ..Error::new("svg_unreadable", format!("{}: {message}", path.display()))
     }
+}
 
-    pub fn parse(_text: &str, _base: &Path) -> Result<Manifest> {
-        Err(not_implemented())
+fn svg_unsupported(path: &Path, message: impl std::fmt::Display) -> Error {
+    Error {
+        path: Some(path.to_owned()),
+        ..Error::new("svg_unsupported", format!("{}: {message}", path.display()))
     }
+}
+
+fn coordinate_out_of_range(message: impl Into<String>) -> Error {
+    Error::new("coordinate_out_of_range", message)
+}
+
+fn invalid_output(message: impl Into<String>) -> Error {
+    Error::new("invalid_output", message)
+}
+
+fn layout_overflow(error: Error) -> Error {
+    Error::new("layout_overflow", error.message)
 }
 
 /// The files of a build.
@@ -33,27 +65,500 @@ pub struct Build {
     pub record: PathBuf,
 }
 
-type Layout = Vec<(Vec<(u16, Vec<u8>)>, Vec<[u8; 4]>)>;
+/// The writer and the checker that tests replace to reach the errors that
+/// no input causes (ADR 0045, I10).
+/// Writes a `GSUB` of built lookups for the scripts.
+type GsubWriter = fn(&[[u8; 4]], &BuiltLayout) -> Result<Vec<u8>>;
 
-#[allow(dead_code)]
 struct Seams {
-    write_gsub: fn(&[[u8; 4]], &Layout) -> Result<Vec<u8>>,
+    write_gsub: GsubWriter,
     findings: fn(&[u8]) -> Vec<String>,
 }
 
 impl Default for Seams {
     fn default() -> Self {
         Seams {
-            write_gsub: |_, _| Err(not_implemented()),
-            findings: |_| Vec::new(),
+            write_gsub: compose_layout::write_built_gsub,
+            findings: validation_findings,
         }
     }
 }
 
+/// The findings of `sofel_validate`, the check of `ktav font validate`.
+fn validation_findings(bytes: &[u8]) -> Vec<String> {
+    let validation = crate::probe::validate(&crate::probe::Target {
+        source: "font.otf".to_owned(),
+        bytes: bytes.to_vec(),
+        face: None,
+    });
+    validation
+        .findings
+        .iter()
+        .map(|finding| format!("{} {}: {}", finding.table, finding.kind, finding.message))
+        .collect()
+}
+
+/// The scripts whose default language systems carry the features.
+const SCRIPTS: [[u8; 4]; 2] = [*b"DFLT", *b"latn"];
+
+/// The most glyphs a font has.
+const GLYPH_LIMIT: usize = 65535;
+
+/// Builds the font of a manifest into `destination`, which must not exist.
 pub fn build(manifest: &Manifest, destination: &Path) -> Result<Build> {
     build_with(manifest, destination, &Seams::default())
 }
 
-fn build_with(_manifest: &Manifest, _destination: &Path, _seams: &Seams) -> Result<Build> {
-    Err(not_implemented())
+/// One output glyph before encoding.
+struct Prepared {
+    name: String,
+    svg: PathBuf,
+    advance: u16,
+    contours: Vec<Contour>,
+    layers: Vec<(Vec<Contour>, Fill)>,
+}
+
+/// An SVG file: its bytes' SHA-256 and its shapes.
+struct Read {
+    sha256: String,
+    glyph: outline::Glyph,
+}
+
+fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<Build> {
+    if destination.symlink_metadata().is_ok() {
+        return Err(destination_exists(destination));
+    }
+    let font = &manifest.font;
+    let generated = !manifest.glyphs.iter().any(|glyph| glyph.name == ".notdef");
+    if manifest.glyphs.len() + usize::from(generated) > GLYPH_LIMIT {
+        return Err(too_many_glyphs(
+            manifest.glyphs.len() + usize::from(generated),
+        ));
+    }
+    let mut files: BTreeMap<PathBuf, Read> = BTreeMap::new();
+    let mut prepared = Vec::new();
+    for glyph in &manifest.glyphs {
+        let path = manifest.base.join(&glyph.svg);
+        if !files.contains_key(&path) {
+            let data = fs::read(&path)
+                .map_err(|error| svg_unreadable(&path, format!("cannot be read: {error}")))?;
+            let read = Read {
+                sha256: crate::sha256(&data),
+                glyph: outline::read(&path, &data, font.ascender, font.descender)?,
+            };
+            files.insert(path.clone(), read);
+        }
+        prepared.push(prepare(glyph, &path, &files[&path].glyph)?);
+    }
+    let notdef = match prepared.iter().position(|glyph| glyph.name == ".notdef") {
+        Some(index) => prepared.remove(index),
+        None => generated_notdef(font),
+    };
+    let ordered: Vec<&Prepared> = std::iter::once(&notdef).chain(&prepared).collect();
+    let layers: usize = ordered.iter().map(|glyph| glyph.layers.len()).sum();
+    if ordered.len() + layers > GLYPH_LIMIT {
+        return Err(too_many_glyphs(ordered.len() + layers));
+    }
+    let mut ids: BTreeMap<&str, u16> = ordered
+        .iter()
+        .enumerate()
+        .map(|(id, glyph)| (glyph.name.as_str(), id as u16))
+        .collect();
+    let mut layer_names = Vec::new();
+    for glyph in &ordered {
+        for index in 0..glyph.layers.len() {
+            let name = format!("{}.layer{index}", glyph.name);
+            if name.len() > manifest::NAME_LIMIT {
+                return Err(invalid_manifest(format!(
+                    "The layer glyph name {name:?} is longer than 63 characters."
+                )));
+            }
+            layer_names.push(name);
+        }
+    }
+    for (name, id) in layer_names.iter().zip(ordered.len() as u16..) {
+        if ids.insert(name.as_str(), id).is_some() {
+            return Err(Error::new(
+                "duplicate_glyph_name",
+                format!("The layer glyph name {name:?} is also a glyph name."),
+            ));
+        }
+    }
+
+    // Glyphs in output order: the glyphs, then the layers.
+    let mut outlines: Vec<CffGlyph> = Vec::new();
+    let mut metrics: Vec<tables::Metrics> = Vec::new();
+    let mut color_glyphs: ColorGlyphs = Vec::new();
+    let mut layer_glyphs = Vec::new();
+    let mut layer_id = ordered.len() as u16;
+    for (id, glyph) in ordered.iter().enumerate() {
+        let encoded = outline::encode(&glyph.svg, &glyph.name, &glyph.contours)?;
+        metrics.push(tables::Metrics {
+            advance: glyph.advance,
+            bounds: encoded.bounds,
+        });
+        outlines.push(encoded);
+        if !glyph.layers.is_empty() {
+            let mut paints = Vec::new();
+            for (contours, fill) in &glyph.layers {
+                let encoded = outline::encode(&glyph.svg, &glyph.name, contours)?;
+                layer_glyphs.push((glyph.advance, encoded));
+                paints.push((layer_id, fill.clone()));
+                layer_id += 1;
+            }
+            color_glyphs.push((id as u16, paints));
+        }
+    }
+    for (advance, encoded) in layer_glyphs {
+        metrics.push(tables::Metrics {
+            advance,
+            bounds: encoded.bounds,
+        });
+        outlines.push(encoded);
+    }
+
+    let mut mapping: Vec<(u32, u16)> = manifest
+        .glyphs
+        .iter()
+        .filter_map(|glyph| glyph.codepoint.map(|code| (code, ids[glyph.name.as_str()])))
+        .collect();
+    mapping.sort_unstable();
+
+    let mut extra = Vec::new();
+    let expected_layout = if manifest.ligatures.is_empty() {
+        None
+    } else {
+        let (built, expected) = ligature_lookups(manifest, &ids)?;
+        extra.push((
+            *b"GSUB",
+            (seams.write_gsub)(&SCRIPTS, &built).map_err(layout_overflow)?,
+        ));
+        Some(expected)
+    };
+    let max_context = manifest
+        .ligatures
+        .iter()
+        .map(|ligature| ligature.components.len())
+        .max()
+        .unwrap_or(0) as u16;
+    if !color_glyphs.is_empty() {
+        let (colr, cpal) = color::tables(&color_glyphs);
+        extra.push((*b"COLR", colr));
+        extra.push((*b"CPAL", cpal));
+    }
+
+    let layout = tables::metrics(font, &metrics)?;
+    let advances: Vec<u16> = metrics.iter().map(|glyph| glyph.advance).collect();
+    let codepoints: Vec<u32> = mapping.iter().map(|(code, _)| *code).collect();
+    let postscript = compose_ttf::postscript_name(&font.family);
+    let cff = compose_cff::cff_table(
+        &postscript,
+        font.units_per_em,
+        layout.bounds,
+        &outlines,
+        &advances,
+    )
+    .map_err(|error| invalid_output(error.message))?;
+    let mut all = vec![
+        (*b"CFF ", cff),
+        (
+            *b"OS/2",
+            tables::os2(font, &codepoints, &advances, max_context),
+        ),
+        (*b"VORG", tables::vorg(font)),
+        (*b"cmap", tables::cmap(&mapping, &[])),
+        (*b"head", tables::head(font, layout.bounds)),
+        (*b"hhea", layout.hhea),
+        (*b"hmtx", layout.hmtx),
+        (*b"maxp", tables::maxp(advances.len() as u16)),
+        (*b"name", tables::name(font, &postscript)),
+        (*b"post", tables::post(font)),
+        (*b"vhea", layout.vhea),
+        (*b"vmtx", layout.vmtx),
+    ];
+    all.extend(extra);
+    let bytes = compose_ttf::sfnt(*b"OTTO", all).map_err(|error| invalid_output(error.message))?;
+
+    check_output(&bytes, &mapping, &advances, expected_layout.as_ref())?;
+    let findings = (seams.findings)(&bytes);
+    if !findings.is_empty() {
+        return Err(invalid_output(format!(
+            "sofel_validate reports: {}",
+            findings.join("; ")
+        )));
+    }
+    let svg: Vec<SvgRecord> = manifest
+        .glyphs
+        .iter()
+        .map(|glyph| &glyph.svg)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|svg| SvgRecord {
+            path: svg.clone(),
+            sha256: files[&manifest.base.join(svg)].sha256.clone(),
+        })
+        .collect();
+    publish(manifest, destination, &bytes, svg)
+}
+
+fn too_many_glyphs(count: usize) -> Error {
+    Error::new(
+        "too_many_glyphs",
+        format!("The font would have {count} glyphs, more than 65535."),
+    )
+}
+
+fn destination_exists(destination: &Path) -> Error {
+    Error {
+        path: Some(destination.to_owned()),
+        ..Error::new(
+            "destination_exists",
+            "The build destination already exists.",
+        )
+    }
+}
+
+/// The fills, layers and outline of a manifest glyph.
+fn prepare(glyph: &Glyph, path: &Path, read: &outline::Glyph) -> Result<Prepared> {
+    let mut shapes = Vec::new();
+    for drawn in &read.shapes {
+        if let Some(fill) = color::fill(path, &drawn.shape, &read.conversion)? {
+            shapes.push((drawn.contours.clone(), fill));
+        }
+    }
+    let fills: Vec<Fill> = shapes.iter().map(|(_, fill)| fill.clone()).collect();
+    let monochrome = glyph.monochrome || color::is_monochrome(&fills);
+    if !monochrome && shapes.len() > usize::from(u8::MAX) {
+        return Err(Error::new(
+            "too_many_layers",
+            format!(
+                "{}: glyph {:?} has {} shapes; a color glyph has at most 255 layers.",
+                path.display(),
+                glyph.name,
+                shapes.len()
+            ),
+        ));
+    }
+    let advance = match glyph.advance {
+        Some(advance) => advance,
+        None => {
+            let width = manifest::round(read.width);
+            u16::try_from(width)
+                .ok()
+                .filter(|width| *width <= 32767)
+                .ok_or_else(|| {
+                    coordinate_out_of_range(format!(
+                        "{}: glyph {:?} has the advance {width}, more than 32767.",
+                        path.display(),
+                        glyph.name
+                    ))
+                })?
+        }
+    };
+    Ok(Prepared {
+        name: glyph.name.clone(),
+        svg: path.to_owned(),
+        advance,
+        contours: shapes
+            .iter()
+            .flat_map(|(contours, _)| contours.clone())
+            .collect(),
+        layers: if monochrome { Vec::new() } else { shapes },
+    })
+}
+
+/// The frame `.notdef` of ADR 0045 (字形の並び).
+fn generated_notdef(font: &Font) -> Prepared {
+    let em = i64::from(font.units_per_em);
+    let advance = manifest::round(em as f64 / 2.0);
+    let t = manifest::round(em as f64 / 20.0).max(1);
+    let (bottom, top) = (i64::from(font.descender), i64::from(font.ascender));
+    let rect = |left: i64, bottom: i64, right: i64, top: i64, outer: bool| -> Contour {
+        let p = |x: i64, y: i64| [x as f64, y as f64];
+        let corners = if outer {
+            [
+                p(left, bottom),
+                p(right, bottom),
+                p(right, top),
+                p(left, top),
+            ]
+        } else {
+            [
+                p(left, bottom),
+                p(left, top),
+                p(right, top),
+                p(right, bottom),
+            ]
+        };
+        std::iter::once(Segment::Move(corners[0]))
+            .chain(corners[1..].iter().map(|corner| Segment::Line(*corner)))
+            .collect()
+    };
+    let (left, right) = (t, advance - t);
+    let mut contours = vec![rect(left, bottom, right, top, true)];
+    if right - left > 2 * t && top - bottom > 2 * t {
+        contours.push(rect(left + t, bottom + t, right - t, top - t, false));
+    }
+    Prepared {
+        name: ".notdef".to_owned(),
+        svg: PathBuf::from(".notdef"),
+        advance: advance as u16,
+        contours,
+        layers: Vec::new(),
+    }
+}
+
+/// The ligature lookups (ADR 0045, 合字) and the layout that the readback
+/// expects of them.
+fn ligature_lookups(
+    manifest: &Manifest,
+    ids: &BTreeMap<&str, u16>,
+) -> Result<(BuiltLayout, LigatureLayout)> {
+    let features: BTreeSet<Feature> = manifest
+        .ligatures
+        .iter()
+        .map(|ligature| ligature.feature)
+        .collect();
+    let mut built = BuiltLayout::new();
+    let mut expected_lookups = Vec::new();
+    let mut registered = BTreeMap::new();
+    for (index, feature) in features.into_iter().enumerate() {
+        let mut ligatures: Vec<&Ligature> = manifest
+            .ligatures
+            .iter()
+            .filter(|ligature| ligature.feature == feature)
+            .collect();
+        // Longer components first; a stable sort keeps the manifest order.
+        ligatures.sort_by_key(|ligature| std::cmp::Reverse(ligature.components.len()));
+        let mut sets: BTreeMap<u16, Vec<(Vec<u16>, u16)>> = BTreeMap::new();
+        for ligature in ligatures {
+            let glyphs: Vec<u16> = ligature
+                .components
+                .iter()
+                .map(|name| ids[name.as_str()])
+                .collect();
+            sets.entry(glyphs[0])
+                .or_default()
+                .push((glyphs[1..].to_vec(), ids[ligature.glyph.as_str()]));
+        }
+        expected_lookups.push(Some(
+            sets.iter()
+                .flat_map(|(first, set)| {
+                    set.iter()
+                        .map(|(rest, glyph)| (*first, rest.clone(), *glyph))
+                })
+                .collect(),
+        ));
+        let parts =
+            compose_emoji::lookup_subtables(&Lookup::Ligature(sets)).map_err(layout_overflow)?;
+        built.push((parts, vec![feature.tag()]));
+        registered.insert(feature.tag(), vec![index as u16]);
+    }
+    let expected = LigatureLayout {
+        scripts: SCRIPTS
+            .iter()
+            .map(|script| (*script, registered.clone()))
+            .collect(),
+        lookups: expected_lookups,
+    };
+    Ok((built, expected))
+}
+
+/// Reads the output back (ADR 0045, 書き出しと記録): its glyph count,
+/// cmap, advances and ligatures must be the manifest's.
+fn check_output(
+    bytes: &[u8],
+    mapping: &[(u32, u16)],
+    advances: &[u16],
+    layout: Option<&LigatureLayout>,
+) -> Result<()> {
+    let read = |error: crate::font_data::FontError| invalid_output(error.to_string());
+    let face = Face::new(bytes).map_err(read)?;
+    if face.num_glyphs().map_err(read)? as usize != advances.len() {
+        return Err(invalid_output("The output has a different glyph count."));
+    }
+    let cmap = face.cmap().map_err(read)?;
+    for (code, glyph) in mapping {
+        if cmap.map_codepoint(*code) != Some(GlyphId::new(u32::from(*glyph))) {
+            return Err(invalid_output(format!(
+                "The output cmap does not map U+{code:04X} to glyph {glyph}."
+            )));
+        }
+    }
+    let hmtx = face.hmtx().map_err(read)?;
+    for (id, advance) in advances.iter().enumerate() {
+        if hmtx.advance(GlyphId::new(id as u32)) != Some(*advance) {
+            return Err(invalid_output(format!(
+                "The output advance of glyph {id} is not {advance}."
+            )));
+        }
+    }
+    let actual = compose_layout::read_ligature_layout(&face)
+        .map_err(|error| invalid_output(error.message))?;
+    if actual.as_ref() != layout {
+        return Err(invalid_output(
+            "The output GSUB does not have the manifest's ligatures.",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct SvgRecord {
+    path: PathBuf,
+    sha256: String,
+}
+
+#[derive(Serialize)]
+struct Record<'a> {
+    manifest: &'a Manifest,
+    svg: Vec<SvgRecord>,
+    font_sha256: String,
+}
+
+/// Writes `font.otf` and `build.json` into a staging folder beside the
+/// destination and renames it without replacing anything.
+fn publish(
+    manifest: &Manifest,
+    destination: &Path,
+    bytes: &[u8],
+    svg: Vec<SvgRecord>,
+) -> Result<Build> {
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let staging = crate::tempfile::Builder::new()
+        .prefix(".ktav-build-")
+        .tempdir_in(parent)?;
+    let record = Record {
+        manifest,
+        svg,
+        font_sha256: crate::sha256(bytes),
+    };
+    fs::write(staging.path().join("font.otf"), bytes)?;
+    fs::write(
+        staging.path().join("build.json"),
+        serde_json::to_vec_pretty(&record)?,
+    )?;
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(
+        CWD,
+        staging.path(),
+        CWD,
+        destination,
+        RenameFlags::NOREPLACE,
+    )
+    .map_err(|error| {
+        if error == rustix::io::Errno::EXIST {
+            destination_exists(destination)
+        } else {
+            Error::from(std::io::Error::from(error))
+        }
+    })?;
+    let _ = staging.keep();
+    Ok(Build {
+        font: destination.join("font.otf"),
+        record: destination.join("build.json"),
+    })
 }

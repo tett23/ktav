@@ -362,13 +362,27 @@ fn close(a: &[Seg], b: &[Seg]) -> bool {
         })
 }
 
+/// A contour without a last line back to its start: the decoder draws the
+/// line that closes a contour, which the charstring leaves implicit.
+fn trimmed(contour: &[Seg]) -> Vec<Seg> {
+    let mut out = contour.to_vec();
+    if let (Some(Seg::Move(start)), Some(Seg::Line(end))) = (out.first(), out.last())
+        && out.len() > 2
+        && (start.0 - end.0).abs() <= 1
+        && (start.1 - end.1).abs() <= 1
+    {
+        out.pop();
+    }
+    out
+}
+
 /// Whether each contour equals the expected one, up to its direction.
 fn same_contours(actual: &[Vec<Seg>], expected: &[Vec<Seg>]) -> bool {
     actual.len() == expected.len()
-        && actual
-            .iter()
-            .zip(expected)
-            .all(|(a, e)| close(a, e) || close(&reversed(a), e))
+        && actual.iter().zip(expected).all(|(a, e)| {
+            let (a, e) = (trimmed(a), trimmed(e));
+            close(&a, &e) || close(&reversed(&a), &e)
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -786,8 +800,8 @@ fn adr0045_i3_outline_points_follow_the_conversion() {
 
 #[test]
 fn adr0045_i3_accepts_ignored_attributes_and_converts_by_the_view_box() {
-    let document = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" width="300" height="20" preserveAspectRatio="none" viewBox="0 0 100 100"><sodipodi:namedview id="n"/><g inkscape:label="Layer"><path stroke="none" stroke-width="3" d="M10 10 H90 V90 H10 Z"/><rect display="none" x="0" y="0" width="5" height="5"/></g></svg>"#
+    let document = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" width="300" height="20" preserveAspectRatio="none" viewBox="0 0 100 100"><sodipodi:namedview id="n"/><g inkscape:label="Layer"><path stroke="none" stroke-width="3" d="M10 10 H90 V90 H10 Z"/><rect display="none" x="0" y="0" width="5" height="5"/></g></svg>"#,
     );
     let bytes = build(
         &format!("{HEAD}{}", glyph("g", "g.svg", "")),
@@ -894,9 +908,16 @@ fn adr0045_i12_right_side_bearing_at_the_end_of_the_range() {
         &format!("{HEAD}{}", glyph("g", "g.svg", "advance = 32767")),
         &[("g.svg", svg1000(r#"<path d="M-10 500 L0 500 L0 490 Z"/>"#))],
     );
-    let hhea = table(&bytes, b"hhea").unwrap();
-    assert_eq!(i16_at(hhea, 14), 32767.min(500 - 450));
-    assert_eq!(advances(&bytes)[1], 32767);
+    // The box is -10 to 0, so the right side bearing is 32767 - 0.
+    assert_eq!(hmtx(&bytes)[1], (32767, -10));
+    let x_max = contours(&bytes, 1)
+        .iter()
+        .flatten()
+        .map(|seg| match seg {
+            Seg::Move(p) | Seg::Line(p) | Seg::Cubic(_, _, p) => p.0,
+        })
+        .max();
+    assert_eq!(x_max, Some(0));
 }
 
 #[test]

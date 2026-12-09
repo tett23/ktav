@@ -2128,66 +2128,86 @@ fn cmap(mapping: &[(char, u16)], variations: &[VariationRecord]) -> Vec<u8> {
     bytes.extend(sequences_offset.to_be_bytes());
     bytes.extend(words(&[3, 10, 0, 28]));
     bytes.extend(groups);
-    bytes.extend(variation_sequences(variations));
+    let sequences: Vec<Sequence> = variations
+        .iter()
+        .map(|(character, glyph)| (*character as u32, 0xFE0F, *glyph))
+        .collect();
+    bytes.extend(format14(&sequences));
     bytes
 }
 
-/// A format 14 subtable with the records of U+FE0F only.
-fn variation_sequences(variations: &[VariationRecord]) -> Vec<u8> {
-    let defaults = variations
-        .iter()
-        .filter(|(_, glyph)| glyph.is_none())
-        .map(|(character, _)| *character as u32)
-        .fold(Vec::<(u32, u8)>::new(), |mut ranges, character| {
-            match ranges.last_mut() {
-                Some((start, extra))
-                    if *start + u32::from(*extra) + 1 == character && *extra < u8::MAX =>
-                {
-                    *extra += 1
-                }
-                _ => ranges.push((character, 0)),
-            }
-            ranges
-        });
-    let mapped: Vec<(u32, u16)> = variations
-        .iter()
-        .filter_map(|(character, glyph)| glyph.map(|glyph| (*character as u32, glyph)))
-        .collect();
+/// A Unicode variation sequence: the base character, the variation
+/// selector, and the glyph of a non-default mapping (`None` for the default
+/// mapping of the base character).
+pub(crate) type Sequence = (u32, u32, Option<u16>);
+
+/// A `cmap` format 14 subtable with every selector's default and
+/// non-default mappings (ADR 0045). Selectors and bases ascend.
+pub(crate) fn format14(sequences: &[Sequence]) -> Vec<u8> {
+    let mut selectors = BTreeMap::<u32, Vec<(u32, Option<u16>)>>::new();
+    for &(base, selector, glyph) in sequences {
+        selectors.entry(selector).or_default().push((base, glyph));
+    }
     let u24 = |value: u32| value.to_be_bytes()[1..].to_vec();
-    let header = 21u32;
+    let header = 10 + 11 * selectors.len() as u32;
+    let mut records = Vec::new();
     let mut tables = Vec::new();
-    let default_offset = if defaults.is_empty() {
-        0
-    } else {
-        tables.extend((defaults.len() as u32).to_be_bytes());
-        for (start, extra) in &defaults {
-            tables.extend(u24(*start));
-            tables.push(*extra);
-        }
-        header
-    };
-    let mapped_offset = if mapped.is_empty() {
-        0
-    } else {
-        let offset = header + tables.len() as u32;
-        tables.extend((mapped.len() as u32).to_be_bytes());
-        for (character, glyph) in &mapped {
-            tables.extend(u24(*character));
-            tables.extend(glyph.to_be_bytes());
-        }
-        offset
-    };
+    for (selector, mut bases) in selectors {
+        bases.sort_by_key(|(base, _)| *base);
+        let defaults = bases
+            .iter()
+            .filter(|(_, glyph)| glyph.is_none())
+            .map(|(base, _)| *base)
+            .fold(Vec::<(u32, u8)>::new(), |mut ranges, base| {
+                match ranges.last_mut() {
+                    Some((start, extra))
+                        if *start + u32::from(*extra) + 1 == base && *extra < u8::MAX =>
+                    {
+                        *extra += 1
+                    }
+                    _ => ranges.push((base, 0)),
+                }
+                ranges
+            });
+        let mapped: Vec<(u32, u16)> = bases
+            .iter()
+            .filter_map(|(base, glyph)| glyph.map(|glyph| (*base, glyph)))
+            .collect();
+        let default_offset = if defaults.is_empty() {
+            0
+        } else {
+            let offset = header + tables.len() as u32;
+            tables.extend((defaults.len() as u32).to_be_bytes());
+            for (start, extra) in &defaults {
+                tables.extend(u24(*start));
+                tables.push(*extra);
+            }
+            offset
+        };
+        let mapped_offset = if mapped.is_empty() {
+            0
+        } else {
+            let offset = header + tables.len() as u32;
+            tables.extend((mapped.len() as u32).to_be_bytes());
+            for (base, glyph) in &mapped {
+                tables.extend(u24(*base));
+                tables.extend(glyph.to_be_bytes());
+            }
+            offset
+        };
+        records.extend(u24(selector));
+        records.extend(default_offset.to_be_bytes());
+        records.extend(mapped_offset.to_be_bytes());
+    }
     let mut bytes = words(&[14]);
     bytes.extend((header + tables.len() as u32).to_be_bytes());
-    bytes.extend(1u32.to_be_bytes());
-    bytes.extend(u24(0xFE0F));
-    bytes.extend(default_offset.to_be_bytes());
-    bytes.extend(mapped_offset.to_be_bytes());
+    bytes.extend(((records.len() / 11) as u32).to_be_bytes());
+    bytes.extend(records);
     bytes.extend(tables);
     bytes
 }
 
-fn postscript_name(family: &str) -> String {
+pub(crate) fn postscript_name(family: &str) -> String {
     if family.len() <= 55
         && family
             .bytes()
@@ -2270,7 +2290,7 @@ pub(crate) fn sfnt(version: [u8; 4], mut tables: Vec<([u8; 4], Vec<u8>)>) -> Res
     Ok(bytes)
 }
 
-fn checksum(data: &[u8]) -> u32 {
+pub(crate) fn checksum(data: &[u8]) -> u32 {
     data.chunks(4).fold(0, |sum, chunk| {
         let mut padded = [0; 4];
         padded[..chunk.len()].copy_from_slice(chunk);

@@ -1,0 +1,362 @@
+//! The TOML manifest of `ktav font build` (ADR 0045, 入力の形).
+
+use super::invalid_manifest;
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+/// A manifest: the face, the glyphs and the ligatures.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Manifest {
+    pub font: Font,
+    #[serde(rename = "glyph")]
+    pub glyphs: Vec<Glyph>,
+    #[serde(rename = "ligature")]
+    pub ligatures: Vec<Ligature>,
+    /// The folder that relative SVG paths are read from.
+    #[serde(skip)]
+    pub base: PathBuf,
+}
+
+/// `[font]` with its defaults applied.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Font {
+    pub family: String,
+    pub version: String,
+    pub units_per_em: u16,
+    pub ascender: i16,
+    pub descender: i16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copyright: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license_url: Option<String>,
+}
+
+/// One `[[glyph]]`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Glyph {
+    pub name: String,
+    pub svg: PathBuf,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "codepoint_text"
+    )]
+    pub codepoint: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advance: Option<u16>,
+    pub monochrome: bool,
+}
+
+/// The ligature features, in the order of their lookups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Feature {
+    Rlig,
+    Liga,
+    Dlig,
+}
+
+impl Feature {
+    pub(crate) fn tag(self) -> [u8; 4] {
+        match self {
+            Feature::Rlig => *b"rlig",
+            Feature::Liga => *b"liga",
+            Feature::Dlig => *b"dlig",
+        }
+    }
+}
+
+/// One `[[ligature]]`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Ligature {
+    pub components: Vec<String>,
+    pub glyph: String,
+    pub feature: Feature,
+}
+
+fn codepoint_text<S: serde::Serializer>(
+    codepoint: &Option<u32>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    match codepoint {
+        Some(value) => serializer.serialize_str(&format!("U+{value:04X}")),
+        None => serializer.serialize_none(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawManifest {
+    font: RawFont,
+    #[serde(default)]
+    glyph: Vec<RawGlyph>,
+    #[serde(default)]
+    ligature: Vec<RawLigature>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFont {
+    family: String,
+    version: String,
+    units_per_em: Option<i64>,
+    ascender: Option<i64>,
+    descender: Option<i64>,
+    copyright: Option<String>,
+    license: Option<String>,
+    license_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGlyph {
+    name: String,
+    svg: String,
+    codepoint: Option<String>,
+    advance: Option<i64>,
+    #[serde(default)]
+    monochrome: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLigature {
+    components: Vec<String>,
+    glyph: String,
+    feature: Option<String>,
+}
+
+/// The longest glyph name, including the names of color layers.
+pub(crate) const NAME_LIMIT: usize = 63;
+
+impl Manifest {
+    /// Reads and checks a manifest file. Relative SVG paths are resolved
+    /// from the manifest's folder.
+    pub fn from_path(path: &Path) -> Result<Manifest> {
+        let text = std::fs::read_to_string(path).map_err(|error| {
+            with_path(
+                invalid_manifest(format!("Could not read {}: {error}", path.display())),
+                path,
+            )
+        })?;
+        let base = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .to_owned();
+        Manifest::parse(&text, &base).map_err(|error| with_path(error, path))
+    }
+
+    /// Checks a manifest's text; `base` is the folder of relative SVG paths.
+    pub fn parse(text: &str, base: &Path) -> Result<Manifest> {
+        let raw: RawManifest =
+            toml::from_str(text).map_err(|error| invalid_manifest(error.to_string()))?;
+        let font = font(raw.font)?;
+        let glyphs = raw
+            .glyph
+            .into_iter()
+            .map(glyph)
+            .collect::<Result<Vec<_>>>()?;
+        let mut names = BTreeSet::new();
+        let mut codepoints = BTreeSet::new();
+        for glyph in &glyphs {
+            if !names.insert(glyph.name.as_str()) {
+                return Err(Error::new(
+                    "duplicate_glyph_name",
+                    format!("Two glyphs are named {:?}.", glyph.name),
+                ));
+            }
+            if let Some(codepoint) = glyph.codepoint
+                && !codepoints.insert(codepoint)
+            {
+                return Err(Error::new(
+                    "duplicate_codepoint",
+                    format!("Two glyphs have U+{codepoint:04X}."),
+                ));
+            }
+        }
+        let ligatures = raw
+            .ligature
+            .into_iter()
+            .map(ligature)
+            .collect::<Result<Vec<_>>>()?;
+        let mut seen = BTreeMap::new();
+        for ligature in &ligatures {
+            for name in ligature.components.iter().chain([&ligature.glyph]) {
+                if !names.contains(name.as_str()) {
+                    return Err(Error::new(
+                        "unknown_glyph",
+                        format!("A ligature refers to the missing glyph {name:?}."),
+                    ));
+                }
+            }
+            if seen.insert(&ligature.components, ()).is_some() {
+                return Err(Error::new(
+                    "duplicate_ligature",
+                    format!(
+                        "Two ligatures have the components {:?}.",
+                        ligature.components
+                    ),
+                ));
+            }
+        }
+        Ok(Manifest {
+            font,
+            glyphs,
+            ligatures,
+            base: base.to_owned(),
+        })
+    }
+}
+
+fn with_path(mut error: Error, path: &Path) -> Error {
+    error.path = Some(path.to_owned());
+    error
+}
+
+fn utf16_text(key: &str, value: Option<String>, limit: usize) -> Result<Option<String>> {
+    match value {
+        Some(text) if !(1..=limit).contains(&text.encode_utf16().count()) => Err(invalid_manifest(
+            format!("Use a {key} of 1 to {limit} UTF-16 code units."),
+        )),
+        value => Ok(value),
+    }
+}
+
+fn ranged(key: &str, value: i64, range: std::ops::RangeInclusive<i64>) -> Result<i64> {
+    if range.contains(&value) {
+        Ok(value)
+    } else {
+        Err(invalid_manifest(format!(
+            "Use a {key} from {} to {}.",
+            range.start(),
+            range.end()
+        )))
+    }
+}
+
+/// Rounds half away from zero, as `f64::round` does.
+pub(crate) fn round(value: f64) -> i64 {
+    value.round() as i64
+}
+
+fn font(raw: RawFont) -> Result<Font> {
+    let family = utf16_text("family", Some(raw.family), 255)?.unwrap();
+    if !version_is_valid(&raw.version) {
+        return Err(invalid_manifest(format!(
+            "Use a version like 1.000 with an integer part of at most 32767, not {:?}.",
+            raw.version
+        )));
+    }
+    let units_per_em = ranged("units_per_em", raw.units_per_em.unwrap_or(1000), 16..=16384)?;
+    let ascender = ranged(
+        "ascender",
+        raw.ascender
+            .unwrap_or_else(|| round(units_per_em as f64 * 0.88)),
+        1..=32767,
+    )?;
+    let descender = ranged(
+        "descender",
+        raw.descender.unwrap_or(ascender - units_per_em),
+        -32768..=0,
+    )?;
+    let license_url = utf16_text("license_url", raw.license_url, 8191)?;
+    if let Some(url) = &license_url
+        && !(url.starts_with("http://") || url.starts_with("https://"))
+    {
+        return Err(invalid_manifest(
+            "Use a license_url that starts with http:// or https://.",
+        ));
+    }
+    Ok(Font {
+        family,
+        version: raw.version,
+        units_per_em: units_per_em as u16,
+        ascender: ascender as i16,
+        descender: descender as i16,
+        copyright: utf16_text("copyright", raw.copyright, 8191)?,
+        license: utf16_text("license", raw.license, 8191)?,
+        license_url,
+    })
+}
+
+fn version_is_valid(version: &str) -> bool {
+    let Some((integer, fraction)) = version.split_once('.') else {
+        return false;
+    };
+    let digits =
+        |part: &str| (1..=5).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
+    digits(integer) && digits(fraction) && integer.parse::<u32>().is_ok_and(|value| value <= 32767)
+}
+
+/// Whether a glyph name follows ADR 0045's rules.
+pub(crate) fn name_is_valid(name: &str) -> bool {
+    name == ".notdef"
+        || ((1..=NAME_LIMIT).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+            && !name.starts_with(|c: char| c.is_ascii_digit() || c == '.'))
+}
+
+fn glyph(raw: RawGlyph) -> Result<Glyph> {
+    if !name_is_valid(&raw.name) {
+        return Err(invalid_manifest(format!(
+            "The glyph name {:?} must have 1 to 63 ASCII letters, digits, '.' and '_', and must not start with a digit or '.'.",
+            raw.name
+        )));
+    }
+    let codepoint = raw.codepoint.as_deref().map(codepoint).transpose()?;
+    if raw.name == ".notdef" && codepoint.is_some() {
+        return Err(invalid_manifest(".notdef must not have a codepoint."));
+    }
+    let advance = raw
+        .advance
+        .map(|value| ranged("advance", value, 0..=32767).map(|value| value as u16))
+        .transpose()?;
+    Ok(Glyph {
+        name: raw.name,
+        svg: PathBuf::from(raw.svg),
+        codepoint,
+        advance,
+        monochrome: raw.monochrome,
+    })
+}
+
+fn codepoint(text: &str) -> Result<u32> {
+    text.strip_prefix("U+")
+        .filter(|hex| (4..=6).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        .filter(|value| char::from_u32(*value).is_some())
+        .ok_or_else(|| {
+            invalid_manifest(format!(
+                "Use a codepoint of U+ and 4 to 6 hexadecimal digits up to U+10FFFF, outside the surrogates, not {text:?}."
+            ))
+        })
+}
+
+fn ligature(raw: RawLigature) -> Result<Ligature> {
+    if raw.components.len() < 2 {
+        return Err(invalid_manifest(
+            "A ligature needs at least two components.",
+        ));
+    }
+    let feature = match raw.feature.as_deref() {
+        None | Some("liga") => Feature::Liga,
+        Some("rlig") => Feature::Rlig,
+        Some("dlig") => Feature::Dlig,
+        Some(other) => {
+            return Err(invalid_manifest(format!(
+                "Use liga, rlig or dlig as the ligature feature, not {other:?}."
+            )));
+        }
+    };
+    Ok(Ligature {
+        components: raw.components,
+        glyph: raw.glyph,
+        feature,
+    })
+}

@@ -2752,3 +2752,107 @@ fn write_layout(selection: &Selection, lookups: &[Written], kind: Table) -> Resu
     table.extend(list);
     Ok(table)
 }
+
+// ---------------------------------------------------------------------------
+// Layouts of fonts built from SVG (ADR 0045)
+
+/// Built lookups: each lookup's subtables with their lookup types, and the
+/// feature tags that use the lookup.
+pub(crate) type BuiltLayout = Vec<(Vec<(u16, Vec<u8>)>, Vec<[u8; 4]>)>;
+
+/// Writes a `GSUB` of built lookups whose features are registered in the
+/// default language system of each script (ADR 0045, GSUB の書き出し).
+pub(crate) fn write_built_gsub(scripts: &[[u8; 4]], lookups: &BuiltLayout) -> Result<Vec<u8>> {
+    write_built(Table::Gsub, scripts, lookups)
+}
+
+fn write_built(table: Table, scripts: &[[u8; 4]], lookups: &BuiltLayout) -> Result<Vec<u8>> {
+    let mut default = OutLangSys::default();
+    for (index, (_, tags)) in lookups.iter().enumerate() {
+        let index = u16::try_from(index).map_err(|_| {
+            unsupported(format!("The output has too many {} lookups.", table.name()))
+        })?;
+        for tag in tags {
+            default.features.entry(*tag).or_default().insert(index);
+        }
+    }
+    let selection: Selection = scripts
+        .iter()
+        .map(|script| {
+            (
+                *script,
+                (
+                    OutLangSys {
+                        required: None,
+                        features: default.features.clone(),
+                    },
+                    BTreeMap::new(),
+                ),
+            )
+        })
+        .collect();
+    let written: Vec<Written> = lookups
+        .iter()
+        .map(|(parts, _)| Written {
+            flag: 0,
+            mark_set: None,
+            parts: parts.clone(),
+        })
+        .collect();
+    write_layout(&selection, &written, table)
+}
+
+/// The ligatures of a lookup in subtable order: the first glyph, the other
+/// components and the ligature.
+pub(crate) type LigatureRules = Vec<(u16, Vec<u16>, u16)>;
+
+/// A `GSUB` as the readback of ADR 0045 compares it: the features of each
+/// script's default language system with their lookups, and the ligatures
+/// of each lookup (`None` for a lookup that is not a ligature lookup).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LigatureLayout {
+    pub(crate) scripts: BTreeMap<[u8; 4], BTreeMap<[u8; 4], Vec<u16>>>,
+    pub(crate) lookups: Vec<Option<LigatureRules>>,
+}
+
+pub(crate) fn read_ligature_layout(font: &FontRef<'_>) -> Result<Option<LigatureLayout>> {
+    let Some(layout) = read_layout(font, Table::Gsub)? else {
+        return Ok(None);
+    };
+    let scripts = layout
+        .scripts
+        .iter()
+        .map(|(tag, script)| {
+            let features = script
+                .default
+                .iter()
+                .flat_map(|lang| &lang.features)
+                .map(|index| layout.features[usize::from(*index)].clone())
+                .collect();
+            (*tag, features)
+        })
+        .collect();
+    let lookups = layout
+        .lookups
+        .iter()
+        .map(|lookup| {
+            (lookup.kind == 4).then(|| {
+                lookup
+                    .subtables
+                    .iter()
+                    .flat_map(|subtable| match subtable {
+                        SourceSubtable::Ligatures(sets) => sets
+                            .iter()
+                            .flat_map(|(first, set)| {
+                                set.iter()
+                                    .map(|(rest, ligature)| (*first, rest.clone(), *ligature))
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    })
+                    .collect()
+            })
+        })
+        .collect();
+    Ok(Some(LigatureLayout { scripts, lookups }))
+}
