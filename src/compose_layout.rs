@@ -9,6 +9,8 @@
 mod edit;
 mod gsub;
 mod marks;
+#[cfg(test)]
+mod tests;
 
 pub(crate) use edit::{
     SystemFeatures, check_gsub, covered, edited_gsub, feature_params, gsub_view,
@@ -2768,6 +2770,135 @@ pub(crate) type BuiltLayout = Vec<(Vec<(u16, Vec<u8>)>, Vec<[u8; 4]>)>;
 /// default language system of each script (ADR 0045, GSUB の書き出し).
 pub(crate) fn write_built_gsub(scripts: &[[u8; 4]], lookups: &BuiltLayout) -> Result<Vec<u8>> {
     write_built(Table::Gsub, scripts, lookups)
+}
+
+/// Writes a `GPOS` of built lookups whose features are registered in the
+/// default language system of each script (ADR 0050, GPOS).
+pub(crate) fn write_built_gpos(scripts: &[[u8; 4]], lookups: &BuiltLayout) -> Result<Vec<u8>> {
+    write_built(Table::Gpos, scripts, lookups)
+}
+
+/// Kern pairs: for each left glyph, the right glyphs and the values added
+/// to the left glyph's advance (ADR 0050).
+pub(crate) type KernPairs = BTreeMap<u16, BTreeMap<u16, i16>>;
+
+/// The PairPos format 1 subtables of kern pairs, with the lookup type 2
+/// (ADR 0050, GPOS): the first ValueFormat is XAdvance and the second is
+/// 0, and the left and right glyphs ascend. A subtable that overflows its
+/// offsets is split by `subtable_bytes`.
+pub(crate) fn kern_subtables(pairs: &KernPairs) -> Result<Vec<(u16, Vec<u8>)>> {
+    let subtable = OutSubtable::PairGlyphs {
+        formats: (KERN_FORMAT, 0),
+        sets: pairs
+            .iter()
+            .map(|(left, rights)| {
+                let set = rights
+                    .iter()
+                    .map(|(right, value)| (*right, [0, 0, *value, 0], [0; 4]))
+                    .collect();
+                (*left, set)
+            })
+            .collect(),
+    };
+    Ok(subtable_bytes(&subtable)?
+        .into_iter()
+        .map(|bytes| (2, bytes))
+        .collect())
+}
+
+/// The ValueFormat XAdvance.
+const KERN_FORMAT: u16 = 0x0004;
+
+/// A `GPOS` as the readback of ADR 0050 compares it: the features of each
+/// script's default language system with their lookups, and each lookup.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BuiltGpos {
+    pub(crate) scripts: BTreeMap<[u8; 4], BTreeMap<[u8; 4], Vec<u16>>>,
+    pub(crate) lookups: Vec<BuiltPositions>,
+}
+
+/// A `GPOS` lookup as the readback compares it: its type, its flag, and
+/// its pairs `(left, right, value)` in subtable order when every subtable
+/// is a PairPos format 1 subtable of XAdvance and 0 ValueFormats.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BuiltPositions {
+    pub(crate) kind: u16,
+    pub(crate) flag: u16,
+    pub(crate) pairs: Option<Vec<(u16, u16, i16)>>,
+}
+
+impl BuiltGpos {
+    /// The `GPOS` of one `kern` lookup of `pairs`, registered in the
+    /// default language system of each script.
+    pub(crate) fn kern(scripts: &[[u8; 4]], pairs: &KernPairs) -> BuiltGpos {
+        BuiltGpos {
+            scripts: scripts
+                .iter()
+                .map(|script| (*script, BTreeMap::from([(*b"kern", vec![0])])))
+                .collect(),
+            lookups: vec![BuiltPositions {
+                kind: 2,
+                flag: 0,
+                pairs: Some(
+                    pairs
+                        .iter()
+                        .flat_map(|(left, rights)| {
+                            rights.iter().map(|(right, value)| (*left, *right, *value))
+                        })
+                        .collect(),
+                ),
+            }],
+        }
+    }
+}
+
+/// Reads a face's `GPOS` for the readback of ADR 0050.
+pub(crate) fn read_built_gpos(font: &FontRef<'_>) -> Result<Option<BuiltGpos>> {
+    let Some(layout) = read_gpos(font)? else {
+        return Ok(None);
+    };
+    let scripts = layout
+        .scripts
+        .iter()
+        .map(|(tag, script)| {
+            let features = script
+                .default
+                .iter()
+                .flat_map(|lang| &lang.features)
+                .map(|index| layout.features[usize::from(*index)].clone())
+                .collect();
+            (*tag, features)
+        })
+        .collect();
+    let lookups = layout
+        .lookups
+        .iter()
+        .map(|lookup| BuiltPositions {
+            kind: lookup.kind,
+            flag: lookup.flag,
+            pairs: lookup
+                .subtables
+                .iter()
+                .map(|subtable| match subtable {
+                    SourceSubtable::PairGlyphs { formats, sets }
+                        if *formats == (KERN_FORMAT, 0) =>
+                    {
+                        Some(
+                            sets.iter()
+                                .flat_map(|(left, set)| {
+                                    set.iter()
+                                        .map(|(right, one, _)| (*left, *right, one.values[2]))
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|parts| parts.concat()),
+        })
+        .collect();
+    Ok(Some(BuiltGpos { scripts, lookups }))
 }
 
 fn write_built(table: Table, scripts: &[[u8; 4]], lookups: &BuiltLayout) -> Result<Vec<u8>> {

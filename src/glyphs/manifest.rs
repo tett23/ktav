@@ -20,6 +20,9 @@ pub struct Manifest {
     pub variation_sequences: Vec<VariationSequence>,
     #[serde(rename = "alternate", skip_serializing_if = "Vec::is_empty")]
     pub alternates: Vec<Alternate>,
+    /// The kern pairs (ADR 0050).
+    #[serde(rename = "kerning", skip_serializing_if = "Vec::is_empty")]
+    pub kerning: Vec<Kerning>,
     /// The folder that relative SVG paths are read from.
     #[serde(skip)]
     pub base: PathBuf,
@@ -98,6 +101,15 @@ pub struct Ligature {
     pub boundary: Boundary,
 }
 
+/// One `[[kerning]]` (ADR 0050): `value` is added to the advance of
+/// `left` when `right` follows it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Kerning {
+    pub left: String,
+    pub right: String,
+    pub value: i16,
+}
+
 fn codepoints_text<S: serde::Serializer>(
     codepoints: &[u32],
     serializer: S,
@@ -127,6 +139,8 @@ struct RawManifest {
     variation_sequence: Vec<RawVariationSequence>,
     #[serde(default)]
     alternate: Vec<RawAlternate>,
+    #[serde(default)]
+    kerning: Vec<RawKerning>,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +175,14 @@ struct RawLigature {
     glyph: String,
     feature: Option<String>,
     boundary: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKerning {
+    left: String,
+    right: String,
+    value: i64,
 }
 
 /// The longest glyph name, including the names of color layers.
@@ -261,12 +283,38 @@ impl Manifest {
                 return Err(variants::unknown_glyph(name));
             }
         }
+        let kerning = raw
+            .kerning
+            .into_iter()
+            .map(kerning)
+            .collect::<Result<Vec<_>>>()?;
+        let mut pairs = BTreeSet::new();
+        for entry in &kerning {
+            for name in [&entry.left, &entry.right] {
+                if !names.contains(name.as_str()) {
+                    return Err(Error::new(
+                        "unknown_glyph",
+                        format!("A kerning pair refers to the missing glyph {name:?}."),
+                    ));
+                }
+            }
+            if !pairs.insert((&entry.left, &entry.right)) {
+                return Err(Error::new(
+                    "duplicate_kerning",
+                    format!(
+                        "Two kerning pairs have the left {:?} and the right {:?}.",
+                        entry.left, entry.right
+                    ),
+                ));
+            }
+        }
         Ok(Manifest {
             font,
             glyphs,
             ligatures,
             variation_sequences,
             alternates,
+            kerning,
             base: base.to_owned(),
         })
     }
@@ -445,5 +493,24 @@ fn ligature(raw: RawLigature) -> Result<Ligature> {
         glyph: raw.glyph,
         feature,
         boundary,
+    })
+}
+
+/// Checks a `[[kerning]]` (ADR 0050, マニフェストのキー). The glyph names
+/// are checked against the manifest by the caller.
+fn kerning(raw: RawKerning) -> Result<Kerning> {
+    if raw.left == ".notdef" || raw.right == ".notdef" {
+        return Err(invalid_manifest(".notdef cannot be in a kerning pair."));
+    }
+    if raw.value == 0 {
+        return Err(invalid_manifest(
+            "Use a kerning value other than 0; a pair of 0 changes nothing.",
+        ));
+    }
+    let value = ranged("kerning value", raw.value, -32768..=32767)?;
+    Ok(Kerning {
+        left: raw.left,
+        right: raw.right,
+        value: value as i16,
     })
 }
