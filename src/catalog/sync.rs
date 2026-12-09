@@ -474,6 +474,9 @@ fn plan_from_record(publisher: Publisher, entry: &Value) -> Result<Plan> {
     }
 }
 
+/// The reason a ZIP is skipped when its response lacks the ETag read with the list.
+const ETAG_CHANGED: &str = "The ETag changed after the list was read";
+
 /// The files fetched for a plan, and its package or the reason it was excluded.
 pub(super) type Decision = (Vec<FileRecord>, std::result::Result<Package, String>);
 
@@ -505,12 +508,12 @@ fn run<F: FnMut(&Request<'_>) -> AssetResponse>(
                 }
                 return Ok((files, Err(format!("duplicate of fixed:{id}"))));
             }
+            // Only Fontsource plans carry an ETag; a family whose ZIP changed since the
+            // list was read is skipped (ADR 0048).
             if let Some(etag) = etag
                 && blob.etag.as_deref() != Some(etag.as_str())
             {
-                return Err(catalog_error(format!(
-                    "{url}: The ETag changed after the list was read"
-                )));
+                return Ok((files, Err(ETAG_CHANGED.to_owned())));
             }
             let outcome = zip_package(&blob, url, source, release);
             Ok((files, outcome))
@@ -583,7 +586,7 @@ pub(super) struct Planned {
 pub(super) enum Plan {
     /// Excluded without fetching anything.
     Excluded(String),
-    /// One ZIP; with `etag`, the response must carry that ETag.
+    /// One ZIP; with `etag`, a response without that ETag is skipped.
     Zip {
         url: String,
         release: String,
@@ -926,7 +929,7 @@ fn transient(error: &ureq::Error) -> bool {
 }
 
 /// Enumerates a list twice and keeps the first enumeration only when both agree on
-/// `compared` (ADR 0017).
+/// `compared` (ADR 0017). Fontsource compares family by family instead (ADR 0048).
 pub(super) fn twice<F, T>(
     fetcher: &mut Fetcher<F>,
     publisher: Publisher,
