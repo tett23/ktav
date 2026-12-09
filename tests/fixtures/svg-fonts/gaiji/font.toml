@@ -1,0 +1,22 @@
+[font]
+family = "Kotoba Gaiji"
+version = "1.000"
+
+[[glyph]]
+name = "kuzu"
+svg = "glyphs/kuzu.svg"
+codepoint = "U+845B"
+
+[[glyph]]
+name = "kuzu.var1"
+svg = "glyphs/kuzu-var1.svg"
+
+[[variation_sequence]]
+base = "U+845B"
+selector = "U+E0100"
+glyph = "kuzu.var1"
+
+[[alternate]]
+glyph = "kuzu"
+alternate = "kuzu.var1"
+feature = "ss01"

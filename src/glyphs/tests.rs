@@ -80,3 +80,55 @@ fn adr0045_i10_a_gsub_without_the_ligatures_is_invalid_output() {
     };
     assert_eq!(failing_build(&seams).1.code, "invalid_output");
 }
+
+/// ADR 0046 I6: a GSUB of alternates goes through the same writer.
+#[test]
+fn adr0046_i6_a_gsub_of_alternates_that_does_not_fit_is_layout_overflow() {
+    let dir = crate::tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5"/></svg>"#,
+    )
+    .unwrap();
+    let manifest = Manifest::parse(
+        r#"
+[font]
+family = "Test"
+version = "1.000"
+
+[[glyph]]
+name = "a"
+svg = "a.svg"
+codepoint = "U+0061"
+
+[[glyph]]
+name = "a.round"
+svg = "a.svg"
+
+[[alternate]]
+glyph = "a"
+alternate = "a.round"
+feature = "ss01"
+"#,
+        dir.path(),
+    )
+    .unwrap();
+    let seams = Seams {
+        write_gsub: |_, _| {
+            Err(Error::new(
+                "unsupported_composite_font",
+                "The output GSUB exceeds its 16-bit offset limits.",
+            ))
+        },
+        ..Seams::default()
+    };
+    let out = dir.path().join("out");
+    let error = build_with(&manifest, &out, &seams).unwrap_err();
+    assert_eq!(error.code, "layout_overflow");
+    assert!(!out.exists());
+    let left: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [std::ffi::OsString::from("a.svg")]);
+}
