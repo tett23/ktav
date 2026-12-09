@@ -6,9 +6,13 @@
 //! When the faces carry `GSUB` features (ADR 0035), each region gets the
 //! `GSUB` lookups of its face in the same way.
 
+mod edit;
 mod gsub;
 mod marks;
 
+pub(crate) use edit::{
+    SystemFeatures, check_gsub, covered, edited_gsub, feature_params, gsub_view,
+};
 pub(crate) use gsub::{Block, BuiltLookups, FaceGsub, GsubPlan, synthesize};
 
 use crate::compose_ttf::Transform;

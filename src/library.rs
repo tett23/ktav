@@ -4,6 +4,8 @@ use crate::compose::{self, PreflightReport, Recipe, Source, SourceDocument};
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 use crate::compose_ttf::{self, Export};
 use crate::embedded_license::EmbeddedLicense;
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+use crate::glyphs::edit::{Edit, EditManifest};
 use crate::imports::Imports;
 use crate::license::{self, Format, LicenseReport, Use};
 use crate::local::LocalStore;
@@ -380,6 +382,60 @@ impl Library {
             }
             let assignments = compose_ttf::allocate(recipe, sources)?;
             compose_ttf::export(recipe, sources, &assignments, to)
+        })
+    }
+
+    /// Checks the license of the source font of an edit and the output
+    /// family before export (ADR 0047).
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    pub fn edit_preflight(&self, edit: &EditManifest) -> Result<PreflightReport> {
+        self.with_edit_source(edit, |source| crate::glyphs::edit::preflight(edit, source))
+    }
+
+    /// Edits the glyphs of a managed font into a newly published directory
+    /// (ADR 0047).
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    pub fn edit_font(&self, edit: &EditManifest, to: &Path) -> Result<Edit> {
+        self.with_edit_source(edit, |source| crate::glyphs::edit::edit(edit, source, to))
+    }
+
+    /// The managed edition of the source of an edit. An ID that the
+    /// management data does not have is `missing_font_source`, as in a
+    /// composition (ADR 0047, ライセンスの確かめ).
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    fn with_edit_source<T>(
+        &self,
+        edit: &EditManifest,
+        apply: impl FnOnce(&Source<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let id = edit.source.as_str();
+        let catalog = Catalog::open(&self.state_dir)?;
+        let owned = self.composition_source(&catalog, id).map_err(|error| {
+            if matches!(
+                error.code.as_str(),
+                "unknown_composition_font" | "unknown_font" | "unknown_system_font"
+            ) {
+                Error {
+                    font_id: Some(id.to_owned()),
+                    ..Error::new(
+                        "missing_font_source",
+                        format!("The management data has no font {id}."),
+                    )
+                }
+            } else {
+                error
+            }
+        })?;
+        let documents: Vec<_> = owned
+            .documents
+            .iter()
+            .map(|(path, bytes)| SourceDocument { path, bytes })
+            .collect();
+        apply(&Source {
+            font: &owned.font,
+            bytes: &owned.bytes,
+            documents: &documents,
+            reserved_font_names: owned.reserved_font_names.as_deref(),
         })
     }
 

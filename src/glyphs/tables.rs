@@ -208,7 +208,7 @@ pub(crate) fn name(font: &Font, postscript: &str) -> Vec<u8> {
 }
 
 /// The `ulUnicodeRange` bits of OpenType's OS/2 table: (bit, first, last).
-const UNICODE_RANGES: &[(u8, u32, u32)] = &[
+pub(crate) const UNICODE_RANGES: &[(u8, u32, u32)] = &[
     (0, 0x0000, 0x007F),
     (1, 0x0080, 0x00FF),
     (2, 0x0100, 0x017F),

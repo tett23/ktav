@@ -459,6 +459,24 @@ fn mac_roman(byte: u8) -> char {
     }
 }
 
+/// Encodes a string in Mac OS Roman, or `None` when a character has no
+/// byte there.
+#[cfg_attr(
+    not(any(target_vendor = "apple", target_os = "linux")),
+    allow(dead_code)
+)]
+pub(crate) fn encode_mac_roman(text: &str) -> Option<Vec<u8>> {
+    text.chars()
+        .map(|character| match u8::try_from(u32::from(character)) {
+            Ok(byte) if byte <= 127 => Some(byte),
+            _ => MAC_ROMAN
+                .iter()
+                .position(|c| *c == character)
+                .map(|index| 0x80 + index as u8),
+        })
+        .collect()
+}
+
 // The upper half of Mac OS Roman, in byte order.
 // <https://www.unicode.org/Public/MAPPINGS/VENDORS/APPLE/ROMAN.TXT>
 const MAC_ROMAN: [char; 128] = [

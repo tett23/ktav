@@ -324,7 +324,11 @@ pub fn preflight(recipe: &Recipe, sources: &[Source<'_>]) -> Result<PreflightRep
     Ok(report)
 }
 
-fn inspect_source(source: &Source<'_>, family: &str, issues: &mut Vec<Issue>) -> FontPreflight {
+pub(crate) fn inspect_source(
+    source: &Source<'_>,
+    family: &str,
+    issues: &mut Vec<Issue>,
+) -> FontPreflight {
     let font = source.font;
     let id = Some(font.id.as_str());
     if font.family.trim().to_lowercase() == family.trim().to_lowercase() {
@@ -512,7 +516,7 @@ fn words(name: &str) -> impl Iterator<Item = String> {
         .map(str::to_lowercase)
 }
 
-fn license_references(kind: LicenseKind) -> Vec<Reference> {
+pub(crate) fn license_references(kind: LicenseKind) -> Vec<Reference> {
     match kind {
         LicenseKind::Ofl11 => vec![
             Reference {
@@ -532,7 +536,7 @@ fn license_references(kind: LicenseKind) -> Vec<Reference> {
     }
 }
 
-fn issue(id: Option<&str>, code: &'static str, message: impl Into<String>) -> Issue {
+pub(crate) fn issue(id: Option<&str>, code: &'static str, message: impl Into<String>) -> Issue {
     Issue {
         font_id: id.map(str::to_owned),
         code,

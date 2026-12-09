@@ -126,6 +126,14 @@ enum FontCommand {
         #[arg(long, value_name = "DIR")]
         to: PathBuf,
     },
+    /// Edit the glyphs of a managed font with SVG glyphs and a TOML manifest.
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    Edit {
+        #[arg(value_name = "MANIFEST")]
+        manifest: PathBuf,
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+    },
     /// Show the metadata of each face.
     Inspect {
         #[command(flatten)]
@@ -862,6 +870,18 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
             let manifest = ktav_fonts::glyphs::Manifest::from_path(&manifest)?;
             emit(json, &ktav_fonts::glyphs::build(&manifest, &to)?, |build| {
                 format!("Built {}", build.font.display())
+            })?;
+        }
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        FontCommand::Edit { manifest, to } => {
+            let manifest = ktav_fonts::glyphs::edit::EditManifest::from_path(&manifest)?;
+            let state_dir = match &state_dir {
+                Some(directory) => directory.clone(),
+                None => default_state_dir()?,
+            };
+            let library = Library::open(&state_dir)?;
+            emit(json, &library.edit_font(&manifest, &to)?, |edit| {
+                format!("Edited {}", edit.font.display())
             })?;
         }
         FontCommand::Inspect { target } => {

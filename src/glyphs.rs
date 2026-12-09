@@ -6,6 +6,7 @@
 //! ADR 0045 shares: `cff_table`, `write_layout` and the format 14 writer.
 
 mod color;
+pub mod edit;
 mod manifest;
 mod outline;
 mod tables;

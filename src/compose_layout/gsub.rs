@@ -219,8 +219,8 @@ fn reachable_rules(layout: &SourceLayout) -> Vec<Rule> {
 // Projection
 
 /// The copies of one region: (vertical, source glyph) to the output glyph.
-struct Copies {
-    map: BTreeMap<(bool, u16), u16>,
+pub(super) struct Copies {
+    pub(super) map: BTreeMap<(bool, u16), u16>,
 }
 
 impl Copies {
@@ -260,7 +260,7 @@ impl Copies {
 
 /// The lookup of a region from a source lookup. Contextual rules call
 /// lookups counted from `first`.
-fn project(
+pub(super) fn project(
     lookup: &SourceLookup,
     copies: &Copies,
     orientations: &[bool],
@@ -455,7 +455,7 @@ fn shifted(lookup: &Lookup, start: usize) -> Result<Lookup> {
 
 /// A lookup ready to write. A lookup without rules keeps one empty subtable
 /// of its type, so that readers know the type of the extension lookup.
-fn written(lookup: &Lookup, flag: u16, mark_set: Option<u16>) -> Result<Written> {
+pub(super) fn written(lookup: &Lookup, flag: u16, mark_set: Option<u16>) -> Result<Written> {
     let mut parts = compose_emoji::lookup_subtables(lookup)?;
     if parts.is_empty() {
         let (kind, fields): (u16, &[u16]) = match lookup {
