@@ -137,9 +137,12 @@ fn format14(bytes: &[u8]) -> Option<Vec<sofel_reader::VariationSelector>> {
         .map(|(_, data)| Cmap::variation_selectors(data))
 }
 
+/// A feature tag with its lookup indices.
+type Feature = ([u8; 4], Vec<u16>);
+
 /// The features of the default language systems of `DFLT` and `latn`:
 /// each script's tags with their lookup indices.
-fn registered(bytes: &[u8]) -> Vec<([u8; 4], Vec<([u8; 4], Vec<u16>)>)> {
+fn registered(bytes: &[u8]) -> Vec<([u8; 4], Vec<Feature>)> {
     let font = FontRef::new(bytes).unwrap();
     let gsub = font.gsub().unwrap();
     let features = sofel_reader::features(&gsub);

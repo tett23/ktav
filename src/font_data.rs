@@ -588,6 +588,18 @@ impl<'a> Subtable<'a> {
         self.table.format()
     }
 
+    /// The glyph of `codepoint` followed by `selector` in format 14:
+    /// `Some(None)` for a default mapping, `Some(Some(glyph))` for a
+    /// non-default one, and `None` when the subtable has no such sequence.
+    pub(crate) fn variant(&self, codepoint: u32, selector: u32) -> Option<Option<GlyphId>> {
+        self.table
+            .variant(codepoint, selector)
+            .map(|variant| match variant {
+                sofel::cmap::VariantGlyph::Default => None,
+                sofel::cmap::VariantGlyph::Glyph(glyph) => Some(GlyphId(glyph.0)),
+            })
+    }
+
     /// The glyph of `codepoint` in formats 0, 4, 6, 10, 12 and 13, glyph 0
     /// included where the subtable has an entry for it.
     pub(crate) fn map_codepoint(&self, codepoint: u32) -> Option<GlyphId> {
