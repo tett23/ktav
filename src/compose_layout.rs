@@ -2806,16 +2806,30 @@ fn write_built(table: Table, scripts: &[[u8; 4]], lookups: &BuiltLayout) -> Resu
 /// components and the ligature.
 pub(crate) type LigatureRules = Vec<(u16, Vec<u16>, u16)>;
 
-/// A `GSUB` as the readback of ADR 0045 compares it: the features of each
-/// script's default language system with their lookups, and the ligatures
-/// of each lookup (`None` for a lookup that is not a ligature lookup).
+/// The rules of a lookup of a font built from SVG, in subtable order, as
+/// the readback of ADR 0045 and ADR 0046 compares them.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct LigatureLayout {
-    pub(crate) scripts: BTreeMap<[u8; 4], BTreeMap<[u8; 4], Vec<u16>>>,
-    pub(crate) lookups: Vec<Option<LigatureRules>>,
+pub(crate) enum BuiltRules {
+    /// Single substitutions (type 1): the glyph and its substitute.
+    Singles(Vec<(u16, u16)>),
+    /// Alternate substitutions (type 3): the glyph and its candidates.
+    Alternates(Vec<(u16, Vec<u16>)>),
+    /// Ligature substitutions (type 4).
+    Ligatures(LigatureRules),
+    /// A lookup of another type.
+    Other(u16),
 }
 
-pub(crate) fn read_ligature_layout(font: &FontRef<'_>) -> Result<Option<LigatureLayout>> {
+/// A `GSUB` as the readback of ADR 0045 compares it: the features of each
+/// script's default language system with their lookups, and the rules of
+/// each lookup.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BuiltGsub {
+    pub(crate) scripts: BTreeMap<[u8; 4], BTreeMap<[u8; 4], Vec<u16>>>,
+    pub(crate) lookups: Vec<BuiltRules>,
+}
+
+pub(crate) fn read_built_gsub(font: &FontRef<'_>) -> Result<Option<BuiltGsub>> {
     let Some(layout) = read_layout(font, Table::Gsub)? else {
         return Ok(None);
     };
@@ -2836,23 +2850,41 @@ pub(crate) fn read_ligature_layout(font: &FontRef<'_>) -> Result<Option<Ligature
         .lookups
         .iter()
         .map(|lookup| {
-            (lookup.kind == 4).then(|| {
-                lookup
-                    .subtables
-                    .iter()
-                    .flat_map(|subtable| match subtable {
-                        SourceSubtable::Ligatures(sets) => sets
-                            .iter()
-                            .flat_map(|(first, set)| {
-                                set.iter()
-                                    .map(|(rest, ligature)| (*first, rest.clone(), *ligature))
-                            })
-                            .collect(),
-                        _ => Vec::new(),
-                    })
-                    .collect()
-            })
+            let subtables = lookup.subtables.iter();
+            match lookup.kind {
+                1 => BuiltRules::Singles(
+                    subtables
+                        .flat_map(|subtable| match subtable {
+                            SourceSubtable::Substitute(rules) => rules.clone(),
+                            _ => Vec::new(),
+                        })
+                        .collect(),
+                ),
+                3 => BuiltRules::Alternates(
+                    subtables
+                        .flat_map(|subtable| match subtable {
+                            SourceSubtable::Sequences(sets) => sets.clone(),
+                            _ => Vec::new(),
+                        })
+                        .collect(),
+                ),
+                4 => BuiltRules::Ligatures(
+                    subtables
+                        .flat_map(|subtable| match subtable {
+                            SourceSubtable::Ligatures(sets) => sets
+                                .iter()
+                                .flat_map(|(first, set)| {
+                                    set.iter()
+                                        .map(|(rest, ligature)| (*first, rest.clone(), *ligature))
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        })
+                        .collect(),
+                ),
+                kind => BuiltRules::Other(kind),
+            }
         })
         .collect();
-    Ok(Some(LigatureLayout { scripts, lookups }))
+    Ok(Some(BuiltGsub { scripts, lookups }))
 }

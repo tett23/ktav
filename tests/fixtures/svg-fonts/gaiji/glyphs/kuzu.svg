@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <path d="M10 20 H90 V30 H10 Z"/>
+  <path d="M45 5 H55 V95 H45 Z"/>
+  <path d="M20 50 H80 V90 H20 Z M30 60 V80 H70 V60 Z"/>
+</svg>

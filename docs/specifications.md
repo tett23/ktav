@@ -635,13 +635,29 @@ Rust のライブラリでは、`glyphs::Manifest::from_path` でマニフェス
 出力先 `DIR` には、`font.otf` と、マニフェストの中身、各 SVG のファイルの SHA-256、`font.otf` の SHA-256 を記録する `build.json` を置く。
 [ADR 0045](adr/0045-build-fonts-from-svg.md)
 
-マニフェストは、`[font]`、`[[glyph]]`、`[[ligature]]` の三つの表を持ち、知らないキーは `invalid_manifest` の誤りにする。
+マニフェストは、`[font]`、`[[glyph]]`、`[[ligature]]`、`[[variation_sequence]]`、`[[alternate]]` の五つの表を持ち、知らないキーは `invalid_manifest` の誤りにする。
 `[font]` の `family` (1 から 255 個の UTF-16 の符号単位) と `version` (`^[0-9]{1,5}\.[0-9]{1,5}$` に合い、整数の部分が 32767 以下) は必須である。
 `units_per_em` は 16 から 16384 で既定は 1000、`ascender` は 1 から 32767 で既定は `units_per_em` の 0.88 倍を丸めた値、`descender` は -32768 から 0 で既定は `ascender - units_per_em` である。
 `copyright`、`license`、`license_url` は任意で、どれも 1 から 8191 個の UTF-16 の符号単位であり、`license_url` は `http://` か `https://` で始まる。
 `[[glyph]]` は、`name`、`svg` (相対パスはマニフェストのディレクトリから解く)、任意の `codepoint` (`U+` に続く 4 から 6 桁の 16 進数)、任意の `advance` (0 から 32767)、任意の `monochrome` (既定は `false`) を持つ。
 字形の名前は、ASCII の英字、数字、`.`、`_` だけから成る 1 から 63 文字で、数字と `.` で始まらない。ただし `.notdef` は使え、`codepoint` を持てない。
 `[[ligature]]` は、2 個以上の字形の名前の列 `components`、置き換えた後の字形の名前 `glyph`、`liga`、`rlig`、`dlig` のどれかの `feature` (既定は `liga`) を持つ。
+
+異体字は、`[[variation_sequence]]` と `[[alternate]]` の二つの表で書く。
+[ADR 0046](adr/0046-add-glyph-variants.md)
+`[[variation_sequence]]` は、異体字セレクタで字形を選ぶ異体字シーケンスを一つ足し、三つのキーをどれも必須とする。
+
+- `base`: 基底の文字。`codepoint` と同じ形で書き、出力の cmap の format 12 に載る文字でなければならない。
+- `selector`: 異体字セレクタ。U+FE00 から U+FE0F か、U+E0100 から U+E01EF である。
+- `glyph`: 選ぶ字形の名前。
+
+`[[alternate]]` は、GSUB の機能で字形を切り替える指定を一つ足し、三つのキーをどれも必須とする。
+
+- `glyph`: 切り替える前の字形の名前。
+- `alternate`: 切り替えた後の字形の名前。`glyph` と違う字形でなければならない。
+- `feature`: `salt`、`ss01` から `ss20`、`cv01` から `cv99` のどれか。
+
+`[[variation_sequence]]` の `glyph` と、`[[alternate]]` の `glyph` と `alternate` は、`[[glyph]]` の `name` を指し、層の字形は指せない。
 
 出力の字形番号 0 は `.notdef` で、ほかの字形はマニフェストの順に 1 から並び、カラーグリフの層の字形はその後に並ぶ。
 マニフェストに `.notdef` が無ければ、送り幅が `units_per_em` の半分で、太さ `max(1, round(units_per_em / 20))` の枠の形の `.notdef` を作る。
@@ -663,22 +679,37 @@ SVG の点 `(x, y)` は、`viewBox` を `(minX, minY, width, height)`、`s = (as
 `cmap` は、(3, 1) の format 4 に基本多言語面の符号位置を小さい順に 65535 バイトに収まる分だけ、(3, 10) の format 12 にすべての対応を持つ。
 `[[ligature]]` があれば、機能ごとに型 4 の lookup を `rlig`、`liga`、`dlig` の順に作り、用字系 `DFLT` と `latn` の既定の言語に登録した `GSUB` を、合成フォントと同じ `write_layout` で書く。
 一つの lookup の中では、先頭の字形が同じ合字を `components` の長い順に並べ、同じ長さはマニフェストの順に並べる。
+
+`[[variation_sequence]]` があれば、`cmap` に (0, 5) の format 14 を足す。
+`glyph` が出力の cmap で `base` に対応する字形と同じ組は既定の対応 (Default UVS) に、違う組は既定でない対応 (Non-Default UVS) に書く。
+`[[variation_sequence]]` が無ければ、format 14 を書かない。
+[ADR 0046](adr/0046-add-glyph-variants.md)
+
+`[[alternate]]` があれば、合字の lookup の後に、`aalt` の型 3 の lookup を一つと、`feature` ごとに型 1 の lookup を一つずつ、`aalt`、`salt`、`ss01` から `ss20`、`cv01` から `cv99` の順に足す。
+`aalt` の lookup は、`glyph` ごとに、その字形の `alternate` をマニフェストの順に、重なりを除いて候補に並べる。
+これらの機能も、合字と同じく `DFLT` と `latn` の既定の言語に登録し、同じ `write_layout` で書く。
+`[[alternate]]` が無ければ、`aalt` の機能を書かない。
+`OS/2` の `usMaxContext` は合字の `components` の最大の長さで、合字が無く `[[alternate]]` があれば 1、`GSUB` が無ければ 0 である。
+[ADR 0046](adr/0046-add-glyph-variants.md)
 塗りがすべて同じ単色か、すべて `currentColor` で、実効の不透明度がすべて 1 の字形と、`monochrome = true` の字形は単色の字形になる。
 ほかの字形は、図形ごとに層の字形 `<name>.layer<n>` を作り、`COLR` の版 1 の `PaintColrLayers` で文書の順に重ねるカラーグリフにして、色を `CPAL` に書く。
 勾配は `PaintLinearGradient` と `PaintRadialGradient` にし、写像が相似でない円形の勾配は `PaintTransform` で包む。
 
-公開の前に、出力を読み直して字形の数、cmap、送り幅、GSUB の合字がマニフェストと合うかを確かめ、`sofel_validate::validate` で検証する。
+公開の前に、出力を読み直して字形の数、cmap、異体字シーケンス、送り幅、GSUB の合字と異体字の lookup がマニフェストと合うかを確かめ、`sofel_validate::validate` で検証する。
 合わないか、指摘が一つでもあれば、公開せずに `invalid_output` の誤りにする。
 書き出しは、一時ディレクトリに作ってから `renameat` の `NOREPLACE` で公開する。
 誤りのコードは次のとおりで、どの誤りでも出力先に何も作らない。
 
 | コード | 起きるとき |
 | --- | --- |
-| `invalid_manifest` | TOML として読めない、知らないキーがある、値が範囲の外にある、必須のキーが無い、字形の名前か層の字形の名前が規則に合わない、`.notdef` が `codepoint` を持つ |
+| `invalid_manifest` | TOML として読めない、知らないキーがある、値が範囲の外にある、必須のキーが無い、字形の名前か層の字形の名前が規則に合わない、`.notdef` が `codepoint` を持つ、`selector` が異体字セレクタの範囲の外にある、`[[alternate]]` の `feature` が表に無い、`glyph` と `alternate` が同じ字形を指す |
 | `duplicate_glyph_name` | 字形の名前が重なる (層の字形の名前を含む) |
 | `duplicate_codepoint` | 二つの字形が同じ符号位置を持つ |
-| `unknown_glyph` | 合字が無い字形の名前を指す |
+| `unknown_glyph` | 合字か異体字が無い字形の名前を指す |
 | `duplicate_ligature` | `components` が同じ合字が二つある |
+| `base_not_mapped` | `[[variation_sequence]]` の `base` が出力の cmap に載らない |
+| `duplicate_variation_sequence` | 同じ `base` と `selector` の組が二つある |
+| `duplicate_alternate` | 同じ `feature` に同じ `glyph` の切り替えが二つある |
 | `svg_unreadable` | SVG のファイルか XML を読めない。`viewBox` が無いか、幅か高さが正でない |
 | `svg_unsupported` | 範囲の外の要素や属性の値がある、勾配の写像が特異である、符号つき面積の和が 0 の図形がある |
 | `coordinate_out_of_range` | 換算した値が範囲に収まらない |

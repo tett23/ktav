@@ -1,12 +1,14 @@
 //! The TOML manifest of `ktav font build` (ADR 0045, 入力の形).
 
 use super::invalid_manifest;
+use super::variants::{self, Alternate, RawAlternate, RawVariationSequence, VariationSequence};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// A manifest: the face, the glyphs and the ligatures.
+/// A manifest: the face, the glyphs, the ligatures and the glyph variants
+/// (ADR 0046).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Manifest {
     pub font: Font,
@@ -14,6 +16,10 @@ pub struct Manifest {
     pub glyphs: Vec<Glyph>,
     #[serde(rename = "ligature")]
     pub ligatures: Vec<Ligature>,
+    #[serde(rename = "variation_sequence", skip_serializing_if = "Vec::is_empty")]
+    pub variation_sequences: Vec<VariationSequence>,
+    #[serde(rename = "alternate", skip_serializing_if = "Vec::is_empty")]
+    pub alternates: Vec<Alternate>,
     /// The folder that relative SVG paths are read from.
     #[serde(skip)]
     pub base: PathBuf,
@@ -95,6 +101,10 @@ struct RawManifest {
     glyph: Vec<RawGlyph>,
     #[serde(default)]
     ligature: Vec<RawLigature>,
+    #[serde(default)]
+    variation_sequence: Vec<RawVariationSequence>,
+    #[serde(default)]
+    alternate: Vec<RawAlternate>,
 }
 
 #[derive(Deserialize)]
@@ -203,10 +213,36 @@ impl Manifest {
                 ));
             }
         }
+        let variation_sequences = raw
+            .variation_sequence
+            .into_iter()
+            .map(variants::variation_sequence)
+            .collect::<Result<Vec<_>>>()?;
+        let alternates = raw
+            .alternate
+            .into_iter()
+            .map(variants::alternate)
+            .collect::<Result<Vec<_>>>()?;
+        variants::check_sequences(&variation_sequences)?;
+        let references = variation_sequences
+            .iter()
+            .map(|sequence| &sequence.glyph)
+            .chain(
+                alternates
+                    .iter()
+                    .flat_map(|entry| [&entry.glyph, &entry.alternate]),
+            );
+        for name in references {
+            if !names.contains(name.as_str()) {
+                return Err(variants::unknown_glyph(name));
+            }
+        }
         Ok(Manifest {
             font,
             glyphs,
             ligatures,
+            variation_sequences,
+            alternates,
             base: base.to_owned(),
         })
     }
@@ -326,7 +362,7 @@ fn glyph(raw: RawGlyph) -> Result<Glyph> {
     })
 }
 
-fn codepoint(text: &str) -> Result<u32> {
+pub(crate) fn codepoint(text: &str) -> Result<u32> {
     text.strip_prefix("U+")
         .filter(|hex| (4..=6).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
         .and_then(|hex| u32::from_str_radix(hex, 16).ok())

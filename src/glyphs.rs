@@ -1,5 +1,5 @@
 //! Fonts built from SVG glyphs and a TOML manifest: `ktav font build`
-//! (ADR 0045).
+//! (ADR 0045), with glyph variants (ADR 0046).
 //!
 //! The output is a CFF OpenType font, `font.otf`, with `build.json` beside
 //! it. Every table is written here or by the composite font writers that
@@ -11,12 +11,14 @@ mod outline;
 mod tables;
 #[cfg(test)]
 mod tests;
+mod variants;
 
 pub use manifest::{Feature, Font, Glyph, Ligature, Manifest};
+pub use variants::{Alternate, AlternateFeature, VariationSequence};
 
 use crate::compose_cff::{self, CffGlyph};
 use crate::compose_emoji::{self, Lookup};
-use crate::compose_layout::{self, BuiltLayout, LigatureLayout};
+use crate::compose_layout::{self, BuiltGsub, BuiltLayout, BuiltRules};
 use crate::compose_ttf;
 use crate::font_data::{Face, GlyphId};
 use crate::{Error, Result};
@@ -164,6 +166,8 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         .enumerate()
         .map(|(id, glyph)| (glyph.name.as_str(), id as u16))
         .collect();
+    // The manifest glyphs, which variants refer to, without the layers.
+    let glyph_ids = ids.clone();
     let mut layer_names = Vec::new();
     for glyph in &ordered {
         for index in 0..glyph.layers.len() {
@@ -224,23 +228,43 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         .collect();
     mapping.sort_unstable();
 
+    let resolve = |name: &str| {
+        glyph_ids
+            .get(name)
+            .copied()
+            .ok_or_else(|| variants::unknown_glyph(name))
+    };
+    let mapped = |code: u32| {
+        mapping
+            .binary_search_by_key(&code, |(code, _)| *code)
+            .ok()
+            .map(|index| mapping[index].1)
+    };
+    let sequences = variants::sequences(&manifest.variation_sequences, &resolve, &mapped)?;
+    let alternates = variants::resolve_alternates(&manifest.alternates, &resolve)?;
+
     let mut extra = Vec::new();
-    let expected_layout = if manifest.ligatures.is_empty() {
+    let lookups: Vec<([u8; 4], Lookup)> = ligature_lookups(manifest, &ids)
+        .into_iter()
+        .chain(variants::alternate_lookups(&alternates))
+        .collect();
+    let expected_layout = if lookups.is_empty() {
         None
     } else {
-        let (built, expected) = ligature_lookups(manifest, &ids)?;
+        let (built, expected) = gsub_layout(&lookups)?;
         extra.push((
             *b"GSUB",
             (seams.write_gsub)(&SCRIPTS, &built).map_err(layout_overflow)?,
         ));
         Some(expected)
     };
+    // ADR 0045, OS/2 の値: alternates without ligatures give 1.
     let max_context = manifest
         .ligatures
         .iter()
         .map(|ligature| ligature.components.len())
         .max()
-        .unwrap_or(0) as u16;
+        .unwrap_or(usize::from(!alternates.is_empty())) as u16;
     if !color_glyphs.is_empty() {
         let (colr, cpal) = color::tables(&color_glyphs);
         extra.push((*b"COLR", colr));
@@ -266,7 +290,7 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
             tables::os2(font, &codepoints, &advances, max_context),
         ),
         (*b"VORG", tables::vorg(font)),
-        (*b"cmap", tables::cmap(&mapping, &[])),
+        (*b"cmap", tables::cmap(&mapping, &sequences)),
         (*b"head", tables::head(font, layout.bounds)),
         (*b"hhea", layout.hhea),
         (*b"hmtx", layout.hmtx),
@@ -279,7 +303,13 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
     all.extend(extra);
     let bytes = compose_ttf::sfnt(*b"OTTO", all).map_err(|error| invalid_output(error.message))?;
 
-    check_output(&bytes, &mapping, &advances, expected_layout.as_ref())?;
+    check_output(
+        &bytes,
+        &mapping,
+        &sequences,
+        &advances,
+        expected_layout.as_ref(),
+    )?;
     let findings = (seams.findings)(&bytes);
     if !findings.is_empty() {
         return Err(invalid_output(format!(
@@ -408,69 +438,98 @@ fn generated_notdef(font: &Font) -> Prepared {
     }
 }
 
-/// The ligature lookups (ADR 0045, 合字) and the layout that the readback
-/// expects of them.
-fn ligature_lookups(
-    manifest: &Manifest,
-    ids: &BTreeMap<&str, u16>,
-) -> Result<(BuiltLayout, LigatureLayout)> {
+/// The ligature lookups (ADR 0045, 合字) with their features, in
+/// `rlig`, `liga`, `dlig` order.
+fn ligature_lookups(manifest: &Manifest, ids: &BTreeMap<&str, u16>) -> Vec<([u8; 4], Lookup)> {
     let features: BTreeSet<Feature> = manifest
         .ligatures
         .iter()
         .map(|ligature| ligature.feature)
         .collect();
-    let mut built = BuiltLayout::new();
-    let mut expected_lookups = Vec::new();
-    let mut registered = BTreeMap::new();
-    for (index, feature) in features.into_iter().enumerate() {
-        let mut ligatures: Vec<&Ligature> = manifest
-            .ligatures
-            .iter()
-            .filter(|ligature| ligature.feature == feature)
-            .collect();
-        // Longer components first; a stable sort keeps the manifest order.
-        ligatures.sort_by_key(|ligature| std::cmp::Reverse(ligature.components.len()));
-        let mut sets: BTreeMap<u16, Vec<(Vec<u16>, u16)>> = BTreeMap::new();
-        for ligature in ligatures {
-            let glyphs: Vec<u16> = ligature
-                .components
+    features
+        .into_iter()
+        .map(|feature| {
+            let mut ligatures: Vec<&Ligature> = manifest
+                .ligatures
                 .iter()
-                .map(|name| ids[name.as_str()])
+                .filter(|ligature| ligature.feature == feature)
                 .collect();
-            sets.entry(glyphs[0])
-                .or_default()
-                .push((glyphs[1..].to_vec(), ids[ligature.glyph.as_str()]));
+            // Longer components first; a stable sort keeps the manifest order.
+            ligatures.sort_by_key(|ligature| std::cmp::Reverse(ligature.components.len()));
+            let mut sets: BTreeMap<u16, Vec<(Vec<u16>, u16)>> = BTreeMap::new();
+            for ligature in ligatures {
+                let glyphs: Vec<u16> = ligature
+                    .components
+                    .iter()
+                    .map(|name| ids[name.as_str()])
+                    .collect();
+                sets.entry(glyphs[0])
+                    .or_default()
+                    .push((glyphs[1..].to_vec(), ids[ligature.glyph.as_str()]));
+            }
+            (feature.tag(), Lookup::Ligature(sets))
+        })
+        .collect()
+}
+
+/// The rules that the readback expects of a lookup.
+fn built_rules(lookup: &Lookup) -> BuiltRules {
+    match lookup {
+        Lookup::Single(rules) => {
+            BuiltRules::Singles(rules.iter().map(|(from, to)| (*from, *to)).collect())
         }
-        expected_lookups.push(Some(
+        Lookup::Alternate(sets) => BuiltRules::Alternates(
+            sets.iter()
+                .map(|(glyph, candidates)| (*glyph, candidates.clone()))
+                .collect(),
+        ),
+        Lookup::Ligature(sets) => BuiltRules::Ligatures(
             sets.iter()
                 .flat_map(|(first, set)| {
                     set.iter()
                         .map(|(rest, glyph)| (*first, rest.clone(), *glyph))
                 })
                 .collect(),
-        ));
-        let parts =
-            compose_emoji::lookup_subtables(&Lookup::Ligature(sets)).map_err(layout_overflow)?;
-        built.push((parts, vec![feature.tag()]));
-        registered.insert(feature.tag(), vec![index as u16]);
+        ),
+        Lookup::Multiple(_) => BuiltRules::Other(2),
+        Lookup::Context(_) => BuiltRules::Other(6),
+        Lookup::Reverse(_) => BuiltRules::Other(8),
     }
-    let expected = LigatureLayout {
+}
+
+/// The built lookups of a `GSUB`, each registered under its feature in
+/// the default language systems of [`SCRIPTS`], and the layout that the
+/// readback expects of them (ADR 0045, GSUB の書き出し).
+fn gsub_layout(lookups: &[([u8; 4], Lookup)]) -> Result<(BuiltLayout, BuiltGsub)> {
+    let mut built = BuiltLayout::new();
+    let mut registered: BTreeMap<[u8; 4], Vec<u16>> = BTreeMap::new();
+    for (index, (tag, lookup)) in lookups.iter().enumerate() {
+        let parts = compose_emoji::lookup_subtables(lookup).map_err(layout_overflow)?;
+        built.push((parts, vec![*tag]));
+        registered.entry(*tag).or_default().push(index as u16);
+    }
+    let expected = BuiltGsub {
         scripts: SCRIPTS
             .iter()
             .map(|script| (*script, registered.clone()))
             .collect(),
-        lookups: expected_lookups,
+        lookups: lookups
+            .iter()
+            .map(|(_, lookup)| built_rules(lookup))
+            .collect(),
     };
     Ok((built, expected))
 }
 
 /// Reads the output back (ADR 0045, 書き出しと記録): its glyph count,
-/// cmap, advances and ligatures must be the manifest's.
+/// cmap, variation sequences, advances and GSUB lookups must be the
+/// manifest's.
 fn check_output(
     bytes: &[u8],
     mapping: &[(u32, u16)],
+    sequences: &[compose_ttf::Sequence],
     advances: &[u16],
-    layout: Option<&LigatureLayout>,
+    layout: Option<&BuiltGsub>,
 ) -> Result<()> {
     let read = |error: crate::font_data::FontError| invalid_output(error.to_string());
     let face = Face::new(bytes).map_err(read)?;
@@ -485,6 +544,23 @@ fn check_output(
             )));
         }
     }
+    let format14 = cmap
+        .records()
+        .filter_map(|record| record.subtable().ok())
+        .find(|subtable| subtable.format() == 14);
+    if format14.is_some() == sequences.is_empty() {
+        return Err(invalid_output(
+            "The output cmap format 14 does not match the variation sequences.",
+        ));
+    }
+    for (base, selector, glyph) in sequences {
+        let expected = glyph.map(|glyph| GlyphId::new(u32::from(glyph)));
+        if format14.and_then(|subtable| subtable.variant(*base, *selector)) != Some(expected) {
+            return Err(invalid_output(format!(
+                "The output cmap does not map U+{base:04X} U+{selector:04X} as the manifest does."
+            )));
+        }
+    }
     let hmtx = face.hmtx().map_err(read)?;
     for (id, advance) in advances.iter().enumerate() {
         if hmtx.advance(GlyphId::new(id as u32)) != Some(*advance) {
@@ -493,11 +569,11 @@ fn check_output(
             )));
         }
     }
-    let actual = compose_layout::read_ligature_layout(&face)
-        .map_err(|error| invalid_output(error.message))?;
+    let actual =
+        compose_layout::read_built_gsub(&face).map_err(|error| invalid_output(error.message))?;
     if actual.as_ref() != layout {
         return Err(invalid_output(
-            "The output GSUB does not have the manifest's ligatures.",
+            "The output GSUB does not have the manifest's ligatures and alternates.",
         ));
     }
     Ok(())
