@@ -89,6 +89,7 @@ ZIP を取得しなかったエントリーの `files` は空である。
 `upstream.json` の `publishers` は表の順の七つの要素の後に固定配布物の要素を持ち、`entries` も同じ順に並ぶ。
 一覧を得るために受けた応答は、ページごとに、その配布元の要素の `responses` に一つずつ記録する。
 一覧に重複、欠落、ページの取得の失敗、件数の不一致があれば、同期を終了コード 1 で失敗させる。
+ただし、Fontsource の二つの一覧（`/v1/fonts` と `/v1/packages`）の片方にだけあるファミリーは、失敗ではなく見送りにする（[ADR 0044](adr/0044-skip-fontsource-families-missing-from-one-list.md)）。
 
 | `publisher` | `revision` | 読む一覧 | 配布物と `id` | 二度の列挙 |
 | --- | --- | --- | --- | --- |
@@ -97,11 +98,17 @@ ZIP を取得しなかったエントリーの `files` は空である。
 | `fontlibrary` | `null` | `https://fontlibrary.org/api/catalogue?limit=100&order=new&page=N` の全ページと、プロジェクトごとの `/api/catalogue/<プロジェクト名>` | プロジェクトの配布 ZIP を `<プロジェクト名>@<commit.hash>` とする。`commit.hash` が無いときは `<プロジェクト名>@` とする | する |
 | `googlefonts` | `google/fonts` の既定のブランチの先頭のコミット ID | `/repos/google/fonts/git/trees/<コミット ID>?recursive=1`（`truncated` が `false` のときだけ使う） | `ofl/`、`apache/`、`ufl/` の直下のディレクトリを `<ライセンスのディレクトリ>/<ファミリー>` とする | しない |
 | `debian` | `deb.debian.org` の `dists/stable/Release` の `Date` を `YYYYMMDDTHHMMSSZ` に直した時刻 | `Release`、`dists/stable/main/binary-all/Packages.xz`、`https://snapshot.debian.org/mr/timestamp/` | `Section` が `fonts` のパッケージを `<パッケージ名>_<版>` とする | しない |
-| `fontsource` | `null` | `https://api.fontsource.org/v1/fonts` と `/v1/packages`、ファミリーごとの `/v1/download/<ID>` の HEAD | ファミリーのデスクトップ用 ZIP を `<ファミリー ID>` とする。強い ETag の無い ZIP は見送る | する |
+| `fontsource` | `null` | `https://api.fontsource.org/v1/fonts` と `/v1/packages`、両方の一覧にあるファミリーごとの `/v1/download/<ID>` の HEAD | ファミリーのデスクトップ用 ZIP を `<ファミリー ID>` とする。強い ETag の無い ZIP は見送る。`/v1/fonts` にだけあるファミリーは `not listed in /v1/packages`、`/v1/packages` にだけあるファミリーは `not listed in /v1/fonts` の理由で見送る | する |
 
 二度の列挙をする配布元は、一覧を二度取得し、配布版、ライセンス、ファイルの選択に使うもの（[ADR 0017](adr/0017-discover-complete-upstream-font-inventories.md) の「二度の列挙で比べるもの」）が二度とも一致したときだけ採用し、一度目の応答を `responses` に記録する。
+Fontsource では、片方の一覧にだけある ID ごとに、その ID がある一覧と `/v1/packages` の値も比べる（[ADR 0044](adr/0044-skip-fontsource-families-missing-from-one-list.md)）。
 一致しなければ、同期を終了コード 1 で失敗させる。
-Fontsource は、`/v1/fonts` と `/v1/packages` のファミリー ID の集合が違うときも失敗させ、ZIP を取得したときの ETag が一覧のときと違うときも失敗させる。
+Fontsource は、ZIP を取得したときの ETag が一覧のときと違うときも失敗させる。
+Fontsource の二つの一覧のファミリー ID の集合が違っても、同期は失敗しない（[ADR 0044](adr/0044-skip-fontsource-families-missing-from-one-list.md)）。
+片方の一覧にだけある ID は、ZIP の HEAD も取得もせずに見送り、`files` が空のエントリーを記録する。
+そのエントリーの `metadata` は、`/v1/fonts` にだけあるときは `font` に `/v1/fonts` の行、`packages` と `etag` に `null`、`/v1/packages` にだけあるときは `font` と `etag` に `null`、`packages` に `/v1/packages` の値である。
+`/v1/packages` にだけある ID も `/v1/fonts` の ID と同じ形（英小文字か数字で始まり、英小文字、数字、`-`、`_` だけから成る）でなければ、同期を終了コード 1 で失敗させる。
+Fontsource のエントリーは、二つの一覧の ID の和集合の昇順に並ぶ。
 Fontsource の配布物の版は、`/v1/packages` のそのファミリーの `static` の版で、無ければ `variable` の版である。
 Debian は、`Packages.xz` の SHA-256 と大きさを `Release` の値と照合し、展開した `Packages` は 1 GiB を上限とする。
 

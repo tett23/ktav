@@ -1,8 +1,9 @@
 //! Fontsource (`api.fontsource.org`) (ADR 0017).
 //!
 //! The family list and the npm package list are read, and each family's desktop ZIP is
-//! one distribution, identified by its strong ETag. Both lists and every ETag are read
-//! twice, and both reads must agree.
+//! one distribution, identified by its strong ETag. A family listed in only one of the
+//! two lists is skipped without a request for its ZIP (ADR 0044). Both lists and every
+//! ETag are read twice, and both reads must agree.
 
 use super::{
     Fetcher, Outcome, Plan, Planned, Publisher, PublisherRecord, Request, ResponseRecord, twice,
@@ -68,39 +69,45 @@ fn once<F: FnMut(&Request<'_>) -> AssetResponse>(fetcher: &mut Fetcher<F>) -> Re
             )));
         }
     }
-    let package_ids: BTreeSet<&str> = packages.keys().map(String::as_str).collect();
-    if package_ids != families.keys().map(String::as_str).collect() {
+    if !packages.keys().all(|id| valid_id(id)) {
         return Err(catalog_error(format!(
-            "{fonts_url} lists {} families, but {packages_url} lists {} packages of other families",
-            families.len(),
-            packages.len()
+            "{packages_url}: A package has no valid family ID"
         )));
     }
+    let ids: BTreeSet<&str> = families
+        .keys()
+        .chain(packages.keys())
+        .map(String::as_str)
+        .collect();
 
     let mut planned = Vec::new();
     let mut compared = serde_json::Map::new();
-    for (id, row) in families {
-        let versions = packages[&id].clone();
-        let release = release(&versions)
-            .ok_or_else(|| catalog_error(format!("{packages_url}: {id} has no valid version")))?;
-        let url = format!("{API}/download/{id}");
-        let (etag, plan) = match fetcher.etag(&url)? {
-            Outcome::Done(Some(etag)) if strong(&etag) => (
-                Some(etag.clone()),
-                Plan::Zip {
-                    url: url.clone(),
-                    release,
-                    etag: Some(etag),
-                },
+    for id in ids {
+        let (value, plan, metadata) = match (families.get(id), packages.get(id)) {
+            (Some(row), Some(versions)) => {
+                let (value, plan, etag) = listed_in_both(fetcher, id, versions, &packages_url)?;
+                (
+                    value,
+                    plan,
+                    json!({"font": row, "packages": versions, "etag": etag}),
+                )
+            }
+            (Some(row), None) => (
+                json!([fonts_url, null]),
+                Plan::Excluded("not listed in /v1/packages".into()),
+                json!({"font": row, "packages": null, "etag": null}),
             ),
-            Outcome::Done(_) => (None, Plan::Excluded("The ZIP has no strong ETag".into())),
-            Outcome::Gone(status) => (None, Plan::Excluded(format!("HTTP {status}"))),
-            Outcome::Exhausted(error) => return Err(error),
+            (None, Some(versions)) => (
+                json!([packages_url, versions]),
+                Plan::Excluded("not listed in /v1/fonts".into()),
+                json!({"font": null, "packages": versions, "etag": null}),
+            ),
+            (None, None) => unreachable!("{id} comes from one of the two lists"),
         };
-        compared.insert(id.clone(), json!([url, etag, versions]));
+        compared.insert(id.to_owned(), value);
         planned.push(Planned {
-            metadata: json!({"font": row, "packages": versions, "etag": etag}),
-            id,
+            metadata,
+            id: id.to_owned(),
             plan,
         });
     }
@@ -108,6 +115,33 @@ fn once<F: FnMut(&Request<'_>) -> AssetResponse>(fetcher: &mut Fetcher<F>) -> Re
         (vec![fonts_response, packages_response], planned),
         Value::Object(compared),
     ))
+}
+
+/// A family in both lists: its ZIP is planned by its strong ETag. Returns the value that
+/// the two enumerations compare, the plan, and the ETag.
+fn listed_in_both<F: FnMut(&Request<'_>) -> AssetResponse>(
+    fetcher: &mut Fetcher<F>,
+    id: &str,
+    versions: &Value,
+    packages_url: &str,
+) -> Result<(Value, Plan, Option<String>)> {
+    let release = release(versions)
+        .ok_or_else(|| catalog_error(format!("{packages_url}: {id} has no valid version")))?;
+    let url = format!("{API}/download/{id}");
+    let (etag, plan) = match fetcher.etag(&url)? {
+        Outcome::Done(Some(etag)) if strong(&etag) => (
+            Some(etag.clone()),
+            Plan::Zip {
+                url: url.clone(),
+                release,
+                etag: Some(etag),
+            },
+        ),
+        Outcome::Done(_) => (None, Plan::Excluded("The ZIP has no strong ETag".into())),
+        Outcome::Gone(status) => (None, Plan::Excluded(format!("HTTP {status}"))),
+        Outcome::Exhausted(error) => return Err(error),
+    };
+    Ok((json!([url, etag, versions]), plan, etag))
 }
 
 /// A strong entity tag: quoted, without the `W/` prefix.

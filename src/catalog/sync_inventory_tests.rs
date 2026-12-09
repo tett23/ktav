@@ -880,16 +880,8 @@ fn adr0017_i1_i3_reads_fontsource_families_packages_and_strong_etags() {
     assert_eq!(fonts[0].version.as_deref(), Some("5.2.1"));
     assert_eq!(fonts[0].source.as_deref(), Some("fontsource"));
 
-    // The package list names other families; or an ETag changes on the second read.
-    let server = Server::start();
-    serve_fontsource(&server);
-    server.serve(
-        &format!("{FONTSOURCE}/packages"),
-        body(&json!({"content": {"static": "5.2.1"}})),
-    );
-    let output = dir.path().join("count.zip");
-    assert!(live(&server, &[Publisher::Fontsource], &[], &output).is_err());
-    assert!(!output.exists());
+    // An ETag changes on the second read. A family listed in only one of the two lists
+    // is skipped instead (ADR 0044).
     let server = Server::start();
     let content = serve_fontsource(&server);
     server.serve(
@@ -903,6 +895,287 @@ fn adr0017_i1_i3_reads_fontsource_families_packages_and_strong_etags() {
     let error = live(&server, &[Publisher::Fontsource], &[], &output).unwrap_err();
     assert!(error.message.contains("differed"), "{error:?}");
     assert!(!output.exists());
+}
+
+/// The families of `serve_fontsource` and three families listed in only one list:
+/// `trickster` only in `/v1/fonts`, `alpha` (without a valid version) and `dune` only
+/// in `/v1/packages`.
+const ONE_SIDED: [&str; 3] = ["alpha", "dune", "trickster"];
+
+fn content_row() -> Value {
+    json!({"id": "content", "family": "Content", "lastModified": "2026-12-01"})
+}
+
+fn weak_row() -> Value {
+    json!({"id": "weak", "family": "Weak"})
+}
+
+fn trickster_row() -> Value {
+    json!({"id": "trickster", "family": "Trickster"})
+}
+
+fn both_packages() -> serde_json::Map<String, Value> {
+    serde_json::Map::from_iter([
+        ("content".to_owned(), json!({"static": "5.2.1"})),
+        (
+            "weak".to_owned(),
+            json!({"static": "5.0.0", "variable": "5.0.1"}),
+        ),
+    ])
+}
+
+fn packages_with(extra: &[(&str, Value)]) -> Value {
+    let mut packages = both_packages();
+    packages.extend(
+        extra
+            .iter()
+            .map(|(id, value)| ((*id).to_owned(), value.clone())),
+    );
+    Value::Object(packages)
+}
+
+fn serve_one_sided_fontsource(server: &Server) {
+    serve_fontsource(server);
+    server.serve(
+        &format!("{FONTSOURCE}/fonts"),
+        body(&json!([trickster_row(), content_row(), weak_row()])),
+    );
+    server.serve(
+        &format!("{FONTSOURCE}/packages"),
+        body(&packages_with(&[
+            ("dune", json!({"static": "1.0.0"})),
+            ("alpha", json!({"static": ""})),
+        ])),
+    );
+}
+
+fn fontsource_ids(upstream: &Value) -> Vec<&str> {
+    upstream["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["publisher"] == "fontsource")
+        .map(|entry| entry["id"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn adr0044_i1_i2_i3_i4_i7_skips_families_listed_in_only_one_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start();
+    serve_fontsource(&server);
+    let equal = dir.path().join("equal.zip");
+    live(&server, &[Publisher::Fontsource], &[], &equal).unwrap();
+    let baseline = upstream(&equal);
+    let baseline = entries(&baseline, "fontsource");
+
+    // I1: the lists differ, and the sync succeeds.
+    let server = Server::start();
+    serve_one_sided_fontsource(&server);
+    let output = dir.path().join("one-sided.zip");
+    live(&server, &[Publisher::Fontsource], &[], &output).unwrap();
+    assert_eq!(server.requested(&format!("{FONTSOURCE}/fonts")), 2);
+    assert_eq!(server.requested(&format!("{FONTSOURCE}/packages")), 2);
+    let recorded = upstream(&output);
+    // I7: the entries follow the union of the IDs in ascending order.
+    assert_eq!(
+        fontsource_ids(&recorded),
+        ["alpha", "content", "dune", "trickster", "weak"]
+    );
+    let found = entries(&recorded, "fontsource");
+    // I2: one entry per one-sided ID, as the table of ADR 0044 says.
+    assert_eq!(
+        *found["trickster"],
+        json!({
+            "publisher": "fontsource",
+            "id": "trickster",
+            "metadata": {"font": trickster_row(), "packages": null, "etag": null},
+            "files": [],
+            "exclusion": "not listed in /v1/packages",
+        })
+    );
+    for (id, packages) in [
+        ("alpha", json!({"static": ""})),
+        ("dune", json!({"static": "1.0.0"})),
+    ] {
+        assert_eq!(
+            *found[id],
+            json!({
+                "publisher": "fontsource",
+                "id": id,
+                "metadata": {"font": null, "packages": packages, "etag": null},
+                "files": [],
+                "exclusion": "not listed in /v1/fonts",
+            }),
+            "{id}"
+        );
+    }
+    // I3: no download request for a one-sided ID.
+    for id in ONE_SIDED {
+        assert_eq!(
+            server.requested(&format!("{FONTSOURCE}/download/{id}")),
+            0,
+            "{id}"
+        );
+    }
+    // I4: the entries of the IDs in both lists equal those of equal lists.
+    for id in ["content", "weak"] {
+        assert_eq!(found[id], baseline[id], "{id}");
+    }
+
+    // Another publisher includes fonts while /v1/fonts is empty.
+    let server = Server::start();
+    Library3::serve(&server, &font("Shared", "Regular"));
+    server.serve(&format!("{FONTSOURCE}/fonts"), body(&json!([])));
+    server.serve(
+        &format!("{FONTSOURCE}/packages"),
+        body(&json!({"dune": {"static": "1.0.0"}})),
+    );
+    let output = dir.path().join("other.zip");
+    live(
+        &server,
+        &[Publisher::FontLibrary, Publisher::Fontsource],
+        &[],
+        &output,
+    )
+    .unwrap();
+    let recorded = upstream(&output);
+    assert_eq!(fontsource_ids(&recorded), ["dune"]);
+    let found = entries(&recorded, "fontsource");
+    assert_eq!(found["dune"]["exclusion"], "not listed in /v1/fonts");
+    assert_eq!(found["dune"]["files"], json!([]));
+    assert_eq!(server.requested(&format!("{FONTSOURCE}/download/dune")), 0);
+    assert!(recorded["report"]["included_fonts"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn adr0044_i3_i8_one_sided_families_alone_include_no_fonts() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            "fonts-empty",
+            json!([]),
+            json!({"dune": {"static": "1.0.0"}}),
+        ),
+        ("packages-empty", json!([trickster_row()]), json!({})),
+        ("both-empty", json!([]), json!({})),
+    ];
+    for (case, fonts, packages) in cases {
+        let server = Server::start();
+        server.serve(&format!("{FONTSOURCE}/fonts"), body(&fonts));
+        server.serve(&format!("{FONTSOURCE}/packages"), body(&packages));
+        let output = dir.path().join(format!("{case}.zip"));
+        let error = live(&server, &[Publisher::Fontsource], &[], &output).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("No fonts could be included in the catalog"),
+            "{case}: {error:?}"
+        );
+        assert!(!output.exists(), "{case}");
+        for id in ONE_SIDED {
+            assert_eq!(
+                server.requested(&format!("{FONTSOURCE}/download/{id}")),
+                0,
+                "{case}: {id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn adr0044_i6_an_id_only_in_the_package_list_must_be_valid() {
+    let dir = tempfile::tempdir().unwrap();
+    for (case, id) in [("space", "Bad ID"), ("lead", "-dune")] {
+        let server = Server::start();
+        serve_fontsource(&server);
+        server.serve(
+            &format!("{FONTSOURCE}/packages"),
+            body(&packages_with(&[(id, json!({"static": "1.0.0"}))])),
+        );
+        let output = dir.path().join(format!("{case}.zip"));
+        let error = live(&server, &[Publisher::Fontsource], &[], &output).unwrap_err();
+        assert!(
+            error.message.contains("no valid family ID"),
+            "{case}: {error:?}"
+        );
+        assert!(!output.exists(), "{case}");
+    }
+}
+
+#[test]
+fn adr0044_i5_one_sided_families_must_agree_between_two_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let with_trickster = json!([content_row(), trickster_row(), weak_row()]);
+    let without = json!([content_row(), weak_row()]);
+    let packages = Value::Object(both_packages());
+    let trickster_package = packages_with(&[("trickster", json!({"static": "1.0.0"}))]);
+    let cases = [
+        // Only in /v1/fonts, then in both lists.
+        (
+            "both",
+            [with_trickster.clone(), with_trickster.clone()],
+            [packages.clone(), trickster_package.clone()],
+        ),
+        // Only in /v1/fonts, then only in /v1/packages.
+        (
+            "direction",
+            [with_trickster.clone(), without.clone()],
+            [packages.clone(), trickster_package.clone()],
+        ),
+        // Only in /v1/packages, with another value on the second read.
+        (
+            "value",
+            [without.clone(), without.clone()],
+            [
+                packages_with(&[("dune", json!({"static": "1.0.0"}))]),
+                packages_with(&[("dune", json!({"static": "1.0.1"}))]),
+            ],
+        ),
+    ];
+    for (case, fonts, packages) in cases {
+        let server = Server::start();
+        let content = serve_fontsource(&server);
+        server.serve(
+            &format!("{FONTSOURCE}/download/trickster"),
+            Reply::Tagged(content, "\"etag-trickster\"".into()),
+        );
+        server.serve(
+            &format!("{FONTSOURCE}/fonts"),
+            Reply::Sequence(fonts.iter().map(body).collect()),
+        );
+        server.serve(
+            &format!("{FONTSOURCE}/packages"),
+            Reply::Sequence(packages.iter().map(body).collect()),
+        );
+        let output = dir.path().join(format!("{case}.zip"));
+        let error = live(&server, &[Publisher::Fontsource], &[], &output).unwrap_err();
+        assert!(error.message.contains("differed"), "{case}: {error:?}");
+        assert!(!output.exists(), "{case}");
+    }
+}
+
+#[test]
+fn adr0044_i3_adr0017_i7_an_inventory_copies_one_sided_skips_without_downloading() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start();
+    serve_one_sided_fontsource(&server);
+    let first = dir.path().join("all-1.zip");
+    live(&server, &[Publisher::Fontsource], &[], &first).unwrap();
+    let second = dir.path().join("all-2.zip");
+    server
+        .sync_source(Source::Inventory(&first), "all-2", &second)
+        .unwrap();
+    let (old, new) = (upstream(&first), upstream(&second));
+    assert_eq!(old["entries"], new["entries"]);
+    assert!(fontsource_ids(&new).contains(&"trickster"));
+    for id in ONE_SIDED {
+        assert_eq!(
+            server.requested(&format!("{FONTSOURCE}/download/{id}")),
+            0,
+            "{id}"
+        );
+    }
 }
 
 #[test]
