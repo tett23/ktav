@@ -39,6 +39,9 @@ pub struct Font {
     pub license: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub license_url: Option<String>,
+    /// The characters that separate words (ADR 0049).
+    #[serde(serialize_with = "codepoints_text")]
+    pub word_separators: Vec<u32>,
 }
 
 /// One `[[glyph]]`.
@@ -75,12 +78,31 @@ impl Feature {
     }
 }
 
+/// Where a ligature applies (ADR 0049).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Boundary {
+    /// Anywhere (ADR 0045).
+    None,
+    /// Only where neither the glyph before nor the glyph after is a word
+    /// glyph.
+    Word,
+}
+
 /// One `[[ligature]]`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Ligature {
     pub components: Vec<String>,
     pub glyph: String,
     pub feature: Feature,
+    pub boundary: Boundary,
+}
+
+fn codepoints_text<S: serde::Serializer>(
+    codepoints: &[u32],
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.collect_seq(codepoints.iter().map(|value| format!("U+{value:04X}")))
 }
 
 fn codepoint_text<S: serde::Serializer>(
@@ -118,6 +140,7 @@ struct RawFont {
     copyright: Option<String>,
     license: Option<String>,
     license_url: Option<String>,
+    word_separators: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -137,6 +160,7 @@ struct RawLigature {
     components: Vec<String>,
     glyph: String,
     feature: Option<String>,
+    boundary: Option<String>,
 }
 
 /// The longest glyph name, including the names of color layers.
@@ -307,6 +331,22 @@ fn font(raw: RawFont) -> Result<Font> {
             "Use a license_url that starts with http:// or https://.",
         ));
     }
+    let word_separators = match raw.word_separators {
+        None => vec![0x20],
+        Some(texts) => {
+            let codepoints = texts
+                .iter()
+                .map(|text| codepoint(text))
+                .collect::<Result<Vec<_>>>()?;
+            let mut seen = BTreeSet::new();
+            if let Some(repeated) = codepoints.iter().find(|value| !seen.insert(**value)) {
+                return Err(invalid_manifest(format!(
+                    "word_separators has U+{repeated:04X} twice."
+                )));
+            }
+            codepoints
+        }
+    };
     Ok(Font {
         family,
         version: raw.version,
@@ -316,6 +356,7 @@ fn font(raw: RawFont) -> Result<Font> {
         copyright: utf16_text("copyright", raw.copyright, 8191)?,
         license: utf16_text("license", raw.license, 8191)?,
         license_url,
+        word_separators,
     })
 }
 
@@ -390,9 +431,19 @@ fn ligature(raw: RawLigature) -> Result<Ligature> {
             )));
         }
     };
+    let boundary = match raw.boundary.as_deref() {
+        None | Some("none") => Boundary::None,
+        Some("word") => Boundary::Word,
+        Some(other) => {
+            return Err(invalid_manifest(format!(
+                "Use none or word as the ligature boundary, not {other:?}."
+            )));
+        }
+    };
     Ok(Ligature {
         components: raw.components,
         glyph: raw.glyph,
         feature,
+        boundary,
     })
 }

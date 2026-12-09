@@ -14,12 +14,13 @@ mod tables;
 mod tests;
 mod variants;
 
-pub use manifest::{Feature, Font, Glyph, Ligature, Manifest};
+pub use manifest::{Boundary, Feature, Font, Glyph, Ligature, Manifest};
 pub use variants::{Alternate, AlternateFeature, VariationSequence};
 
 use crate::compose_cff::{self, CffGlyph};
+use crate::compose_emoji::ContextRule;
 use crate::compose_emoji::{self, Lookup};
-use crate::compose_layout::{self, BuiltGsub, BuiltLayout, BuiltRules};
+use crate::compose_layout::{self, BuiltContext, BuiltGsub, BuiltLayout, BuiltRules};
 use crate::compose_ttf;
 use crate::font_data::{Face, GlyphId};
 use crate::{Error, Result};
@@ -94,12 +95,45 @@ impl Default for Seams {
     }
 }
 
-/// The word ligatures of a read `GSUB` (ADR 0049, 出力の確かめ).
+/// The word ligatures of a `GSUB` (ADR 0049, 出力の確かめ): for each
+/// feature of the default language system of the first script, the rules
+/// of its type 6 lookups, each followed by the rules of the lookups that
+/// its records call.
 pub(crate) type WordLigatures = BTreeMap<[u8; 4], Vec<BuiltRules>>;
 
-/// Not implemented yet.
-fn read_word_ligatures(_gsub: &BuiltGsub) -> WordLigatures {
-    WordLigatures::new()
+/// Reads the word ligatures of a `GSUB`. A called lookup outside the list
+/// reads as `BuiltRules::Other(0)`.
+fn read_word_ligatures(gsub: &BuiltGsub) -> WordLigatures {
+    let Some(features) = gsub.scripts.values().next() else {
+        return WordLigatures::new();
+    };
+    features
+        .iter()
+        .filter_map(|(tag, indices)| {
+            let rules: Vec<BuiltRules> = indices
+                .iter()
+                .filter_map(|index| match gsub.lookups.get(usize::from(*index)) {
+                    Some(BuiltRules::Contexts(contexts)) => Some(contexts),
+                    _ => None,
+                })
+                .flat_map(|contexts| {
+                    let called: BTreeSet<u16> = contexts
+                        .iter()
+                        .flat_map(|context| context.records.iter().map(|(_, lookup)| *lookup))
+                        .collect();
+                    std::iter::once(BuiltRules::Contexts(contexts.clone())).chain(
+                        called.into_iter().map(|index| {
+                            gsub.lookups
+                                .get(usize::from(index))
+                                .cloned()
+                                .unwrap_or(BuiltRules::Other(0))
+                        }),
+                    )
+                })
+                .collect();
+            (!rules.is_empty()).then_some((*tag, rules))
+        })
+        .collect()
 }
 
 /// The findings of `sofel_validate`, the check of `ktav font validate`.
@@ -259,15 +293,37 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
     let sequences = variants::sequences(&manifest.variation_sequences, &resolve, &mapped)?;
     let alternates = variants::resolve_alternates(&manifest.alternates, &resolve)?;
 
+    let separators = font
+        .word_separators
+        .iter()
+        .filter_map(|code| mapped(*code))
+        .map(Ok)
+        .chain(
+            manifest
+                .variation_sequences
+                .iter()
+                .filter(|sequence| font.word_separators.contains(&sequence.base))
+                .map(|sequence| resolve(&sequence.glyph)),
+        )
+        .collect::<Result<Vec<u16>>>()?;
+    let word = word_glyphs(
+        (ordered.len() + layers) as u16,
+        ordered.len() as u16,
+        &separators,
+        &alternates,
+    );
+
     let mut extra = Vec::new();
-    let lookups: Vec<([u8; 4], Lookup)> = ligature_lookups(manifest, &ids)
-        .into_iter()
-        .chain(variants::alternate_lookups(&alternates))
-        .collect();
+    let lookups = gsub_lookups(
+        manifest,
+        &ids,
+        &word,
+        variants::alternate_lookups(&alternates),
+    )?;
     let expected_layout = if lookups.is_empty() {
         None
     } else {
-        let (built, expected) = gsub_layout(&lookups)?;
+        let (built, expected) = gsub_layout(&lookups, seams.lookup_subtables)?;
         extra.push((
             *b"GSUB",
             (seams.write_gsub)(&SCRIPTS, &built).map_err(layout_overflow)?,
@@ -325,6 +381,7 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         &sequences,
         &advances,
         expected_layout.as_ref(),
+        seams.word_ligatures,
     )?;
     let findings = (seams.findings)(&bytes);
     if !findings.is_empty() {
@@ -454,38 +511,161 @@ fn generated_notdef(font: &Font) -> Prepared {
     }
 }
 
-/// The ligature lookups (ADR 0045, 合字) with their features, in
-/// `rlig`, `liga`, `dlig` order.
-fn ligature_lookups(manifest: &Manifest, ids: &BTreeMap<&str, u16>) -> Vec<([u8; 4], Lookup)> {
-    let features: BTreeSet<Feature> = manifest
-        .ligatures
-        .iter()
-        .map(|ligature| ligature.feature)
+/// The word glyphs `W` of ADR 0049 (語の字形): the glyphs below `count`
+/// but `.notdef`, the layers from `first_layer`, the `separators` and the
+/// alternates of glyphs outside `W`, repeated until nothing changes.
+fn word_glyphs(
+    count: u16,
+    first_layer: u16,
+    separators: &[u16],
+    alternates: &variants::Resolved,
+) -> BTreeSet<u16> {
+    let mut outside: BTreeSet<u16> = std::iter::once(0)
+        .chain(first_layer..count)
+        .chain(separators.iter().copied())
         .collect();
-    features
-        .into_iter()
-        .map(|feature| {
-            let mut ligatures: Vec<&Ligature> = manifest
-                .ligatures
-                .iter()
-                .filter(|ligature| ligature.feature == feature)
-                .collect();
-            // Longer components first; a stable sort keeps the manifest order.
-            ligatures.sort_by_key(|ligature| std::cmp::Reverse(ligature.components.len()));
-            let mut sets: BTreeMap<u16, Vec<(Vec<u16>, u16)>> = BTreeMap::new();
-            for ligature in ligatures {
-                let glyphs: Vec<u16> = ligature
-                    .components
-                    .iter()
-                    .map(|name| ids[name.as_str()])
-                    .collect();
-                sets.entry(glyphs[0])
-                    .or_default()
-                    .push((glyphs[1..].to_vec(), ids[ligature.glyph.as_str()]));
-            }
-            (feature.tag(), Lookup::Ligature(sets))
-        })
+    loop {
+        let added: Vec<u16> = alternates
+            .iter()
+            .filter(|(glyph, alternate, _)| outside.contains(glyph) && !outside.contains(alternate))
+            .map(|(_, alternate, _)| *alternate)
+            .collect();
+        if added.is_empty() {
+            break;
+        }
+        outside.extend(added);
+    }
+    (0..count)
+        .filter(|glyph| !outside.contains(glyph))
         .collect()
+}
+
+/// The output `GSUB` lookups in order, each with the feature that
+/// registers it; the lookups that word lookups call have none.
+type GsubLookups = Vec<(Option<[u8; 4]>, Lookup)>;
+
+/// The lookups of ADR 0049 (lookup の作り方): the type 6 lookups of word
+/// ligatures in `rlig`, `liga`, `dlig` order, the type 4 lookups of the
+/// other ligatures (ADR 0045, 合字) in the same order, the `alternates`
+/// lookups (ADR 0046), and the type 4 lookups that the type 6 lookups call.
+fn gsub_lookups(
+    manifest: &Manifest,
+    ids: &BTreeMap<&str, u16>,
+    word: &BTreeSet<u16>,
+    alternates: Vec<([u8; 4], Lookup)>,
+) -> Result<GsubLookups> {
+    let glyphs = |ligature: &Ligature| -> Vec<u16> {
+        ligature
+            .components
+            .iter()
+            .map(|name| ids[name.as_str()])
+            .collect()
+    };
+    for ligature in &manifest.ligatures {
+        if ligature.boundary == Boundary::Word
+            && let Some(name) = ligature
+                .components
+                .iter()
+                .find(|name| !word.contains(&ids[name.as_str()]))
+        {
+            return Err(invalid_manifest(format!(
+                "The word ligature {:?} has the component {name:?}, which is not a word glyph.",
+                ligature.components
+            )));
+        }
+    }
+    let by_feature = |boundary: Boundary| -> BTreeMap<Feature, Vec<&Ligature>> {
+        let mut features: BTreeMap<Feature, Vec<&Ligature>> = BTreeMap::new();
+        for ligature in &manifest.ligatures {
+            if ligature.boundary == boundary {
+                features.entry(ligature.feature).or_default().push(ligature);
+            }
+        }
+        features
+    };
+    let words = by_feature(Boundary::Word);
+    let plain = by_feature(Boundary::None);
+    let first_called = words.len() + plain.len() + alternates.len();
+    let contexts = words
+        .iter()
+        .enumerate()
+        .map(|(index, (feature, ligatures))| {
+            let called = (first_called + index) as u16;
+            let mut ordered: Vec<(Vec<u16>, &&Ligature)> = ligatures
+                .iter()
+                .map(|ligature| (glyphs(ligature), ligature))
+                .collect();
+            // A stable sort keeps the manifest order of equal keys.
+            ordered.sort_by_key(|(glyphs, _)| (glyphs[0], std::cmp::Reverse(glyphs.len())));
+            let rules = ordered
+                .into_iter()
+                .flat_map(|(glyphs, _)| {
+                    let input: Vec<BTreeSet<u16>> = glyphs
+                        .iter()
+                        .map(|glyph| BTreeSet::from([*glyph]))
+                        .collect();
+                    [
+                        ContextRule {
+                            backtrack: vec![word.clone()],
+                            input: input.clone(),
+                            ..ContextRule::default()
+                        },
+                        ContextRule {
+                            input: input.clone(),
+                            lookahead: vec![word.clone()],
+                            ..ContextRule::default()
+                        },
+                        ContextRule {
+                            input,
+                            records: vec![(0, called)],
+                            ..ContextRule::default()
+                        },
+                    ]
+                })
+                .collect();
+            (Some(feature.tag()), Lookup::Context(rules))
+        });
+    let lookups = contexts
+        .collect::<Vec<_>>()
+        .into_iter()
+        .chain(
+            plain
+                .iter()
+                .map(|(feature, ligatures)| (Some(feature.tag()), ligature_lookup(ligatures, ids))),
+        )
+        .chain(
+            alternates
+                .into_iter()
+                .map(|(tag, lookup)| (Some(tag), lookup)),
+        )
+        .chain(
+            words
+                .values()
+                .map(|ligatures| (None, ligature_lookup(ligatures, ids))),
+        )
+        .collect();
+    Ok(lookups)
+}
+
+/// The type 4 lookup of ligatures in manifest order (ADR 0045, 合字):
+/// by first glyph, longer components first, and equal lengths in manifest
+/// order.
+fn ligature_lookup(ligatures: &[&Ligature], ids: &BTreeMap<&str, u16>) -> Lookup {
+    let mut ligatures = ligatures.to_vec();
+    // Longer components first; a stable sort keeps the manifest order.
+    ligatures.sort_by_key(|ligature| std::cmp::Reverse(ligature.components.len()));
+    let mut sets: BTreeMap<u16, Vec<(Vec<u16>, u16)>> = BTreeMap::new();
+    for ligature in ligatures {
+        let glyphs: Vec<u16> = ligature
+            .components
+            .iter()
+            .map(|name| ids[name.as_str()])
+            .collect();
+        sets.entry(glyphs[0])
+            .or_default()
+            .push((glyphs[1..].to_vec(), ids[ligature.glyph.as_str()]));
+    }
+    Lookup::Ligature(sets)
 }
 
 /// The rules that the readback expects of a lookup.
@@ -508,21 +688,37 @@ fn built_rules(lookup: &Lookup) -> BuiltRules {
                 .collect(),
         ),
         Lookup::Multiple(_) => BuiltRules::Other(2),
-        Lookup::Context(_) => BuiltRules::Other(6),
+        Lookup::Context(rules) => BuiltRules::Contexts(
+            rules
+                .iter()
+                .map(|rule| BuiltContext {
+                    backtrack: rule.backtrack.clone(),
+                    input: rule.input.clone(),
+                    lookahead: rule.lookahead.clone(),
+                    records: rule.records.clone(),
+                })
+                .collect(),
+        ),
         Lookup::Reverse(_) => BuiltRules::Other(8),
     }
 }
 
 /// The built lookups of a `GSUB`, each registered under its feature in
 /// the default language systems of [`SCRIPTS`], and the layout that the
-/// readback expects of them (ADR 0045, GSUB の書き出し).
-fn gsub_layout(lookups: &[([u8; 4], Lookup)]) -> Result<(BuiltLayout, BuiltGsub)> {
+/// readback expects of them (ADR 0045, GSUB の書き出し). A lookup without
+/// a feature is not registered (ADR 0049).
+fn gsub_layout(
+    lookups: &[(Option<[u8; 4]>, Lookup)],
+    subtables: SubtableWriter,
+) -> Result<(BuiltLayout, BuiltGsub)> {
     let mut built = BuiltLayout::new();
     let mut registered: BTreeMap<[u8; 4], Vec<u16>> = BTreeMap::new();
     for (index, (tag, lookup)) in lookups.iter().enumerate() {
-        let parts = compose_emoji::lookup_subtables(lookup).map_err(layout_overflow)?;
-        built.push((parts, vec![*tag]));
-        registered.entry(*tag).or_default().push(index as u16);
+        let parts = subtables(lookup).map_err(layout_overflow)?;
+        built.push((parts, tag.iter().copied().collect()));
+        if let Some(tag) = tag {
+            registered.entry(*tag).or_default().push(index as u16);
+        }
     }
     let expected = BuiltGsub {
         scripts: SCRIPTS
@@ -546,6 +742,7 @@ fn check_output(
     sequences: &[compose_ttf::Sequence],
     advances: &[u16],
     layout: Option<&BuiltGsub>,
+    word_ligatures: fn(&BuiltGsub) -> WordLigatures,
 ) -> Result<()> {
     let read = |error: crate::font_data::FontError| invalid_output(error.to_string());
     let face = Face::new(bytes).map_err(read)?;
@@ -590,6 +787,15 @@ fn check_output(
     if actual.as_ref() != layout {
         return Err(invalid_output(
             "The output GSUB does not have the manifest's ligatures and alternates.",
+        ));
+    }
+    // ADR 0049, 出力の確かめ: each word ligature's three subtables and the
+    // ligatures of the lookup they call.
+    if let (Some(actual), Some(expected)) = (actual.as_ref(), layout)
+        && word_ligatures(actual) != read_word_ligatures(expected)
+    {
+        return Err(invalid_output(
+            "The output GSUB does not have the manifest's word ligatures.",
         ));
     }
     Ok(())
