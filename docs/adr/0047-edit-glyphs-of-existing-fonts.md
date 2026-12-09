@@ -1,6 +1,6 @@
 # ADR 0047: 既存のフォントの字形を編集する
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"受けるフォント","by":[],"kind":"note","note":"色を持つ SVG を monochrome = true 無しで受けない決まりは、足すときと同じく、[[replace]] で置き換えるときにも当てはめる。実装しないことの、色の表を持つフォントへの色の字形の追加を避けるためである (メンテナーの決定、2026-12-10)"}]
 
 ## 文脈
 
