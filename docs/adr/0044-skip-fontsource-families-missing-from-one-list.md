@@ -1,6 +1,6 @@
 # ADR 0044: Fontsource の二つの一覧の片方にだけあるファミリーを見送る
 
-Status: accepted
+Status: superseded [{"part":"二度の列挙での比べ方","by":["docs/adr/0048-skip-fontsource-families-that-change-during-sync.md"],"kind":"replace"},{"part":"I5","by":["docs/adr/0048-skip-fontsource-families-that-change-during-sync.md"],"kind":"replace"},{"part":"I2","by":["docs/adr/0048-skip-fontsource-families-that-change-during-sync.md"],"kind":"supplement"}]
 
 ## 文脈
 
