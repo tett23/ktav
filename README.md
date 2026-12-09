@@ -118,6 +118,7 @@ Rust clients can call `Library::compose_preflight` for the license report and `L
 
 On macOS and Linux, `ktav font build font.toml --to ./kotoba` builds a CFF OpenType font from glyphs drawn as SVG files, such as gaiji, icons, or the script of a constructed language.
 The TOML manifest names the family and version in `[font]`, maps each SVG file to a glyph name and an optional codepoint in `[[glyph]]`, and replaces sequences of glyphs with one glyph in `[[ligature]]`.
+It can also give characters variant glyphs: `[[variation_sequence]]` selects a glyph by a variation selector after the character, as in Ideographic Variation Sequences, and `[[alternate]]` switches a glyph with an OpenType feature (`salt`, `ss01` to `ss20`, or `cv01` to `cv99`), which also lists it under `aalt`.
 
 ```toml
 [font]
@@ -141,6 +142,15 @@ svg = "glyphs/ka.svg"
 [[ligature]]
 components = ["k", "a"]
 glyph = "ka"
+
+[[glyph]]
+name = "a.round"
+svg = "glyphs/a-round.svg"
+
+[[variation_sequence]]
+base = "U+0061"
+selector = "U+FE00"
+glyph = "a.round"
 ```
 
 The `viewBox` of each SVG spans the font's descender to ascender, so draw glyphs on the same canvas height.
@@ -148,7 +158,7 @@ Convert strokes, clipping, and even-odd fills to plain filled outlines in your d
 An SVG with more than one color, or with translucent fills, becomes a color glyph (`COLR` and `CPAL`); add `monochrome = true` to a glyph to keep only its outline.
 The command creates a new directory containing `font.otf` and `build.json`, which records the manifest and the SHA-256 of every input and of the font, and it validates the font before it writes anything.
 ktav does not check the license of the glyphs you drew; to use the font in a composite font, `ktav import` it with its license.
-Rust clients can call `glyphs::Manifest::from_path` and `glyphs::build`. See the [manifest and SVG rules](docs/adr/0045-build-fonts-from-svg.md).
+Rust clients can call `glyphs::Manifest::from_path` and `glyphs::build`. See the [manifest and SVG rules](docs/adr/0045-build-fonts-from-svg.md) and the [glyph variants](docs/adr/0046-add-glyph-variants.md).
 
 ## Inspect font files
 
