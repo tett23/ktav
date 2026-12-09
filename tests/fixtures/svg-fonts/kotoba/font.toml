@@ -1,0 +1,27 @@
+[font]
+family = "Kotoba"
+version = "1.000"
+units_per_em = 1000
+ascender = 880
+descender = -120
+copyright = "Copyright 2026 Example"
+license = "This Font Software is licensed under the SIL Open Font License, Version 1.1."
+license_url = "https://openfontlicense.org"
+
+[[glyph]]
+name = "k"
+svg = "glyphs/k.svg"
+codepoint = "U+006B"
+
+[[glyph]]
+name = "a"
+svg = "glyphs/a.svg"
+codepoint = "U+0061"
+
+[[glyph]]
+name = "ka"
+svg = "glyphs/ka.svg"
+
+[[ligature]]
+components = ["k", "a"]
+glyph = "ka"

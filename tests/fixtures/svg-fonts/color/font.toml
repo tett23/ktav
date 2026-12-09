@@ -1,0 +1,8 @@
+[font]
+family = "Kotoba Color"
+version = "1.000"
+
+[[glyph]]
+name = "heart"
+svg = "glyphs/two.svg"
+codepoint = "U+2665"

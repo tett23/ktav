@@ -118,6 +118,14 @@ enum Command {
 
 #[derive(Subcommand)]
 enum FontCommand {
+    /// Build a CFF OpenType font from SVG glyphs and a TOML manifest.
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    Build {
+        #[arg(value_name = "MANIFEST")]
+        manifest: PathBuf,
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+    },
     /// Show the metadata of each face.
     Inspect {
         #[command(flatten)]
@@ -849,6 +857,13 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
         (None, None) => unreachable!("clap requires FONT_ID or --file"),
     };
     match command {
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        FontCommand::Build { manifest, to } => {
+            let manifest = ktav_fonts::glyphs::Manifest::from_path(&manifest)?;
+            emit(json, &ktav_fonts::glyphs::build(&manifest, &to)?, |build| {
+                format!("Built {}", build.font.display())
+            })?;
+        }
         FontCommand::Inspect { target } => {
             emit(json, &probe::inspect(&load(target)?)?, display_inspection)?;
         }
