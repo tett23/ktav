@@ -118,6 +118,7 @@ Rust clients can call `Library::compose_preflight` for the license report and `L
 
 On macOS and Linux, `ktav font build font.toml --to ./kotoba` builds a CFF OpenType font from glyphs drawn as SVG files, such as gaiji, icons, or the script of a constructed language.
 The TOML manifest names the family and version in `[font]`, maps each SVG file to a glyph name and an optional codepoint in `[[glyph]]`, and replaces sequences of glyphs with one glyph in `[[ligature]]`.
+A ligature with `boundary = "word"` applies only to a whole word: the glyph before it and the glyph after it must each be a word separator (the space by default; set `word_separators` in `[font]`), a variant of one, or the end of the text, so that a glyph for a short word such as `an` does not appear inside `plan` or `answer`.
 It can also give characters variant glyphs: `[[variation_sequence]]` selects a glyph by a variation selector after the character, as in Ideographic Variation Sequences, and `[[alternate]]` switches a glyph with an OpenType feature (`salt`, `ss01` to `ss20`, or `cv01` to `cv99`), which also lists it under `aalt`.
 
 ```toml
@@ -144,6 +145,20 @@ components = ["k", "a"]
 glyph = "ka"
 
 [[glyph]]
+name = "n"
+svg = "glyphs/n.svg"
+codepoint = "U+006E"
+
+[[glyph]]
+name = "word_an"
+svg = "glyphs/word-an.svg"
+
+[[ligature]]
+components = ["a", "n"]
+glyph = "word_an"
+boundary = "word"
+
+[[glyph]]
 name = "a.round"
 svg = "glyphs/a-round.svg"
 
@@ -158,7 +173,7 @@ Convert strokes, clipping, and even-odd fills to plain filled outlines in your d
 An SVG with more than one color, or with translucent fills, becomes a color glyph (`COLR` and `CPAL`); add `monochrome = true` to a glyph to keep only its outline.
 The command creates a new directory containing `font.otf` and `build.json`, which records the manifest and the SHA-256 of every input and of the font, and it validates the font before it writes anything.
 ktav does not check the license of the glyphs you drew; to use the font in a composite font, `ktav import` it with its license.
-Rust clients can call `glyphs::Manifest::from_path` and `glyphs::build`. See the [manifest and SVG rules](docs/adr/0045-build-fonts-from-svg.md) and the [glyph variants](docs/adr/0046-add-glyph-variants.md).
+Rust clients can call `glyphs::Manifest::from_path` and `glyphs::build`. See the [manifest and SVG rules](docs/adr/0045-build-fonts-from-svg.md) the [glyph variants](docs/adr/0046-add-glyph-variants.md), and the [word-boundary ligatures](docs/adr/0049-apply-ligatures-only-at-word-boundaries.md).
 
 ## Edit glyphs of a font
 
