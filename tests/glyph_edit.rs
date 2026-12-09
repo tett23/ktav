@@ -822,7 +822,7 @@ fn adr0047_i10_replacing_a_component_of_an_sbix_composite_is_unsupported_source(
     // A glyph that no sbix glyph uses can be replaced.
     let text = manifest(
         "Kotoba Gaiji",
-        "[[replace]]\ntarget = \"U+0046\"\nsvg = \"square.svg\"\n",
+        "[[replace]]\ntarget = \"U+0048\"\nsvg = \"square.svg\"\n",
     );
     edited(&bytes, &text, &[("square.svg", square())]);
 }
@@ -1827,4 +1827,18 @@ fn adr0047_the_record_has_the_manifest_the_source_and_the_digests() {
         .unwrap(),
         LICENSE
     );
+}
+
+#[test]
+fn adr0047_i8_i10_a_reserved_word_in_the_source_subfamily_is_reserved_font_name() {
+    let mut face = Face::truetype();
+    face.typographic_subfamily = Some("Light".into());
+    let run = try_edit_with(
+        &face.bytes(),
+        &["Light"],
+        &manifest("Kotoba Gaiji", ""),
+        &[],
+    );
+    assert_eq!(run.result.as_ref().unwrap_err().code, "reserved_font_name");
+    assert!(!run.out().exists());
 }

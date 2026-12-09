@@ -1094,8 +1094,11 @@ fn checksum(data: &[u8]) -> u32 {
     })
 }
 
+/// The tag and bytes of each table.
+pub type Tables = Vec<([u8; 4], Vec<u8>)>;
+
 /// The sfnt version and the tables of a font.
-pub fn tables(bytes: &[u8]) -> ([u8; 4], Vec<([u8; 4], Vec<u8>)>) {
+pub fn tables(bytes: &[u8]) -> ([u8; 4], Tables) {
     (bytes[..4].try_into().unwrap(), layout_faces::unpack(bytes))
 }
 

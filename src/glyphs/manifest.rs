@@ -253,7 +253,7 @@ fn with_path(mut error: Error, path: &Path) -> Error {
     error
 }
 
-fn utf16_text(key: &str, value: Option<String>, limit: usize) -> Result<Option<String>> {
+pub(crate) fn utf16_text(key: &str, value: Option<String>, limit: usize) -> Result<Option<String>> {
     match value {
         Some(text) if !(1..=limit).contains(&text.encode_utf16().count()) => Err(invalid_manifest(
             format!("Use a {key} of 1 to {limit} UTF-16 code units."),
@@ -262,7 +262,7 @@ fn utf16_text(key: &str, value: Option<String>, limit: usize) -> Result<Option<S
     }
 }
 
-fn ranged(key: &str, value: i64, range: std::ops::RangeInclusive<i64>) -> Result<i64> {
+pub(crate) fn ranged(key: &str, value: i64, range: std::ops::RangeInclusive<i64>) -> Result<i64> {
     if range.contains(&value) {
         Ok(value)
     } else {
@@ -319,7 +319,7 @@ fn font(raw: RawFont) -> Result<Font> {
     })
 }
 
-fn version_is_valid(version: &str) -> bool {
+pub(crate) fn version_is_valid(version: &str) -> bool {
     let Some((integer, fraction)) = version.split_once('.') else {
         return false;
     };

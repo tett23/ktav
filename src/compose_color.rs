@@ -26,6 +26,66 @@ pub(crate) fn has_color_tables(font: &FontRef<'_>) -> bool {
     COLOR_TABLES.iter().any(|tag| font.has(tag))
 }
 
+/// The glyphs that a color glyph table has a record of (ADR 0047): the base
+/// glyphs of `COLR` versions 0 and 1, the glyph ranges of `SVG `, and the
+/// glyphs with data in a strike of `sbix` or `CBDT`.
+pub(crate) fn color_record_glyphs(font: &FontRef<'_>) -> Result<BTreeSet<u16>> {
+    let mut glyphs = BTreeSet::new();
+    if let Some(colr) = font.table_data(b"COLR") {
+        let version = word(colr, 0)?;
+        let base = long(colr, 4)? as usize;
+        if base != 0 {
+            for index in 0..usize::from(word(colr, 2)?) {
+                glyphs.insert(word(colr, base + index * 6)?);
+            }
+        }
+        if version >= 1 {
+            let list = long(colr, 14)? as usize;
+            if list != 0 {
+                for index in 0..long(colr, list)? as usize {
+                    glyphs.insert(word(colr, list + 4 + index * 6)?);
+                }
+            }
+        }
+    }
+    if let Some(svg) = font.table_data(b"SVG ") {
+        let list = long(svg, 2)? as usize;
+        for index in 0..usize::from(word(svg, list)?) {
+            let at = list + 2 + index * 12;
+            glyphs.extend(word(svg, at)?..=word(svg, at + 2)?);
+        }
+    }
+    if let Some(sbix) = font.table_data(b"sbix") {
+        let count = font.num_glyphs().map_err(read_error)? as usize;
+        for index in 0..long(sbix, 4)? as usize {
+            let strike = long(sbix, 8 + index * 4)? as usize;
+            for glyph in 0..count {
+                let at = strike + 4 + glyph * 4;
+                if long(sbix, at)? < long(sbix, at + 4)? {
+                    glyphs.insert(glyph as u16);
+                }
+            }
+        }
+    }
+    if let (Some(cblc), Some(cbdt)) = (font.table_data(b"CBLC"), font.table_data(b"CBDT")) {
+        for strike in read_cblc(cblc, cbdt)? {
+            glyphs.extend(strike.glyphs.keys());
+        }
+    }
+    Ok(glyphs)
+}
+
+/// The glyphs with an embedded bitmap of `EBLC` and `EBDT` (ADR 0047).
+pub(crate) fn bitmap_glyphs(font: &FontRef<'_>) -> Result<BTreeSet<u16>> {
+    let mut glyphs = BTreeSet::new();
+    if let (Some(eblc), Some(ebdt)) = (font.table_data(b"EBLC"), font.table_data(b"EBDT")) {
+        for strike in read_cblc(eblc, ebdt)? {
+            glyphs.extend(strike.glyphs.keys());
+        }
+    }
+    Ok(glyphs)
+}
+
 /// How the composer copies an output glyph of the color face.
 #[derive(Clone, Copy)]
 pub(crate) enum Placement<'a> {
