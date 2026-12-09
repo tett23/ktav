@@ -33,6 +33,8 @@ ktav includes a font only when every license document that applies to it is the 
 Set `GITHUB_TOKEN` to raise GitHub's API rate limit.
 `--all` also reads three distributions pinned in ktav by URL and SHA-256 (Adobe's Source Serif 4.005R, The League of Moveable Type's League Spartan 2.220 and Font Library's Bagnard), and fails without writing the ZIP if one of them cannot be downloaded or no longer has the pinned SHA-256.
 The output is large, and ktav writes each distribution to a temporary file next to the output ZIP while it verifies it.
+In a run on 2026-12-10, the output ZIP was 31.3 GB (29.2 GiB), and the output directory, including the temporary files, peaked at 31.3 GB, so leave at least 35 GB free on that disk.
+That run took about 5 hours 22 minutes and used up to 3.8 GB of memory.
 To rebuild the same catalog later, pass a previous output as `--inventory all-1.zip`: ktav downloads the files of every included entry recorded in its `upstream.json` again and fails if any of them changed; skipped entries stay skipped without a download.
 Select the `--all` output the same way with the SHA-256 that `catalog sync` prints.
 
