@@ -20,7 +20,7 @@ pub use variants::{Alternate, AlternateFeature, VariationSequence};
 use crate::compose_cff::{self, CffGlyph};
 use crate::compose_emoji::ContextRule;
 use crate::compose_emoji::{self, Lookup};
-use crate::compose_layout::{self, BuiltContext, BuiltGsub, BuiltLayout, BuiltRules};
+use crate::compose_layout::{self, BuiltContext, BuiltGsub, BuiltLayout, BuiltRules, KernPairs};
 use crate::compose_ttf;
 use crate::font_data::{Face, GlyphId};
 use crate::{Error, Result};
@@ -77,11 +77,19 @@ type GsubWriter = fn(&[[u8; 4]], &BuiltLayout) -> Result<Vec<u8>>;
 /// Writes the subtables of a lookup (ADR 0049 I9).
 type SubtableWriter = fn(&Lookup) -> Result<Vec<(u16, Vec<u8>)>>;
 
+/// Writes a `GPOS` of built lookups for the scripts (ADR 0050 I7).
+type GposWriter = fn(&[[u8; 4]], &BuiltLayout) -> Result<Vec<u8>>;
+
+/// Writes the PairPos subtables of the kern pairs (ADR 0050 I7).
+type KernWriter = fn(&KernPairs) -> Result<Vec<(u16, Vec<u8>)>>;
+
 struct Seams {
     write_gsub: GsubWriter,
     findings: fn(&[u8]) -> Vec<String>,
     lookup_subtables: SubtableWriter,
     word_ligatures: fn(&BuiltGsub) -> WordLigatures,
+    kern_subtables: KernWriter,
+    write_gpos: GposWriter,
 }
 
 impl Default for Seams {
@@ -91,6 +99,8 @@ impl Default for Seams {
             findings: validation_findings,
             lookup_subtables: compose_emoji::lookup_subtables,
             word_ligatures: read_word_ligatures,
+            kern_subtables: compose_layout::kern_subtables,
+            write_gpos: compose_layout::write_built_gpos,
         }
     }
 }

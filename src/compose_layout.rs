@@ -9,6 +9,8 @@
 mod edit;
 mod gsub;
 mod marks;
+#[cfg(test)]
+mod tests;
 
 pub(crate) use edit::{
     SystemFeatures, check_gsub, covered, edited_gsub, feature_params, gsub_view,
@@ -2768,6 +2770,21 @@ pub(crate) type BuiltLayout = Vec<(Vec<(u16, Vec<u8>)>, Vec<[u8; 4]>)>;
 /// default language system of each script (ADR 0045, GSUB の書き出し).
 pub(crate) fn write_built_gsub(scripts: &[[u8; 4]], lookups: &BuiltLayout) -> Result<Vec<u8>> {
     write_built(Table::Gsub, scripts, lookups)
+}
+
+/// Writes a `GPOS` of built lookups whose features are registered in the
+/// default language system of each script (ADR 0050, GPOS).
+pub(crate) fn write_built_gpos(scripts: &[[u8; 4]], lookups: &BuiltLayout) -> Result<Vec<u8>> {
+    write_built(Table::Gpos, scripts, lookups)
+}
+
+/// Kern pairs: for each left glyph, the right glyphs and the values added
+/// to the left glyph's advance (ADR 0050).
+pub(crate) type KernPairs = BTreeMap<u16, BTreeMap<u16, i16>>;
+
+/// Not implemented yet.
+pub(crate) fn kern_subtables(_pairs: &KernPairs) -> Result<Vec<(u16, Vec<u8>)>> {
+    Ok(Vec::new())
 }
 
 fn write_built(table: Table, scripts: &[[u8; 4]], lookups: &BuiltLayout) -> Result<Vec<u8>> {
