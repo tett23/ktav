@@ -16,8 +16,8 @@ pub(crate) struct CffGlyph {
     pub(crate) bounds: Option<[i16; 4]>,
 }
 
-#[derive(Clone, Copy)]
-enum Segment {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Segment {
     Move([f64; 2]),
     Line([f64; 2]),
     Cubic([[f64; 2]; 3]),
@@ -511,6 +511,11 @@ fn cff_glyph(path: Vec<Segment>) -> Result<CffGlyph> {
         path_bytes,
         bounds: bounds.font_bounds()?,
     })
+}
+
+/// Encodes an outline in font units, for fonts built from SVG (ADR 0045).
+pub(crate) fn glyph_from_segments(path: Vec<Segment>) -> Result<CffGlyph> {
+    cff_glyph(path)
 }
 
 fn two_thirds(from: [f64; 2], control: [f64; 2]) -> [f64; 2] {

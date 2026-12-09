@@ -19,6 +19,8 @@ pub mod compose_ttf;
 pub mod deflate;
 mod embedded_license;
 mod font_data;
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+pub mod glyphs;
 pub mod gzip;
 pub mod imports;
 mod library;

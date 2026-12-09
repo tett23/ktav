@@ -1714,3 +1714,22 @@ fn adr0031_tables_have_the_fixed_sizes() {
         Some(CharacterClass::Kanji)
     );
 }
+
+/// ADR 0045 I14: the SHA-256 of composite outputs with format 14 records,
+/// recorded with the U+FE0F writer before ADR 0045 replaced it.
+#[test]
+fn adr0045_i14_general_format_14_writer_keeps_composite_bytes() {
+    let faces = [
+        ("text", text_face(500, &TEXT_CHARACTERS)),
+        ("digits", text_face(700, &[0x30])),
+        ("emoji", Face::new(vec![0, 100], &[(0x1F600, 1)]).bytes()),
+    ];
+    let (defaults_only, _) = compose(&recipe(DIGITS6, "emoji = { font = \"emoji\" }\n"), &faces);
+    assert_eq!(
+        [sha256(&sequence_output()), sha256(&defaults_only)],
+        [
+            "ff8fc19855d10a6d4442f17a47cbd7db0b93960af5d623302ebd3c0221229a76",
+            "7b09f5a094cc733898a14281bbcf89b0535b0b3c86f5b836edb99b04d6deba16"
+        ]
+    );
+}

@@ -477,6 +477,19 @@ pub fn inspect(target: &Target) -> Result<Inspection> {
 }
 
 fn sofel_file(target: &Target) -> Result<FontInspection<'_>> {
+    // sofel's inspection also opens dfont (sofel root ADR 0194); `inspect`,
+    // `shape` and `render` keep taking only an sfnt or a collection
+    // (ADR 0033, ADR 0040).
+    let sfnt = target
+        .bytes
+        .get(..4)
+        .is_some_and(|tag| matches!(tag, [0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf"));
+    if !sfnt {
+        return Err(Error::new(
+            "invalid_font",
+            format!("{} is not a readable sfnt or collection.", target.source),
+        ));
+    }
     FontInspection::new(&target.bytes).map_err(|error| {
         Error::new(
             "invalid_font",

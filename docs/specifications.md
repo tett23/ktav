@@ -627,6 +627,72 @@ GlyphClassDef を持たない書体の区画では、出力の `GDEF` を作る�
 - 一つのスクリプトの新旧の二つのタグを、別々の構成フォントの `GSUB` が使う。
 - 一つの言語システムで、二つ以上の区画が `GSUB` の必須の機能を持つ。
 
+## SVG からフォントを作る
+
+macOS と Linux の `ktav font build MANIFEST --to DIR` は、SVG のファイルと、それらを文字に対応させる TOML のマニフェストから、CFF の輪郭を持つ OpenType のフォントを作る。
+Rust のライブラリでは、`glyphs::Manifest::from_path` でマニフェストを読み、`glyphs::build(&manifest, &dir)` で書く。
+`build` は、ktav の管理データを読まず、`Library` を使わない。
+出力先 `DIR` には、`font.otf` と、マニフェストの中身、各 SVG のファイルの SHA-256、`font.otf` の SHA-256 を記録する `build.json` を置く。
+[ADR 0045](adr/0045-build-fonts-from-svg.md)
+
+マニフェストは、`[font]`、`[[glyph]]`、`[[ligature]]` の三つの表を持ち、知らないキーは `invalid_manifest` の誤りにする。
+`[font]` の `family` (1 から 255 個の UTF-16 の符号単位) と `version` (`^[0-9]{1,5}\.[0-9]{1,5}$` に合い、整数の部分が 32767 以下) は必須である。
+`units_per_em` は 16 から 16384 で既定は 1000、`ascender` は 1 から 32767 で既定は `units_per_em` の 0.88 倍を丸めた値、`descender` は -32768 から 0 で既定は `ascender - units_per_em` である。
+`copyright`、`license`、`license_url` は任意で、どれも 1 から 8191 個の UTF-16 の符号単位であり、`license_url` は `http://` か `https://` で始まる。
+`[[glyph]]` は、`name`、`svg` (相対パスはマニフェストのディレクトリから解く)、任意の `codepoint` (`U+` に続く 4 から 6 桁の 16 進数)、任意の `advance` (0 から 32767)、任意の `monochrome` (既定は `false`) を持つ。
+字形の名前は、ASCII の英字、数字、`.`、`_` だけから成る 1 から 63 文字で、数字と `.` で始まらない。ただし `.notdef` は使え、`codepoint` を持てない。
+`[[ligature]]` は、2 個以上の字形の名前の列 `components`、置き換えた後の字形の名前 `glyph`、`liga`、`rlig`、`dlig` のどれかの `feature` (既定は `liga`) を持つ。
+
+出力の字形番号 0 は `.notdef` で、ほかの字形はマニフェストの順に 1 から並び、カラーグリフの層の字形はその後に並ぶ。
+マニフェストに `.notdef` が無ければ、送り幅が `units_per_em` の半分で、太さ `max(1, round(units_per_em / 20))` の枠の形の `.notdef` を作る。
+
+SVG のファイルは sofel-svg の `file::parse` で読み、[ADR 0045](adr/0045-build-fonts-from-svg.md) の表の要素と属性だけを受ける。
+受ける要素は、ルートの `svg` (`viewBox` が必須)、`g`、`defs`、`use`、`path`、`rect`、`circle`、`ellipse`、`polygon`、`polyline`、`linearGradient`、`radialGradient`、`stop` である。
+`fill-rule` は `nonzero` だけを、`stroke` は `none` だけを、`opacity` は `1` だけを受ける。
+`text`、`clipPath`、`mask`、`style` の要素、入れ子の `svg`、勾配の受け継ぎ (`href`)、`fr` などの範囲の外のものは、ファイルのパスと要素か属性の名前を示して `svg_unsupported` の誤りにする。
+`fill="none"` の図形、退化した図形 (幅か高さが 0 の `rect`、半径が 0 の `circle` と `ellipse`、点が一直線に並ぶ `path`、`polygon`、`polyline`)、`stop` を持たない勾配で塗る図形は落とす。
+ほかの図形で、輪郭の符号つき面積の和が 0 のものは、向きを決められないので `svg_unsupported` にする。
+
+SVG の点 `(x, y)` は、`viewBox` を `(minX, minY, width, height)`、`s = (ascender - descender) / height` として、フォントの点 `((x - minX) × s, descender + (minY + height - y) × s)` に換算する。
+`advance` を省いた字形の送り幅は、`width × s` を 0.5 を 0 から遠い方へ丸めた値である。
+換算した点は丸めずに CFF の 16.16 の固定小数点で書き、二次の曲線は三次の曲線に直す。
+点の座標が -32768 から 32767 に、隣り合う点の差が -32768 以上 32768 未満に、送り幅や外接の箱から求めた値が `int16` に収まらなければ、`coordinate_out_of_range` の誤りにする。
+単色の字形は、図形ごとに符号つき面積の和が正になるよう輪郭の向きをそろえてから、すべての図形の輪郭を一つにまとめる。
+
+出力は、`CFF `、`OS/2` (版 4)、`VORG`、`cmap`、`head`、`hhea`、`hmtx`、`maxp` (版 0.5)、`name`、`post` (版 3)、`vhea` (版 1.1)、`vmtx` を持つ。
+`cmap` は、(3, 1) の format 4 に基本多言語面の符号位置を小さい順に 65535 バイトに収まる分だけ、(3, 10) の format 12 にすべての対応を持つ。
+`[[ligature]]` があれば、機能ごとに型 4 の lookup を `rlig`、`liga`、`dlig` の順に作り、用字系 `DFLT` と `latn` の既定の言語に登録した `GSUB` を、合成フォントと同じ `write_layout` で書く。
+一つの lookup の中では、先頭の字形が同じ合字を `components` の長い順に並べ、同じ長さはマニフェストの順に並べる。
+塗りがすべて同じ単色か、すべて `currentColor` で、実効の不透明度がすべて 1 の字形と、`monochrome = true` の字形は単色の字形になる。
+ほかの字形は、図形ごとに層の字形 `<name>.layer<n>` を作り、`COLR` の版 1 の `PaintColrLayers` で文書の順に重ねるカラーグリフにして、色を `CPAL` に書く。
+勾配は `PaintLinearGradient` と `PaintRadialGradient` にし、写像が相似でない円形の勾配は `PaintTransform` で包む。
+
+公開の前に、出力を読み直して字形の数、cmap、送り幅、GSUB の合字がマニフェストと合うかを確かめ、`sofel_validate::validate` で検証する。
+合わないか、指摘が一つでもあれば、公開せずに `invalid_output` の誤りにする。
+書き出しは、一時ディレクトリに作ってから `renameat` の `NOREPLACE` で公開する。
+誤りのコードは次のとおりで、どの誤りでも出力先に何も作らない。
+
+| コード | 起きるとき |
+| --- | --- |
+| `invalid_manifest` | TOML として読めない、知らないキーがある、値が範囲の外にある、必須のキーが無い、字形の名前か層の字形の名前が規則に合わない、`.notdef` が `codepoint` を持つ |
+| `duplicate_glyph_name` | 字形の名前が重なる (層の字形の名前を含む) |
+| `duplicate_codepoint` | 二つの字形が同じ符号位置を持つ |
+| `unknown_glyph` | 合字が無い字形の名前を指す |
+| `duplicate_ligature` | `components` が同じ合字が二つある |
+| `svg_unreadable` | SVG のファイルか XML を読めない。`viewBox` が無いか、幅か高さが正でない |
+| `svg_unsupported` | 範囲の外の要素や属性の値がある、勾配の写像が特異である、符号つき面積の和が 0 の図形がある |
+| `coordinate_out_of_range` | 換算した値が範囲に収まらない |
+| `too_many_glyphs` | 層を含めた字形の数が 65535 を超える |
+| `too_many_layers` | 一つのカラーグリフの層が 255 個を超える |
+| `layout_overflow` | `GSUB` が `write_layout` のオフセットと大きさに収まらない |
+| `invalid_output` | 読み直した出力がマニフェストと合わないか、`sofel_validate::validate` が指摘を返す |
+| `destination_exists` | 出力先がすでにある |
+
+ktav は、生成したフォントのライセンスを確かめず、`license` と `license_url` を書いたとおりに名前の表に書く。
+生成したフォントを合成フォントの構成フォントに使うには、`ktav import` で取り込み、ライセンスの文書を添える。
+
+合成フォントの `cmap` の format 14 も、この節の一般の format 14 の書き手で書き、出力のバイト列は前と変わらない。
+
 ## フォントファイルを調べる
 
 `ktav font` の四つのコマンドは、一つのフォントファイルの中身を調べる。
