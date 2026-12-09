@@ -160,6 +160,36 @@ The command creates a new directory containing `font.otf` and `build.json`, whic
 ktav does not check the license of the glyphs you drew; to use the font in a composite font, `ktav import` it with its license.
 Rust clients can call `glyphs::Manifest::from_path` and `glyphs::build`. See the [manifest and SVG rules](docs/adr/0045-build-fonts-from-svg.md) and the [glyph variants](docs/adr/0046-add-glyph-variants.md).
 
+## Edit glyphs of a font
+
+On macOS and Linux, `ktav font edit edit.toml --to ./gaiji` makes a new font from a managed OFL 1.1 or MIT font with some glyphs edited, so that gaiji match the body text font.
+The manifest names the source font by the font ID that `ktav search` shows in `[source]`, and the new family in `[font]`.
+`[[replace]]` replaces the outline of a glyph with an SVG, `[[glyph]]` adds a glyph, `[[metrics]]` changes an advance or a left side bearing, and `[[unmap]]` removes a character from the cmap; `[[variation_sequence]]` and `[[alternate]]` add glyph variants as in `ktav font build`.
+A glyph is referred to as `U+8FBB` (the glyph of that character in the source), `gid:42` (a source glyph id), or the `name` of a `[[glyph]]`.
+
+```toml
+[source]
+font = "catalog:<hexadecimal SHA-256>"
+
+[font]
+family = "Kotoba Mincho Gaiji"
+
+[[replace]]
+target = "U+8FBB"
+svg = "glyphs/tsuji.svg"
+
+[[glyph]]
+name = "gaiji_001"
+svg = "glyphs/gaiji_001.svg"
+codepoint = "U+E000"
+```
+
+The `viewBox` of each SVG spans the source's typographic descender to ascender, which is the em box of a Japanese font.
+The glyph ids of the source stay as they are, and `glyf` glyphs that the edit does not touch are copied byte for byte; a CFF font is written again without hints.
+ktav checks the license as it does for a composite font, refuses a family that uses a Reserved Font Name, and validates the font before it writes anything.
+The command creates a new directory containing `font.ttf` or `font.otf`, `edit.json` with the manifest and the SHA-256 of every input and of the font, and `notices/` with the source's license.
+Rust clients can call `glyphs::edit::EditManifest::from_path` and `Library::edit_font`. See the [edit rules](docs/adr/0047-edit-glyphs-of-existing-fonts.md).
+
 ## Inspect font files
 
 The `ktav font` commands examine one font file: its metadata, its validation findings, how it shapes text, and how it renders.

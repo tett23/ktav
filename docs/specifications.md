@@ -724,6 +724,150 @@ ktav は、生成したフォントのライセンスを確かめず、`license`
 
 合成フォントの `cmap` の format 14 も、この節の一般の format 14 の書き手で書き、出力のバイト列は前と変わらない。
 
+## 既存のフォントを編集する
+
+macOS と Linux の `ktav font edit MANIFEST --to DIR` は、ktav の管理データにあるフォントを元に、字形を編集したフォントを作る。
+Rust のライブラリでは、`glyphs::edit::EditManifest::from_path` でマニフェストを読み、`Library::edit_preflight(&edit)` がライセンスを確かめ、`Library::edit_font(&edit, &dir)` が書く。
+編集は、字形の輪郭の置き換え、字形の追加、メトリクスの変更、文字の対応の削除、異体字の追加の五つである。
+[ADR 0047](adr/0047-edit-glyphs-of-existing-fonts.md)
+
+### マニフェスト
+
+マニフェストは、`[source]`、`[font]`、`[[replace]]`、`[[glyph]]`、`[[metrics]]`、`[[unmap]]`、`[[variation_sequence]]`、`[[alternate]]` の表を持つ。
+どの表でも、知らないキー、範囲の外の値、必須のキーが無いことは `invalid_manifest` の誤りにする。
+キーは次のとおりである。
+
+| 表 | キー |
+| --- | --- |
+| `[source]` | `font` (必須): 元のフォントのフォント ID。フェイスは記録したフェイスを使う |
+| `[font]` | `family` (必須、1 から 255 個の UTF-16 の符号単位)、`version` (任意、「SVG からフォントを作る」の `version` と同じ範囲)、`ascender` (任意、1 から 32767、既定は元の `sTypoAscender`)、`descender` (任意、-32768 から 0、既定は元の `sTypoDescender`) |
+| `[[replace]]` | `target` (必須、`U+` か `gid:` の形だけ)、`svg` (必須)、`advance` (任意、既定は元の送り幅)、`monochrome` (任意、既定は `false`) |
+| `[[glyph]]` | `name` (必須、「SVG からフォントを作る」の字形の名前の規則に従い、`.notdef` は使えない)、`svg` (必須)、`codepoint` (任意)、`advance` (任意、既定は `viewBox` の幅に「SVG からフォントを作る」の換算の倍率 `s` を掛けて丸めた値)、`monochrome` (任意) |
+| `[[metrics]]` | `target` (必須)、`advance` (任意)、`left_side_bearing` (任意、-32768 から 32767)。`advance` と `left_side_bearing` の少なくとも一つが要る |
+| `[[unmap]]` | `codepoint` (必須) |
+
+送り幅は、`CFF ` のフォントでは 0 から 32767、`glyf` のフォントでは 0 から 65535 である。
+著作権の表示とライセンスは編集できず、元の名前 ID 0、13、14 を残す。
+`[[variation_sequence]]` と `[[alternate]]` のキーは、「SVG からフォントを作る」と同じである ([ADR 0046](adr/0046-add-glyph-variants.md))。
+
+字形の参照は三つの形を持つ。
+`U+` に続く 4 から 6 桁の 16 進数は、元の cmap でその文字に対応する字形を指す。
+`gid:` に続く 10 進数は、元のフォントの字形番号を指す。
+それ以外は、マニフェストの `[[glyph]]` の `name` を指す。
+`[[metrics]]` の `target` と、異体字の `glyph` と `alternate` はこの三つの形を受け、`[[replace]]` の `target` は前の二つだけを受ける。
+元の cmap に無い文字、元の字形の数以上の番号、無い名前は `unknown_glyph` の誤りにする。
+
+### 編集の決まり
+
+`[[replace]]` は字形番号を変えずに輪郭を置き換え、`[[glyph]]` は元の字形の後にマニフェストの順に字形を足す。
+カラーグリフの層の字形は、足した字形の後に並ぶ。
+`[[metrics]]` の `advance` は送り幅だけを変え、`left_side_bearing` は輪郭を横に動かして、外接の箱の左端をその値にする。
+同じ字形に `[[replace]]` と `[[metrics]]` があれば、置き換えの後にメトリクスを変える。
+`[[unmap]]` は cmap からその文字の対応と、その文字を基底とする異体字シーケンスを消し、字形は消さない。
+
+次の入力は誤りにする。
+
+- 同じ字形を二つの `[[replace]]` か二つの `[[metrics]]` が指すか、同じ文字を二つの `[[unmap]]` が指す: `duplicate_edit`。
+- `[[unmap]]` の文字が元の cmap に無い: `not_mapped`。
+- `[[glyph]]` の `codepoint` が、`[[unmap]]` で消していない元の cmap の文字である: `duplicate_codepoint`。
+- 輪郭の空の字形か、`glyf` のフォントの複合の字形に `left_side_bearing` を指す: `invalid_manifest`。
+
+`glyf` のフォントでは、編集する字形を部品として直接か間接に指す複合の字形も形が変わる。
+そのような複合の字形は、字形の頭の外接の箱だけを書き直し、ほかのバイト列を写す。
+`hmtx` の左のサイドベアリングは外接の箱の左端との差を、`vmtx` の上のサイドベアリングは外接の箱の上端との和を、元と同じに保つ。
+部品の記録の旗 `USE_MY_METRICS` (その部品の送り幅を複合の字形の送り幅にする旗) を持つ部品の送り幅が変われば、その複合の字形の送り幅も同じ値にする。
+`glyf` のフォントで動かした単純な字形は、命令を落とす。
+
+SVG の座標は、「SVG からフォントを作る」の式で、`ascender` と `descender` に `[font]` の値か元の `sTypoAscender` と `sTypoDescender` を使って換算する。
+置き換えた字形と足した字形に `vmtx` があれば、縦の送りは `ascender - descender`、上のサイドベアリングは `ascender` から字形の上端を引いた値にし、元に `VORG` があれば縦の原点を `ascender` にする。
+元の `OS/2` と `hhea` の縦のメトリクスは変えない。
+
+### 受けるフォント
+
+元のフォントは、`glyf` か `CFF ` の輪郭を持つ sfnt である。
+次のフォントと編集は、`unsupported_source` の誤りにする。
+
+- `CFF2` か `fvar` を持つ。
+- cmap に Unicode の部分表 ((3, 10)、(0, 4)、(0, 6)、(3, 1)、(0, 3)) が無い。
+- `OS/2` が無い。
+- `sTypoAscender` が 0 以下か `sTypoDescender` が正で、`[font]` が `ascender` と `descender` の両方を持たない。
+- `sbix` を持つフォントに字形を足す。
+- 元の `GSUB` を合成フォントの `read_layout` で読めない (`FeatureVariations` を持つ表など)。
+- 置き換えかメトリクスの変更の対象の字形か、それを部品として指す複合の字形が、`COLR`、`SVG `、`sbix`、`CBDT` に載るか、`EBDT` と `EBLC` のビットマップを持つ。
+- 部品の位置を点の番号の組で決める複合の字形が、編集する字形を部品として指す。
+- 色を持つ SVG を `monochrome = true` 無しで、色の表を持つフォントに足すか置き換える。
+- 元のフェイスの `sofel_validate::validate` の指摘に、重大度が `error` のものがある。
+- `CFF ` のフォントで、編集しない字形を読めないか、その送り幅が 32767 を超える。
+
+### 出力の形
+
+出力の輪郭の形は元と同じである。
+`glyf` のフォントは `font.ttf` に書き、編集の届かない字形のデータは命令を含めてそのまま写す。
+SVG の三次の曲線は、fontTools `cu2qu` の手順を移植した近似で二次の曲線にし、許容の誤差は `units_per_em` の 1000 分の 1、区間の数の上限は 100 である。
+近似した点は 0.5 を 0 から遠い方へ丸め、`int16` に収まらなければ `coordinate_out_of_range`、100 区間で近似できなければ `approximation_failed` の誤りにする。
+`CFF ` のフォントは `font.otf` に書き、全字形を合成フォントと同じ `cff_table` で書き直すので、ヒント、サブルーチン、ROS、CID、字形の名前、`Notice` と `Copyright`、複数の FD、Private DICT の値は失われる。
+
+書き直す表は次のとおりである。
+
+| 表 | 書き直すこと |
+| --- | --- |
+| `glyf` と `loca`、または `CFF ` | 編集した字形と足した字形の輪郭と、複合の字形の外接の箱。`loca` は短い形に収まらなければ長い形にする |
+| `hmtx`、`hhea` | すべての字形の送り幅と左のサイドベアリングの組と、`hhea` の `advanceWidthMax`、`minLeftSideBearing`、`minRightSideBearing`、`xMaxExtent`、`numberOfHMetrics` |
+| `vmtx`、`vhea`、`VORG` | 元にあれば、上の決まりのとおりの縦の送りと上のサイドベアリングと縦の原点。`vmtx` はすべての字形に組を書き、`vhea` は `advanceHeightMax`、`minTopSideBearing`、`minBottomSideBearing`、`yMaxExtent`、`numOfLongVerMetrics` を求め直す |
+| `cmap` | 元の Unicode の対応に編集を合わせ、「SVG からフォントを作る」と同じ format 4、12、14 で書く。format 14 は元かマニフェストが異体字シーケンスを持つときだけ書く |
+| `maxp` | `glyf` のフォントは版 1.0 で字形の数と点や部品の最大を求め直し、命令の値を写す。`CFF ` のフォントは版 0.5 |
+| `head` | 全字形の外接の箱、`indexToLocFormat`、`checkSumAdjustment`、`version` があれば `fontRevision` |
+| `OS/2` | `xAvgCharWidth`、`usFirstCharIndex`、`usLastCharIndex`、`ulUnicodeRange1` から `4`、`usWinAscent`、`usWinDescent`、版 2 以上の `usMaxContext` |
+| `name` | 後の「名前」のとおり |
+| `post` | 版 1 と 2 で字形を足せば、版 2 にして足した字形の名前を後に足す。ほかの版は写す |
+| `GSUB` | `[[alternate]]` があるときだけ、後の「異体字」のとおり |
+| `COLR`、`CPAL` | 色の表を持たないフォントにカラーグリフを足すときだけ |
+
+`hdmx`、`LTSH`、`VDMX`、`DSIG` は出力に含めず、ほかの表はそのまま写す。
+`post` の版 2 で、足した字形の名前か層の字形の名前が元の字形の名前と重なれば (版 1 では標準の 258 個の名前と重なれば)、`duplicate_glyph_name` の誤りにする。
+層を含めた字形の数が 65535 を超えれば、`too_many_glyphs` の誤りにする。
+
+### 名前
+
+サブファミリーは、元の名前 ID 17 の (3, 1, 0x409) の記録、無ければ名前 ID 2 の同じ記録、それも無ければ `Regular` である。
+`Regular`、`Italic`、`Bold`、`Bold Italic` のサブファミリーでは、名前 ID 1 は `family`、2 はサブファミリー、4 は `family` (`Regular` のとき) か `family` と空白とサブファミリーであり、名前 ID 16 と 17 を消す。
+ほかのサブファミリーでは、末尾の型 (`Bold Italic`、`Italic`、`Bold`) を除いた残りを `family` の後に付けて名前 ID 1 にし、名前 ID 2 を末尾の型 (無ければ `Regular`)、4 を `family` と空白とサブファミリー、16 を `family`、17 をサブファミリーにする。
+名前 ID 3 は `<version>;<PostScript 名>` で、`<version>` は `[font]` の `version` か、元の `fontRevision` を小数点以下 3 桁で書いたものである。
+名前 ID 5 は `version` があれば `Version <version>` にし、無ければ元の記録を残す。
+名前 ID 18、20、21、25 は消す。
+PostScript 名 (名前 ID 6) は、空白を除いた `family` と `-` と空白を除いたサブファミリーをつないだもので、ASCII の英字と数字と `-` のほかの文字を含むか 63 文字を超えれば、`Ktav-` に `<family>-<サブファミリー>` の SHA-256 の先頭 24 桁をつないだものにする。
+書き直す名前 ID の記録はすべてのプラットフォームと言語から消し、(3, 1, 0x409) に書き、元にプラットフォーム 1 の記録があれば、Mac Roman で表せる値を (1, 0, 0) にも書く。
+
+### 異体字
+
+元の format 14 の異体字シーケンスは残し、マニフェストの `[[variation_sequence]]` が同じ `base` と `selector` の組を持てば、マニフェストの字形で置き換える。
+`base` は、元の対応と編集を合わせた出力の cmap に載らなければ `base_not_mapped` の誤りにする。
+
+`[[alternate]]` があれば、元の `GSUB` を `read_layout` で読み、元の lookup をそのままの番号で書き、その後に [ADR 0046](adr/0046-add-glyph-variants.md) の lookup を足して、合成フォントの `write_layout` で書く。
+足した機能は、元のすべての用字系のすべての言語 (既定の言語を含む) に登録し、同じタグの機能があればその lookup の後に加える。
+元が `GSUB` を持たなければ、`DFLT` と `latn` の既定の言語に登録する。
+`write_layout` は機能の `FeatureParams` を書かないので、`FeatureParams` を持っていた機能のタグを `edit.json` の `dropped_feature_params` に記録する。
+元の `GSUB` で、`feature` と同じタグの機能か `aalt` の機能が `glyph` を覆えば、`alternate_conflict` の誤りにする。
+機能が字形を覆うとは、その機能が指す lookup のサブテーブル (拡張の lookup の中と、型 5、6、8 を含む) の最初の入力の Coverage がその字形番号を含むことをいう。
+
+### ライセンスと書き出し
+
+書き出しの前に、合成フォントの構成フォントと同じ確かめ (`font_changed`、`fsType`、ライセンスの文書、ライセンスが確かめ済みの OFL 1.1 か MIT であること、OFL の予約名と `family` の語の重なり) を行う。
+ktav は OS のフォントを編集しない。
+問題が一つでもあれば、書き出さずに `edit_preflight_failed` の誤りを返し、問題のコード (`rfn_unverified`、`reserved_font_name` など) を文言に添える。
+`[source]` の `font` が管理データに無ければ `missing_font_source` の誤りにする。
+書き出した後も、出力の名前 ID 1、3、4、6、16、18、20、21、25 を予約名と照らし、重なれば `reserved_font_name` の誤りにする。
+
+公開の前に、出力を読み直して、字形の数、cmap、異体字シーケンス、送り幅、編集しない `glyf` の字形のバイト列、`GPOS` と `GDEF`、`GSUB` の元の lookup と足した lookup と登録を確かめる。
+さらに出力を `sofel_validate::validate` で検証し、重大度が `error` の指摘か、テーブルと種類の組が元のフェイスの指摘に無い `warning` の指摘があれば、`invalid_output` の誤りにする。
+`GSUB` が `write_layout` に収まらなければ `layout_overflow` の誤りにする。
+
+出力先には、`font.ttf` か `font.otf`、`edit.json`、`notices/` を置く。
+`edit.json` は、マニフェスト、元のフォントの ID と SHA-256 とフェイスの番号、各 SVG の SHA-256、出力の SHA-256、ライセンスの確かめの結果、`dropped_feature_params` を持つ。
+`notices/` には元のフォントのライセンスの文書を置く。
+書き出しは、一時ディレクトリに作ってから `renameat` の `NOREPLACE` で公開し、どの誤りでも出力先に何も作らない。
+「SVG からフォントを作る」の誤りのコード (`svg_unreadable`、`svg_unsupported`、`too_many_layers`、`duplicate_variation_sequence`、`duplicate_alternate` など) も同じ意味で使う。
+
 ## フォントファイルを調べる
 
 `ktav font` の四つのコマンドは、一つのフォントファイルの中身を調べる。
