@@ -1,6 +1,6 @@
 # ADR 0047: 既存のフォントの字形を編集する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

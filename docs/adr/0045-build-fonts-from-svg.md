@@ -1,6 +1,6 @@
 # ADR 0045: SVG の字形からフォントを作る
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
