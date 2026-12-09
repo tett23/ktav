@@ -1,6 +1,6 @@
 # ADR 0049: 語の境界でだけ当てる合字
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

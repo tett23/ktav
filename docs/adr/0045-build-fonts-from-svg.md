@@ -1,6 +1,6 @@
 # ADR 0045: SVG の字形からフォントを作る
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"入力の形","by":["docs/adr/0049-apply-ligatures-only-at-word-boundaries.md"],"kind":"supplement"},{"part":"合字","by":["docs/adr/0049-apply-ligatures-only-at-word-boundaries.md"],"kind":"supplement"},{"part":"GSUB の書き出し","by":["docs/adr/0049-apply-ligatures-only-at-word-boundaries.md"],"kind":"supplement"},{"part":"書き出しと記録","by":["docs/adr/0049-apply-ligatures-only-at-word-boundaries.md"],"kind":"supplement"},{"part":"誤り","by":["docs/adr/0049-apply-ligatures-only-at-word-boundaries.md"],"kind":"supplement"},{"part":"実装しないこと","by":["docs/adr/0049-apply-ligatures-only-at-word-boundaries.md"],"kind":"supplement"},{"part":"入力の形","by":["docs/adr/0050-kern-pairs-in-svg-built-fonts.md"],"kind":"supplement"},{"part":"出力の形","by":["docs/adr/0050-kern-pairs-in-svg-built-fonts.md"],"kind":"supplement"},{"part":"OS/2 の値","by":["docs/adr/0050-kern-pairs-in-svg-built-fonts.md"],"kind":"supplement"},{"part":"書き出しと記録","by":["docs/adr/0050-kern-pairs-in-svg-built-fonts.md"],"kind":"supplement"},{"part":"誤り","by":["docs/adr/0050-kern-pairs-in-svg-built-fonts.md"],"kind":"supplement"},{"part":"実装しないこと","by":["docs/adr/0050-kern-pairs-in-svg-built-fonts.md"],"kind":"supplement"}]
 
 ## 文脈
 

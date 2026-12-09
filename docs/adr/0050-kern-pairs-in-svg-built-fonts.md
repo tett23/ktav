@@ -1,6 +1,6 @@
 # ADR 0050: SVG から作るフォントのカーニング
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
