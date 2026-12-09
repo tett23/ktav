@@ -1,6 +1,6 @@
 # ADR 0017: 配布元の全件一覧から同期する
 
-Status: superseded-pending [{"part":"二度の列挙で比べるもの","by":["docs/adr/0044-skip-fontsource-families-missing-from-one-list.md"],"kind":"supplement"},{"part":"配布元ごとの列挙","by":["docs/adr/0044-skip-fontsource-families-missing-from-one-list.md"],"kind":"supplement"}]
+Status: superseded-pending [{"part":"二度の列挙で比べるもの","by":["docs/adr/0044-skip-fontsource-families-missing-from-one-list.md"],"kind":"supplement"},{"part":"配布元ごとの列挙","by":["docs/adr/0044-skip-fontsource-families-missing-from-one-list.md"],"kind":"supplement"},{"part":"I3","by":["docs/adr/0048-skip-fontsource-families-that-change-during-sync.md"],"kind":"replace"},{"part":"一覧の取得と記録","by":["docs/adr/0048-skip-fontsource-families-that-change-during-sync.md"],"kind":"replace"}]
 
 ## 文脈
 
