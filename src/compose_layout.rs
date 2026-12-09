@@ -2810,9 +2810,20 @@ fn write_built(table: Table, scripts: &[[u8; 4]], lookups: &BuiltLayout) -> Resu
 /// components and the ligature.
 pub(crate) type LigatureRules = Vec<(u16, Vec<u16>, u16)>;
 
+/// A chained rule as the readback compares it: the glyphs of each
+/// backtrack (closest first), input and lookahead position, and the lookup
+/// records (sequence index, lookup index).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BuiltContext {
+    pub(crate) backtrack: Vec<BTreeSet<u16>>,
+    pub(crate) input: Vec<BTreeSet<u16>>,
+    pub(crate) lookahead: Vec<BTreeSet<u16>>,
+    pub(crate) records: Vec<(u16, u16)>,
+}
+
 /// The rules of a lookup of a font built from SVG, in subtable order, as
-/// the readback of ADR 0045 and ADR 0046 compares them.
-#[derive(Debug, PartialEq, Eq)]
+/// the readback of ADR 0045, ADR 0046 and ADR 0049 compares them.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BuiltRules {
     /// Single substitutions (type 1): the glyph and its substitute.
     Singles(Vec<(u16, u16)>),
@@ -2820,6 +2831,9 @@ pub(crate) enum BuiltRules {
     Alternates(Vec<(u16, Vec<u16>)>),
     /// Ligature substitutions (type 4).
     Ligatures(LigatureRules),
+    /// Chained context substitutions (type 6) whose positions list their
+    /// glyphs (ADR 0049).
+    Contexts(Vec<BuiltContext>),
     /// A lookup of another type.
     Other(u16),
 }
@@ -2886,9 +2900,40 @@ pub(crate) fn read_built_gsub(font: &FontRef<'_>) -> Result<Option<BuiltGsub>> {
                         })
                         .collect(),
                 ),
+                6 => built_contexts(&lookup.subtables)
+                    .map_or(BuiltRules::Other(6), BuiltRules::Contexts),
                 kind => BuiltRules::Other(kind),
             }
         })
         .collect();
     Ok(Some(BuiltGsub { scripts, lookups }))
+}
+
+/// The chained rules of type 6 subtables, or `None` when a position is a
+/// complement of glyphs (a class 0 of format 2) rather than a glyph list.
+fn built_contexts(subtables: &[SourceSubtable]) -> Option<Vec<BuiltContext>> {
+    let glyphs = |positions: &[Members]| -> Option<Vec<BTreeSet<u16>>> {
+        positions
+            .iter()
+            .map(|members| match members {
+                Members::Only(glyphs) => Some(glyphs.clone()),
+                Members::Except(_) => None,
+            })
+            .collect()
+    };
+    let mut contexts = Vec::new();
+    for subtable in subtables {
+        let SourceSubtable::Context(rules) = subtable else {
+            return None;
+        };
+        for rule in rules {
+            contexts.push(BuiltContext {
+                backtrack: glyphs(&rule.backtrack)?,
+                input: glyphs(&rule.input)?,
+                lookahead: glyphs(&rule.lookahead)?,
+                records: rule.records.clone(),
+            });
+        }
+    }
+    Some(contexts)
 }

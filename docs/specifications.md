@@ -641,7 +641,11 @@ Rust のライブラリでは、`glyphs::Manifest::from_path` でマニフェス
 `copyright`、`license`、`license_url` は任意で、どれも 1 から 8191 個の UTF-16 の符号単位であり、`license_url` は `http://` か `https://` で始まる。
 `[[glyph]]` は、`name`、`svg` (相対パスはマニフェストのディレクトリから解く)、任意の `codepoint` (`U+` に続く 4 から 6 桁の 16 進数)、任意の `advance` (0 から 32767)、任意の `monochrome` (既定は `false`) を持つ。
 字形の名前は、ASCII の英字、数字、`.`、`_` だけから成る 1 から 63 文字で、数字と `.` で始まらない。ただし `.notdef` は使え、`codepoint` を持てない。
-`[[ligature]]` は、2 個以上の字形の名前の列 `components`、置き換えた後の字形の名前 `glyph`、`liga`、`rlig`、`dlig` のどれかの `feature` (既定は `liga`) を持つ。
+`[[ligature]]` は、2 個以上の字形の名前の列 `components`、置き換えた後の字形の名前 `glyph`、`liga`、`rlig`、`dlig` のどれかの `feature` (既定は `liga`)、`none` か `word` の `boundary` (既定は `none`) を持つ。
+`boundary = "none"` の合字はどこでも当たり、`boundary = "word"` の合字 (語の合字) は語の境界でだけ当たる。
+`[font]` の任意の `word_separators` は、語の区切りの文字の列で、既定は `["U+0020"]` である。
+各要素は `codepoint` と同じ形で書き、列の中で一意でなければならない。空の列でもよく、対応する字形の無い文字を含んでもよい。
+[ADR 0049](adr/0049-apply-ligatures-only-at-word-boundaries.md)
 
 異体字は、`[[variation_sequence]]` と `[[alternate]]` の二つの表で書く。
 [ADR 0046](adr/0046-add-glyph-variants.md)
@@ -679,6 +683,37 @@ SVG の点 `(x, y)` は、`viewBox` を `(minX, minY, width, height)`、`s = (as
 `cmap` は、(3, 1) の format 4 に基本多言語面の符号位置を小さい順に 65535 バイトに収まる分だけ、(3, 10) の format 12 にすべての対応を持つ。
 `[[ligature]]` があれば、機能ごとに型 4 の lookup を `rlig`、`liga`、`dlig` の順に作り、用字系 `DFLT` と `latn` の既定の言語に登録した `GSUB` を、合成フォントと同じ `write_layout` で書く。
 一つの lookup の中では、先頭の字形が同じ合字を `components` の長い順に並べ、同じ長さはマニフェストの順に並べる。
+この型 4 の lookup は `boundary = "none"` の合字 (ふつうの合字) だけを持ち、そのような合字の無い機能には作らない。
+
+語の合字は、語の字形の集合 `W` を使う文脈つきの置換にする。
+`W` は、出力の字形のうち、次のどれでもないものである。
+
+- `.notdef` と、カラーグリフの層の字形。
+- cmap の format 12 で `word_separators` の符号位置に対応する字形。
+- `word_separators` の符号位置を `base` とする異体字シーケンスの字形。
+- `W` に無い字形を `glyph` とする `[[alternate]]` の `alternate` の字形。この決まりは、`W` に無い字形が増えなくなるまで繰り返して当てる。
+
+そのため、合字の字形のように符号位置を持たない字形も、上のどれにも当たらなければ `W` に入る。
+語の境界とは、合字の前の字形と後ろの字形が、どちらも `W` に無いことである。一度に組む字形の列の始めと終わりでは、無い字形を `W` に無いとみなす。
+語の合字の `components` に `W` に無い字形があれば、二つ以上の語にまたがり、ほかの語の合字を止めるので、`invalid_manifest` の誤りにする。
+[ADR 0049](adr/0049-apply-ligatures-only-at-word-boundaries.md)
+
+語の合字を持つ機能ごとに、その機能に登録する型 6 の lookup と、どの機能にも登録しない型 4 の lookup を一つずつ作る。
+型 6 の lookup は、語の合字ごとに、次の三つの format 3 の部分表をこの順に続けて持つ。
+
+| 順 | 前 | 入力 | 後ろ | 置き換えの記録 |
+| --- | --- | --- | --- | --- |
+| 1 | `W` | `components` の各字形 | 無し | 無し |
+| 2 | 無し | `components` の各字形 | `W` | 無し |
+| 3 | 無し | `components` の各字形 | 無し | 入力の 0 番目に、呼ばれる型 4 の lookup を当てる |
+
+部分表 1 と 2 は、前か後ろに語の字形があるとき、何も置き換えずに一致し、同じ lookup の後の部分表をその位置で止める。
+そのため、部分表 3 は語の境界でだけ当たる。
+型 6 の lookup の中では、語の合字を先頭の字形の字形番号の小さい順に並べ、同じ先頭では `components` の長い順に、同じ長さはマニフェストの順に並べる。
+呼ばれる型 4 の lookup は、その機能の語の合字をすべて持ち、ふつうの合字の lookup と同じ順に並べる。
+GSUB の lookup は、語の合字の型 6 の lookup (`rlig`、`liga`、`dlig` の順)、ふつうの合字の型 4 の lookup、異体字の lookup、呼ばれる型 4 の lookup (`rlig`、`liga`、`dlig` の順) の順に並ぶ。
+語の合字を先に当てるのは、音節の合字が先に語の綴りの一部を置き換えると、語の合字が一致しなくなるからである。
+[ADR 0049](adr/0049-apply-ligatures-only-at-word-boundaries.md)
 
 `[[variation_sequence]]` があれば、`cmap` に (0, 5) の format 14 を足す。
 `glyph` が出力の cmap で `base` に対応する字形と同じ組は既定の対応 (Default UVS) に、違う組は既定でない対応 (Non-Default UVS) に書く。
@@ -695,18 +730,18 @@ SVG の点 `(x, y)` は、`viewBox` を `(minX, minY, width, height)`、`s = (as
 ほかの字形は、図形ごとに層の字形 `<name>.layer<n>` を作り、`COLR` の版 1 の `PaintColrLayers` で文書の順に重ねるカラーグリフにして、色を `CPAL` に書く。
 勾配は `PaintLinearGradient` と `PaintRadialGradient` にし、写像が相似でない円形の勾配は `PaintTransform` で包む。
 
-公開の前に、出力を読み直して字形の数、cmap、異体字シーケンス、送り幅、GSUB の合字と異体字の lookup がマニフェストと合うかを確かめ、`sofel_validate::validate` で検証する。
+公開の前に、出力を読み直して字形の数、cmap、異体字シーケンス、送り幅、GSUB の合字と異体字の lookup、語の合字ごとの型 6 の lookup の三つの部分表と呼ばれる型 4 の lookup の合字がマニフェストと合うかを確かめ、`sofel_validate::validate` で検証する。
 合わないか、指摘が一つでもあれば、公開せずに `invalid_output` の誤りにする。
 書き出しは、一時ディレクトリに作ってから `renameat` の `NOREPLACE` で公開する。
 誤りのコードは次のとおりで、どの誤りでも出力先に何も作らない。
 
 | コード | 起きるとき |
 | --- | --- |
-| `invalid_manifest` | TOML として読めない、知らないキーがある、値が範囲の外にある、必須のキーが無い、字形の名前か層の字形の名前が規則に合わない、`.notdef` が `codepoint` を持つ、`selector` が異体字セレクタの範囲の外にある、`[[alternate]]` の `feature` が表に無い、`glyph` と `alternate` が同じ字形を指す |
+| `invalid_manifest` | TOML として読めない、知らないキーがある、値が範囲の外にある、必須のキーが無い、字形の名前か層の字形の名前が規則に合わない、`.notdef` が `codepoint` を持つ、`selector` が異体字セレクタの範囲の外にある、`[[alternate]]` の `feature` が表に無い、`glyph` と `alternate` が同じ字形を指す、`boundary` が表に無い値、`word_separators` の要素が範囲の外か重なる、語の合字の `components` に `W` に無い字形がある |
 | `duplicate_glyph_name` | 字形の名前が重なる (層の字形の名前を含む) |
 | `duplicate_codepoint` | 二つの字形が同じ符号位置を持つ |
 | `unknown_glyph` | 合字か異体字が無い字形の名前を指す |
-| `duplicate_ligature` | `components` が同じ合字が二つある |
+| `duplicate_ligature` | `components` が同じ合字が二つある。`feature` や `boundary` が違っても誤りにする |
 | `base_not_mapped` | `[[variation_sequence]]` の `base` が出力の cmap に載らない |
 | `duplicate_variation_sequence` | 同じ `base` と `selector` の組が二つある |
 | `duplicate_alternate` | 同じ `feature` に同じ `glyph` の切り替えが二つある |
@@ -715,7 +750,7 @@ SVG の点 `(x, y)` は、`viewBox` を `(minX, minY, width, height)`、`s = (as
 | `coordinate_out_of_range` | 換算した値が範囲に収まらない |
 | `too_many_glyphs` | 層を含めた字形の数が 65535 を超える |
 | `too_many_layers` | 一つのカラーグリフの層が 255 個を超える |
-| `layout_overflow` | `GSUB` が `write_layout` のオフセットと大きさに収まらない |
+| `layout_overflow` | `GSUB` が `write_layout` のオフセットと大きさに収まらないか、lookup の部分表が 16 ビットのオフセットに収まらない |
 | `invalid_output` | 読み直した出力がマニフェストと合わないか、`sofel_validate::validate` が指摘を返す |
 | `destination_exists` | 出力先がすでにある |
 
