@@ -842,7 +842,7 @@ fn adr0017_i1_i3_i4_reads_the_font_library_catalogue_before_any_zip() {
 }
 
 #[test]
-fn adr0017_i1_i3_reads_fontsource_families_packages_and_strong_etags() {
+fn adr0017_i1_reads_fontsource_families_packages_and_strong_etags() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::start();
     let content = serve_fontsource(&server);
@@ -879,22 +879,6 @@ fn adr0017_i1_i3_reads_fontsource_families_packages_and_strong_etags() {
     assert_eq!(fonts.len(), 1);
     assert_eq!(fonts[0].version.as_deref(), Some("5.2.1"));
     assert_eq!(fonts[0].source.as_deref(), Some("fontsource"));
-
-    // An ETag changes on the second read. A family listed in only one of the two lists
-    // is skipped instead (ADR 0044).
-    let server = Server::start();
-    let content = serve_fontsource(&server);
-    server.serve(
-        &format!("{FONTSOURCE}/download/content"),
-        Reply::Sequence(vec![
-            Reply::Tagged(content.clone(), "\"one\"".into()),
-            Reply::Tagged(content, "\"two\"".into()),
-        ]),
-    );
-    let output = dir.path().join("etag.zip");
-    let error = live(&server, &[Publisher::Fontsource], &[], &output).unwrap_err();
-    assert!(error.message.contains("differed"), "{error:?}");
-    assert!(!output.exists());
 }
 
 /// The families of `serve_fontsource` and three families listed in only one list:
@@ -1103,25 +1087,210 @@ fn adr0044_i6_an_id_only_in_the_package_list_must_be_valid() {
     }
 }
 
+const CHANGED: &str = "changed between two enumerations";
+const ETAG_CHANGED: &str = "The ETag changed after the list was read";
+
+fn fontsource_download(id: &str) -> String {
+    format!("{FONTSOURCE}/download/{id}")
+}
+
+fn extra_row(id: &str) -> Value {
+    json!({"id": id, "family": id})
+}
+
+/// `serve_fontsource` and, for each of `ids`, a family in both lists, with the version
+/// `1.0.0` and a ZIP of one font under the strong ETag `"etag-<id>"`. Returns the ZIPs.
+fn serve_fontsource_with(server: &Server, ids: &[&str]) -> BTreeMap<String, Vec<u8>> {
+    serve_fontsource(server);
+    let rows: Vec<Value> = [content_row(), weak_row()]
+        .into_iter()
+        .chain(ids.iter().map(|id| extra_row(id)))
+        .collect();
+    server.serve(&format!("{FONTSOURCE}/fonts"), body(&json!(rows)));
+    let packages: Vec<(&str, Value)> = ids
+        .iter()
+        .map(|id| (*id, json!({"static": "1.0.0"})))
+        .collect();
+    server.serve(
+        &format!("{FONTSOURCE}/packages"),
+        body(&packages_with(&packages)),
+    );
+    ids.iter()
+        .map(|id| {
+            let bytes = zip(&[
+                (
+                    &format!("{id}/OFL.txt"),
+                    &ofl(&format!("2026 {id} Authors")),
+                ),
+                (&format!("{id}/{id}-Regular.ttf"), &font(id, "Regular")),
+            ]);
+            server.serve(
+                &fontsource_download(id),
+                Reply::Tagged(bytes.clone(), format!("\"etag-{id}\"")),
+            );
+            ((*id).to_owned(), bytes)
+        })
+        .collect()
+}
+
+/// The entry of a family skipped because its value changed between two enumerations.
+fn changed_entry(id: &str, metadata: Value) -> Value {
+    json!({
+        "publisher": "fontsource",
+        "id": id,
+        "metadata": metadata,
+        "files": [],
+        "exclusion": CHANGED,
+    })
+}
+
 #[test]
-fn adr0044_i5_one_sided_families_must_agree_between_two_reads() {
+fn adr0048_i1_i2_i3_i4_skips_only_the_family_that_changes_between_two_enumerations() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start();
+    serve_fontsource_with(&server, &["extra"]);
+    let equal = dir.path().join("equal.zip");
+    live(&server, &[Publisher::Fontsource], &[], &equal).unwrap();
+    let baseline = upstream(&equal);
+    let baseline = entries(&baseline, "fontsource");
+    assert_eq!(baseline["content"]["exclusion"], Value::Null);
+    assert_eq!(baseline["extra"]["exclusion"], Value::Null);
+
+    let content = serve_fontsource(&Server::start());
+    let packages = |version: &str| {
+        let mut packages = both_packages();
+        packages.insert("content".into(), json!({"static": version}));
+        packages.insert("extra".into(), json!({"static": "1.0.0"}));
+        body(&Value::Object(packages))
+    };
+    let cases: [(&str, &str, Reply, Option<Reply>); 3] = [
+        (
+            "etag",
+            "\"one\"",
+            Reply::Sequence(vec![
+                Reply::Tagged(content.clone(), "\"one\"".into()),
+                Reply::Tagged(content.clone(), "\"two\"".into()),
+            ]),
+            None,
+        ),
+        (
+            "version",
+            "\"etag-content\"",
+            Reply::Tagged(content.clone(), "\"etag-content\"".into()),
+            Some(Reply::Sequence(vec![packages("5.2.1"), packages("5.2.2")])),
+        ),
+        (
+            "404",
+            "\"etag-content\"",
+            Reply::Sequence(vec![
+                Reply::Tagged(content.clone(), "\"etag-content\"".into()),
+                Reply::Status(404),
+            ]),
+            None,
+        ),
+    ];
+    for (case, etag, download, packages) in cases {
+        let server = Server::start();
+        serve_fontsource_with(&server, &["extra"]);
+        server.serve(&fontsource_download("content"), download);
+        if let Some(packages) = packages {
+            server.serve(&format!("{FONTSOURCE}/packages"), packages);
+        }
+        let output = dir.path().join(format!("{case}.zip"));
+        // I1: the sync succeeds.
+        live(&server, &[Publisher::Fontsource], &[], &output).unwrap();
+        let recorded = upstream(&output);
+        let found = entries(&recorded, "fontsource");
+        // I3: the family is skipped with the metadata of the first enumeration.
+        assert_eq!(
+            *found["content"],
+            changed_entry(
+                "content",
+                json!({"font": content_row(), "packages": {"static": "5.2.1"}, "etag": etag}),
+            ),
+            "{case}"
+        );
+        // I4: the two HEAD requests only; no GET.
+        assert_eq!(
+            server.requested(&fontsource_download("content")),
+            2,
+            "{case}"
+        );
+        // I2: the other entries equal those of equal enumerations.
+        for id in ["extra", "weak"] {
+            assert_eq!(found[id], baseline[id], "{case}: {id}");
+        }
+    }
+}
+
+#[test]
+fn adr0048_i1_i3_i4_a_family_skipped_for_another_reason_that_changes_is_skipped_as_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = serve_fontsource(&Server::start());
+    // The HEAD of `weak` answers HTTP 404 or a weak ETag, then a strong ETag.
+    for (case, first) in [
+        ("404", Reply::Status(404)),
+        (
+            "weak",
+            Reply::Tagged(content.clone(), "W/\"etag-weak\"".into()),
+        ),
+    ] {
+        let server = Server::start();
+        serve_fontsource(&server);
+        server.serve(
+            &fontsource_download("weak"),
+            Reply::Sequence(vec![
+                first,
+                Reply::Tagged(content.clone(), "\"etag-weak\"".into()),
+            ]),
+        );
+        let output = dir.path().join(format!("{case}.zip"));
+        live(&server, &[Publisher::Fontsource], &[], &output).unwrap();
+        let recorded = upstream(&output);
+        let found = entries(&recorded, "fontsource");
+        assert_eq!(
+            *found["weak"],
+            changed_entry(
+                "weak",
+                json!({
+                    "font": weak_row(),
+                    "packages": {"static": "5.0.0", "variable": "5.0.1"},
+                    "etag": null,
+                }),
+            ),
+            "{case}"
+        );
+        assert_eq!(found["content"]["exclusion"], Value::Null, "{case}");
+        assert_eq!(server.requested(&fontsource_download("weak")), 2, "{case}");
+    }
+}
+
+#[test]
+fn adr0048_i1_i3_one_sided_families_that_change_between_two_reads_are_skipped() {
     let dir = tempfile::tempdir().unwrap();
     let with_trickster = json!([content_row(), trickster_row(), weak_row()]);
     let without = json!([content_row(), weak_row()]);
     let packages = Value::Object(both_packages());
     let trickster_package = packages_with(&[("trickster", json!({"static": "1.0.0"}))]);
+    let trickster = json!({"font": trickster_row(), "packages": null, "etag": null});
     let cases = [
-        // Only in /v1/fonts, then in both lists.
+        // Only in /v1/fonts, then in both lists: one HEAD on the second read.
         (
             "both",
             [with_trickster.clone(), with_trickster.clone()],
             [packages.clone(), trickster_package.clone()],
+            "trickster",
+            trickster.clone(),
+            1,
         ),
         // Only in /v1/fonts, then only in /v1/packages.
         (
             "direction",
             [with_trickster.clone(), without.clone()],
             [packages.clone(), trickster_package.clone()],
+            "trickster",
+            trickster,
+            0,
         ),
         // Only in /v1/packages, with another value on the second read.
         (
@@ -1131,13 +1300,16 @@ fn adr0044_i5_one_sided_families_must_agree_between_two_reads() {
                 packages_with(&[("dune", json!({"static": "1.0.0"}))]),
                 packages_with(&[("dune", json!({"static": "1.0.1"}))]),
             ],
+            "dune",
+            json!({"font": null, "packages": {"static": "1.0.0"}, "etag": null}),
+            0,
         ),
     ];
-    for (case, fonts, packages) in cases {
+    for (case, fonts, packages, id, metadata, heads) in cases {
         let server = Server::start();
         let content = serve_fontsource(&server);
         server.serve(
-            &format!("{FONTSOURCE}/download/trickster"),
+            &fontsource_download("trickster"),
             Reply::Tagged(content, "\"etag-trickster\"".into()),
         );
         server.serve(
@@ -1149,10 +1321,248 @@ fn adr0044_i5_one_sided_families_must_agree_between_two_reads() {
             Reply::Sequence(packages.iter().map(body).collect()),
         );
         let output = dir.path().join(format!("{case}.zip"));
-        let error = live(&server, &[Publisher::Fontsource], &[], &output).unwrap_err();
-        assert!(error.message.contains("differed"), "{case}: {error:?}");
+        live(&server, &[Publisher::Fontsource], &[], &output).unwrap();
+        let recorded = upstream(&output);
+        let found = entries(&recorded, "fontsource");
+        assert_eq!(*found[id], changed_entry(id, metadata), "{case}");
+        assert_eq!(found["content"]["exclusion"], Value::Null, "{case}");
+        assert_eq!(server.requested(&fontsource_download(id)), heads, "{case}");
+    }
+}
+
+#[test]
+fn adr0048_i3_i5_families_in_only_one_enumeration() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start();
+    serve_fontsource_with(&server, &["gone", "fresh"]);
+    let rows = |extra: &str| json!([content_row(), extra_row(extra), weak_row()]);
+    let packages = |extra: &str| packages_with(&[(extra, json!({"static": "1.0.0"}))]);
+    server.serve(
+        &format!("{FONTSOURCE}/fonts"),
+        Reply::Sequence(vec![body(&rows("gone")), body(&rows("fresh"))]),
+    );
+    server.serve(
+        &format!("{FONTSOURCE}/packages"),
+        Reply::Sequence(vec![body(&packages("gone")), body(&packages("fresh"))]),
+    );
+    let output = dir.path().join("one-read.zip");
+    live(&server, &[Publisher::Fontsource], &[], &output).unwrap();
+    let recorded = upstream(&output);
+    // I5: no entry for an ID of the second enumeration only.
+    assert_eq!(fontsource_ids(&recorded), ["content", "gone", "weak"]);
+    // I3: an ID of the first enumeration only is skipped as changed.
+    let found = entries(&recorded, "fontsource");
+    assert_eq!(
+        *found["gone"],
+        changed_entry(
+            "gone",
+            json!({"font": extra_row("gone"), "packages": {"static": "1.0.0"}, "etag": "\"etag-gone\""}),
+        )
+    );
+    assert_eq!(server.requested(&fontsource_download("gone")), 1);
+    assert_eq!(server.requested(&fontsource_download("fresh")), 1);
+}
+
+#[test]
+fn adr0048_i6_responses_are_those_of_the_first_enumeration() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start();
+    serve_fontsource(&server);
+    let first = json!([content_row(), weak_row()]);
+    // The family row is not compared, so the second body differs without a skip.
+    let second = json!([content_row(), {"id": "weak", "family": "Weak 2"}]);
+    let packages = Value::Object(both_packages());
+    server.serve(
+        &format!("{FONTSOURCE}/fonts"),
+        Reply::Sequence(vec![body(&first), body(&second)]),
+    );
+    server.serve(&format!("{FONTSOURCE}/packages"), body(&packages));
+    let output = dir.path().join("responses.zip");
+    live(&server, &[Publisher::Fontsource], &[], &output).unwrap();
+    let recorded = upstream(&output);
+    assert_eq!(
+        decoded_responses(&recorded, "fontsource"),
+        [
+            (
+                format!("{FONTSOURCE}/fonts"),
+                serde_json::to_vec(&first).unwrap()
+            ),
+            (
+                format!("{FONTSOURCE}/packages"),
+                serde_json::to_vec(&packages).unwrap()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn adr0048_i7_skips_a_family_whose_zip_etag_changed_after_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = serve_fontsource(&Server::start());
+    let listed = || Reply::Tagged(content.clone(), "\"etag-content\"".into());
+    for (case, fetched) in [
+        ("other", Reply::Tagged(content.clone(), "\"later\"".into())),
+        ("none", Reply::Body(content.clone())),
+    ] {
+        let server = Server::start();
+        serve_fontsource_with(&server, &["extra"]);
+        // Two HEAD requests, then the GET.
+        server.serve(
+            &fontsource_download("content"),
+            Reply::Sequence(vec![listed(), listed(), fetched]),
+        );
+        let output = dir.path().join(format!("{case}.zip"));
+        live(&server, &[Publisher::Fontsource], &[], &output).unwrap();
+        let recorded = upstream(&output);
+        let found = entries(&recorded, "fontsource");
+        assert_eq!(
+            *found["content"],
+            json!({
+                "publisher": "fontsource",
+                "id": "content",
+                "metadata": {
+                    "font": content_row(),
+                    "packages": {"static": "5.2.1"},
+                    "etag": "\"etag-content\"",
+                },
+                "files": [{
+                    "path": null,
+                    "url": fontsource_download("content"),
+                    "sha256": sha256(&content),
+                }],
+                "exclusion": ETAG_CHANGED,
+            }),
+            "{case}"
+        );
+        assert_eq!(found["extra"]["exclusion"], Value::Null, "{case}");
+    }
+}
+
+#[test]
+fn adr0048_i8_errors_in_the_second_enumeration_still_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = serve_fontsource(&Server::start());
+    let fonts = json!([content_row(), weak_row()]);
+    let invalid = json!([content_row(), weak_row(), {"id": "Bad ID"}]);
+    let packages = Value::Object(both_packages());
+    let unversioned = packages_with(&[("content", json!({"static": ""}))]);
+    let cases: [(&str, &str, Reply); 3] = [
+        (
+            "id",
+            "/fonts",
+            Reply::Sequence(vec![body(&fonts), body(&invalid)]),
+        ),
+        (
+            "version",
+            "/packages",
+            Reply::Sequence(vec![body(&packages), body(&unversioned)]),
+        ),
+        (
+            "exhausted",
+            "/download/content",
+            Reply::Sequence(vec![
+                Reply::Tagged(content.clone(), "\"etag-content\"".into()),
+                Reply::Status(503),
+            ]),
+        ),
+    ];
+    for (case, path, reply) in cases {
+        let server = Server::start();
+        serve_fontsource(&server);
+        server.serve(&format!("{FONTSOURCE}{path}"), reply);
+        let output = dir.path().join(format!("{case}.zip"));
+        assert!(
+            live(&server, &[Publisher::Fontsource], &[], &output).is_err(),
+            "{case}"
+        );
         assert!(!output.exists(), "{case}");
     }
+}
+
+#[test]
+fn adr0048_i3_i9_changed_families_alone_include_no_fonts() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start();
+    let content = serve_fontsource(&server);
+    server.serve(
+        &fontsource_download("content"),
+        Reply::Sequence(vec![
+            Reply::Tagged(content.clone(), "\"one\"".into()),
+            Reply::Tagged(content, "\"two\"".into()),
+        ]),
+    );
+    let output = dir.path().join("none.zip");
+    let error = live(&server, &[Publisher::Fontsource], &[], &output).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("No fonts could be included in the catalog"),
+        "{error:?}"
+    );
+    assert!(!output.exists());
+    assert_eq!(server.requested(&fontsource_download("content")), 2);
+}
+
+#[test]
+fn adr0048_i10_adr0017_i7_an_inventory_copies_changed_skips_without_downloading() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start();
+    let zips = serve_fontsource_with(&server, &["extra", "late"]);
+    let content = serve_fontsource(&Server::start());
+    // `content` changes between the enumerations; `late` changes its ETag afterwards.
+    server.serve(
+        &fontsource_download("content"),
+        Reply::Sequence(vec![
+            Reply::Tagged(content.clone(), "\"one\"".into()),
+            Reply::Tagged(content, "\"two\"".into()),
+        ]),
+    );
+    let late = || Reply::Tagged(zips["late"].clone(), "\"etag-late\"".into());
+    server.serve(
+        &fontsource_download("late"),
+        Reply::Sequence(vec![
+            late(),
+            late(),
+            Reply::Tagged(zips["late"].clone(), "\"later\"".into()),
+        ]),
+    );
+    let first = dir.path().join("all-1.zip");
+    live(&server, &[Publisher::Fontsource], &[], &first).unwrap();
+    let old = upstream(&first);
+    let found = entries(&old, "fontsource");
+    assert_eq!(found["content"]["exclusion"], CHANGED);
+    assert_eq!(found["late"]["exclusion"], ETAG_CHANGED);
+    assert_eq!(files(found["late"]).len(), 1);
+    assert_eq!(found["extra"]["exclusion"], Value::Null);
+    let before = ["content", "late"].map(|id| server.requested(&fontsource_download(id)));
+
+    let second = dir.path().join("all-2.zip");
+    server
+        .sync_source(Source::Inventory(&first), "all-2", &second)
+        .unwrap();
+    assert_eq!(old["entries"], upstream(&second)["entries"]);
+    assert_eq!(
+        ["content", "late"].map(|id| server.requested(&fontsource_download(id))),
+        before
+    );
+}
+
+#[test]
+fn adr0048_i11_font_library_lists_that_differ_still_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start();
+    Library3::serve(&server, &font("Shared", "Regular"));
+    server.serve(
+        &format!("{FONT_LIBRARY}/api/catalogue/alpha"),
+        Reply::Sequence(vec![
+            body(&project("alpha", Some(ALPHA_HASH))),
+            body(&project("alpha", Some("ffff"))),
+        ]),
+    );
+    let output = dir.path().join("library.zip");
+    let error = live(&server, &[Publisher::FontLibrary], &[], &output).unwrap_err();
+    assert!(error.message.contains("differed"), "{error:?}");
+    assert!(!output.exists());
 }
 
 #[test]

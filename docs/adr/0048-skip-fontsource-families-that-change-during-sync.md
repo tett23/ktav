@@ -1,6 +1,6 @@
 # ADR 0048: 同期の途中で変わった Fontsource のファミリーを見送る
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

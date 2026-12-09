@@ -98,12 +98,19 @@ ZIP を取得しなかったエントリーの `files` は空である。
 | `fontlibrary` | `null` | `https://fontlibrary.org/api/catalogue?limit=100&order=new&page=N` の全ページと、プロジェクトごとの `/api/catalogue/<プロジェクト名>` | プロジェクトの配布 ZIP を `<プロジェクト名>@<commit.hash>` とする。`commit.hash` が無いときは `<プロジェクト名>@` とする | する |
 | `googlefonts` | `google/fonts` の既定のブランチの先頭のコミット ID | `/repos/google/fonts/git/trees/<コミット ID>?recursive=1`（`truncated` が `false` のときだけ使う） | `ofl/`、`apache/`、`ufl/` の直下のディレクトリを `<ライセンスのディレクトリ>/<ファミリー>` とする | しない |
 | `debian` | `deb.debian.org` の `dists/stable/Release` の `Date` を `YYYYMMDDTHHMMSSZ` に直した時刻 | `Release`、`dists/stable/main/binary-all/Packages.xz`、`https://snapshot.debian.org/mr/timestamp/` | `Section` が `fonts` のパッケージを `<パッケージ名>_<版>` とする | しない |
-| `fontsource` | `null` | `https://api.fontsource.org/v1/fonts` と `/v1/packages`、両方の一覧にあるファミリーごとの `/v1/download/<ID>` の HEAD | ファミリーのデスクトップ用 ZIP を `<ファミリー ID>` とする。強い ETag の無い ZIP は見送る。`/v1/fonts` にだけあるファミリーは `not listed in /v1/packages`、`/v1/packages` にだけあるファミリーは `not listed in /v1/fonts` の理由で見送る | する |
+| `fontsource` | `null` | `https://api.fontsource.org/v1/fonts` と `/v1/packages`、両方の一覧にあるファミリーごとの `/v1/download/<ID>` の HEAD | ファミリーのデスクトップ用 ZIP を `<ファミリー ID>` とする。強い ETag の無い ZIP は見送る。`/v1/fonts` にだけあるファミリーは `not listed in /v1/packages`、`/v1/packages` にだけあるファミリーは `not listed in /v1/fonts` の理由で見送る。二度の列挙の間に変わったファミリーは `changed between two enumerations`、ZIP を取得したときの ETag が一覧のときと違うか無いファミリーは `The ETag changed after the list was read` の理由で見送る | する |
 
 二度の列挙をする配布元は、一覧を二度取得し、配布版、ライセンス、ファイルの選択に使うもの（[ADR 0017](adr/0017-discover-complete-upstream-font-inventories.md) の「二度の列挙で比べるもの」）が二度とも一致したときだけ採用し、一度目の応答を `responses` に記録する。
 Fontsource では、片方の一覧にだけある ID ごとに、その ID がある一覧と `/v1/packages` の値も比べる（[ADR 0044](adr/0044-skip-fontsource-families-missing-from-one-list.md)）。
-一致しなければ、同期を終了コード 1 で失敗させる。
-Fontsource は、ZIP を取得したときの ETag が一覧のときと違うときも失敗させる。
+Fontsource は、二度の列挙を全体ではなく ID ごとに比べる（[ADR 0048](adr/0048-skip-fontsource-families-that-change-during-sync.md)）。
+ある回に ID があるとは、その回の `/v1/fonts` か `/v1/packages` のどちらかにあることである。
+二度ともあり比べる値が違う ID と、一度目にだけある ID は、一度目の見送りの理由に関わらず、`changed between two enumerations` の理由で見送る。
+そのエントリーは、配布物を取得せず、`files` が空の配列、`metadata` が一度目の列挙のものである。
+二度目にだけある ID のエントリーは作らない。
+Fontsource 以外の配布元は、二度の列挙が一致しなければ、同期を終了コード 1 で失敗させる。
+Fontsource でも、どちらの回の列挙でも、ID が下に書く形でない、`/v1/fonts` に同じ ID が二度ある、`/v1/fonts` が配列でないか `/v1/packages` がオブジェクトでない、両方の一覧にある ID の `/v1/packages` の値に有効な版が無い、一覧の取得が HTTP 404 か 410 を返すか本文が JSON でない、一覧か HEAD の取得が再試行を使い切る、のどれかがあれば、同期を終了コード 1 で失敗させる（[ADR 0048](adr/0048-skip-fontsource-families-that-change-during-sync.md)）。
+Fontsource は、ZIP を取得したときの応答の ETag が一覧のときと違うか無ければ、そのファミリーを `The ETag changed after the list was read` の理由で見送り、取得した ZIP を `files` に記録する（[ADR 0048](adr/0048-skip-fontsource-families-that-change-during-sync.md)）。
+そのエントリーの `metadata` は一覧のときのままで、応答の ETag は記録しない。
 Fontsource の二つの一覧のファミリー ID の集合が違っても、同期は失敗しない（[ADR 0044](adr/0044-skip-fontsource-families-missing-from-one-list.md)）。
 片方の一覧にだけある ID は、ZIP の HEAD も取得もせずに見送り、`files` が空のエントリーを記録する。
 そのエントリーの `metadata` は、`/v1/fonts` にだけあるときは `font` に `/v1/fonts` の行、`packages` と `etag` に `null`、`/v1/packages` にだけあるときは `font` と `etag` に `null`、`packages` に `/v1/packages` の値である。

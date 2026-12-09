@@ -3,11 +3,10 @@
 //! The family list and the npm package list are read, and each family's desktop ZIP is
 //! one distribution, identified by its strong ETag. A family listed in only one of the
 //! two lists is skipped without a request for its ZIP (ADR 0044). Both lists and every
-//! ETag are read twice, and both reads must agree.
+//! ETag are read twice and compared family by family: a family whose value differs
+//! between the two reads, or that the second read lacks, is skipped (ADR 0048).
 
-use super::{
-    Fetcher, Outcome, Plan, Planned, Publisher, PublisherRecord, Request, ResponseRecord, twice,
-};
+use super::{Fetcher, Outcome, Plan, Planned, Publisher, PublisherRecord, Request, ResponseRecord};
 use crate::Result;
 use crate::catalog::{AssetResponse, catalog_error};
 use serde_json::{Value, json};
@@ -15,10 +14,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const API: &str = "https://api.fontsource.org/v1";
 
+/// The reason a family is skipped when the two enumerations disagree on it (ADR 0048).
+const CHANGED: &str = "changed between two enumerations";
+
 pub(super) fn enumerate<F: FnMut(&Request<'_>) -> AssetResponse>(
     fetcher: &mut Fetcher<F>,
 ) -> Result<(PublisherRecord, Vec<Planned>)> {
-    let (responses, planned) = twice(fetcher, Publisher::Fontsource, once)?;
+    let ((responses, planned), first) = once(fetcher)?;
+    let (_, second) = once(fetcher)?;
+    let planned = planned
+        .into_iter()
+        .map(|planned| settle(planned, &first, &second))
+        .collect();
     Ok((
         PublisherRecord {
             publisher: Publisher::Fontsource.name(),
@@ -44,7 +51,23 @@ pub(super) fn release(packages: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-type Enumeration = ((Vec<ResponseRecord>, Vec<Planned>), Value);
+/// The value of each family ID that the two enumerations compare.
+type Compared = BTreeMap<String, Value>;
+
+type Enumeration = ((Vec<ResponseRecord>, Vec<Planned>), Compared);
+
+/// Keeps a family of the first enumeration as planned when the second enumeration has
+/// the same value for it, and skips it otherwise, whatever its first plan.
+fn settle(planned: Planned, first: &Compared, second: &Compared) -> Planned {
+    if first.get(&planned.id) == second.get(&planned.id) {
+        planned
+    } else {
+        Planned {
+            plan: Plan::Excluded(CHANGED.into()),
+            ..planned
+        }
+    }
+}
 
 fn once<F: FnMut(&Request<'_>) -> AssetResponse>(fetcher: &mut Fetcher<F>) -> Result<Enumeration> {
     let fonts_url = format!("{API}/fonts");
@@ -81,7 +104,7 @@ fn once<F: FnMut(&Request<'_>) -> AssetResponse>(fetcher: &mut Fetcher<F>) -> Re
         .collect();
 
     let mut planned = Vec::new();
-    let mut compared = serde_json::Map::new();
+    let mut compared = Compared::new();
     for id in ids {
         let (value, plan, metadata) = match (families.get(id), packages.get(id)) {
             (Some(row), Some(versions)) => {
@@ -111,10 +134,7 @@ fn once<F: FnMut(&Request<'_>) -> AssetResponse>(fetcher: &mut Fetcher<F>) -> Re
             plan,
         });
     }
-    Ok((
-        (vec![fonts_response, packages_response], planned),
-        Value::Object(compared),
-    ))
+    Ok(((vec![fonts_response, packages_response], planned), compared))
 }
 
 /// A family in both lists: its ZIP is planned by its strong ETag. Returns the value that
