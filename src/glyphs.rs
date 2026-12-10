@@ -355,12 +355,15 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         ));
         Some(BuiltGpos::kern(&SCRIPTS, &pairs))
     };
-    // ADR 0045, OS/2 の値: alternates without ligatures give 1; ADR 0050:
-    // kern pairs give at least 2.
+    // ADR 0051, usMaxContext の値: a ligature gives its component count, a
+    // word ligature one more for its lookahead glyph; alternates without
+    // ligatures give 1; kern pairs give at least 2.
     let max_context = manifest
         .ligatures
         .iter()
-        .map(|ligature| ligature.components.len())
+        .map(|ligature| {
+            ligature.components.len() + usize::from(ligature.boundary == Boundary::Word)
+        })
         .max()
         .unwrap_or(usize::from(!alternates.is_empty()))
         .max(if pairs.is_empty() { 0 } else { 2 }) as u16;

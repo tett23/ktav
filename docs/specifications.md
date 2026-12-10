@@ -737,10 +737,22 @@ GSUB の lookup は、語の合字の型 6 の lookup (`rlig`、`liga`、`dlig` 
 `aalt` の lookup は、`glyph` ごとに、その字形の `alternate` をマニフェストの順に、重なりを除いて候補に並べる。
 これらの機能も、合字と同じく `DFLT` と `latn` の既定の言語に登録し、同じ `write_layout` で書く。
 `[[alternate]]` が無ければ、`aalt` の機能を書かない。
-`OS/2` の `usMaxContext` は合字の `components` の最大の長さで、合字が無く `[[alternate]]` があれば 1、`GSUB` が無ければ 0 である。
 [ADR 0046](adr/0046-add-glyph-variants.md)
-ただし、`[[kerning]]` が一つでもあれば、`usMaxContext` はこの値と 2 の大きい方である。組の調整は二つの字形を見るからである。
+
+`OS/2` の `usMaxContext` は、次の表の当たる行の値の最大で、どの行にも当たらなければ 0 である。
+
+| 当たるもの | 値 |
+| --- | --- |
+| ふつうの合字 | その `components` の長さ |
+| 語の合字 | その `components` の長さに 1 を足した値 |
+| `[[alternate]]` が一つでもある | 1 |
+| `[[kerning]]` が一つでもある | 2 |
+
+語の合字は、型 6 の lookup の部分表で `components` の後ろに語の字形を一つ先読みするので、その一字も数える。組の調整は二つの字形を見るので、2 である。
+この値は、出力の `GSUB` と `GPOS` の lookup から、OpenType の仕様の数え方 (連鎖の lookup では入力と先読みの字形の数の和) で求めた値と等しい。
+[ADR 0046](adr/0046-add-glyph-variants.md)
 [ADR 0050](adr/0050-kern-pairs-in-svg-built-fonts.md)
+[ADR 0051](adr/0051-count-lookahead-in-max-context.md)
 
 `[[kerning]]` があれば、出力に `GPOS` を足す。`[[kerning]]` が無ければ、`GPOS` を書かない。
 `GPOS` は、`kern` の機能に登録した lookup を一つだけ持ち、その機能を合字と同じく `DFLT` と `latn` の既定の言語に登録して、同じ `write_layout` で書く。

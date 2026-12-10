@@ -207,10 +207,10 @@ fn adr0050_i4_i6_a_ligature_glyph_is_kerned_with_the_glyph_after_it() {
 }
 
 // ---------------------------------------------------------------------------
-// I9: OS/2 usMaxContext
+// ADR 0051 I1 (formerly ADR 0050 I9): OS/2 usMaxContext
 
 #[test]
-fn adr0050_i9_one_kerning_pair_without_ligatures_gives_a_max_context_of_two() {
+fn adr0051_i1_one_kerning_pair_without_ligatures_gives_a_max_context_of_two() {
     let manifest = format!(
         "{HEAD}{}{}{}",
         glyph("t", Some("U+0074"), 500),
@@ -221,7 +221,7 @@ fn adr0050_i9_one_kerning_pair_without_ligatures_gives_a_max_context_of_two() {
 }
 
 #[test]
-fn adr0050_i9_a_ligature_of_three_components_keeps_a_max_context_of_three() {
+fn adr0051_i1_a_ligature_of_three_components_keeps_a_max_context_of_three() {
     let manifest = format!(
         "{HEAD}{}{}{}{}{}",
         glyph("t", Some("U+0074"), 500),
@@ -234,7 +234,7 @@ fn adr0050_i9_a_ligature_of_three_components_keeps_a_max_context_of_three() {
 }
 
 #[test]
-fn adr0050_i9_an_alternate_with_kerning_gives_a_max_context_of_two() {
+fn adr0051_i1_an_alternate_with_kerning_gives_a_max_context_of_two() {
     let manifest = format!(
         "{HEAD}{}{}{}{}{}",
         glyph("t", Some("U+0074"), 500),
@@ -247,7 +247,7 @@ fn adr0050_i9_an_alternate_with_kerning_gives_a_max_context_of_two() {
 }
 
 #[test]
-fn adr0050_i9_without_kerning_the_max_context_is_unchanged() {
+fn adr0051_i1_without_kerning_the_max_context_is_unchanged() {
     let manifest = format!(
         "{HEAD}{}{}",
         glyph("t", Some("U+0074"), 500),
