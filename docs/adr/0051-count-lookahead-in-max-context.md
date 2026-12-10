@@ -1,6 +1,6 @@
 # ADR 0051: 語の合字の先読みを usMaxContext に数える
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
