@@ -1,6 +1,6 @@
 # ADR 0064: CPU の SHA 命令で SHA-256 を計算する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

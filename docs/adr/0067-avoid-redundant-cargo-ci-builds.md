@@ -1,6 +1,6 @@
 # ADR 0067: CI で Rust のビルドとテストをまとめる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

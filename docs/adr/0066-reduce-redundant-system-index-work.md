@@ -1,6 +1,6 @@
 # ADR 0066: システムフォント検索で索引の複製と不要な確認を省く
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
