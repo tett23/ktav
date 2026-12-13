@@ -1,6 +1,6 @@
 # ADR 0058: 合成の入力で FontForge のタイムスタンプを受け付ける
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
