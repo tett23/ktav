@@ -1,0 +1,53 @@
+name: Scheduled parser fuzzing
+
+on:
+  schedule:
+    - cron: "23 3 * * 1,4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [zip, tar, deb, catalog_index, debian_text, upstream_record, license, manifest, edit_tables, compose_tables, roundtrip]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly and cargo-fuzz
+        run: |
+          nightly=$(cat fuzz/nightly.txt)
+          rustup toolchain install "$nightly" --profile minimal
+          cargo +"$nightly" install cargo-fuzz --version 0.13.2 --locked
+      - name: Restore the corpus of the previous run
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: ktav-fuzz-${{ matrix.target }}-${{ hashFiles('fuzz/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: ktav-fuzz-${{ matrix.target }}-${{ hashFiles('fuzz/Cargo.lock') }}-
+      - name: Build the parser test
+        env:
+          FUZZ_TARGET: ${{ matrix.target }}
+        run: cargo +"$(cat fuzz/nightly.txt)" fuzz build "$FUZZ_TARGET"
+      - name: Check the local parser
+        env:
+          FUZZ_TARGET: ${{ matrix.target }}
+        run: |
+          if sh fuzz/run.sh "$FUZZ_TARGET" 600 > "$RUNNER_TEMP/fuzz.log" 2>&1; then
+            printf '%s completed the scheduled run.\n' "$FUZZ_TARGET"
+          else
+            status=$?
+            printf '%s returned exit status %s.\n' "$FUZZ_TARGET" "$status" >&2
+            exit "$status"
+          fi
+      - name: Save the corpus
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: ktav-fuzz-${{ matrix.target }}-${{ hashFiles('fuzz/Cargo.lock') }}-${{ github.run_id }}

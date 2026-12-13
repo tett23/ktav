@@ -25,7 +25,7 @@ use std::{
 };
 
 mod bundle;
-mod debian;
+pub(crate) mod debian;
 mod fixed;
 mod fontlibrary;
 mod fontsource;
@@ -1007,4 +1007,19 @@ pub(super) fn font_file(path: &str) -> bool {
 
 fn fetch_error(url: &str, error: ureq::Error) -> Error {
     Error::new("network", format!("{url}: {error}"))
+}
+
+pub(crate) fn fuzz_upstream_record(data: &[u8]) {
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(data) {
+        let _ = fontsource::release(&value);
+        let _ = sil::candidate(&value);
+        let _ = debian::Deb::from_record(&value, "https://example.invalid/fuzz.deb".into());
+    }
+}
+
+pub(crate) fn fuzz_license(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    let _ = license::kind(&text);
+    let _ = license::notice(&text);
+    let _ = sil::check_ofl(data);
 }

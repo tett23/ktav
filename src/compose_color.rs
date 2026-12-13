@@ -1528,3 +1528,12 @@ fn unsupported(message: impl Into<String>) -> Error {
 fn read_error(error: FontError) -> Error {
     unsupported(error.to_string())
 }
+
+pub(crate) fn fuzz_read_node(table: &[u8], offset: u16, selector: u8) {
+    let kind = match selector % 3 {
+        0 => Kind::Paint,
+        1 => Kind::ColorLine,
+        _ => Kind::Affine,
+    };
+    let _ = read_node(table, usize::from(offset), kind);
+}

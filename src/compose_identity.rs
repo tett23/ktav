@@ -332,7 +332,7 @@ fn validate_names(replacements: &BTreeMap<u16, &str>, source: &Source<'_>) -> Re
     Ok(())
 }
 
-fn read_string(data: &[u8], offset: usize, len: u16) -> Result<&[u8]> {
+pub(crate) fn read_string(data: &[u8], offset: usize, len: u16) -> Result<&[u8]> {
     data.get(offset..offset + usize::from(len))
         .ok_or_else(|| unsupported("A name string is truncated."))
 }

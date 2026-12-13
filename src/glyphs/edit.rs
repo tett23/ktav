@@ -1874,3 +1874,13 @@ fn publish(
         record: destination.join("edit.json"),
     })
 }
+
+pub(crate) fn fuzz_edit_tables(data: &[u8]) {
+    let _ = glyf::parse(data);
+    let _ = glyf::expanded(0, &|_| glyf::parse(data), 0);
+    let _ = names::Names::read(data);
+    let _ = read_format14(data);
+    if let Some((count, table)) = data.split_first_chunk::<2>() {
+        let _ = tables::Post::read(table, u16::from_be_bytes(*count));
+    }
+}
