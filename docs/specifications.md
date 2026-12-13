@@ -1193,6 +1193,31 @@ scheme が大文字と小文字を区別せずに `https` でないか、authori
 フォントの表の読みと CFF の輪郭の取得には `sofel` を使い、`read-fonts` と `skrifa` には依存しない。
 [ADR 0040](adr/0040-read-fonts-with-sofel.md)
 
+## 開発時のプロファイリング
+
+CPU サンプルを採る開発用の実行ファイルは `cargo build --locked --profile profiling --bin ktav` でビルドする。
+`profiling` は `release` の最適化設定を継承し、行番号のデバッグ情報を加えてシンボルを残す。
+Cargo の既定の出力先では `target/profiling/ktav` にできる。
+[ADR 0063](adr/0063-profile-ktav-rust-workloads.md)
+
+macOS の計測では、ktav が使うライブラリとシステムフォント索引を一時ディレクトリに置く。
+`--state-dir` でライブラリを指定し、対象の ktav プロセスの `HOME` で索引の保存先を指定する。
+次の例は、システムフォントを読み直す検索の CPU サンプルを Xcode Instruments の Time Profiler で採る。
+
+```sh
+profile_dir=$(mktemp -d)
+mkdir -p "$profile_dir/home"
+xcrun xctrace record --template 'Time Profiler' \
+  --env "HOME=$profile_dir/home" --output "$profile_dir/search.trace" \
+  --launch -- "$PWD/target/profiling/ktav" --state-dir "$profile_dir/state" \
+    --json search --source system --refresh-system-index
+```
+
+同じ引数で、サンプリングなしの経過時間を別に測る。
+索引を再利用する検索では、`--refresh-system-index` を外して同じ計測用の状態で最初に一度検索しておく。
+合成では固定したフォントとレシピを使い、試行ごとに新しい出力先を指定する。
+計測条件、各試行の値、CPU サンプルの集計、再現手順は `docs/research/` に記録する。
+
 ## リリース
 
 Release ワークフローは Linux x86-64、Linux AArch64、macOS Apple silicon の CLI をビルドしてテストする。

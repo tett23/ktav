@@ -311,6 +311,11 @@ git config core.hooksPath .githooks
 
 See the [specification](docs/specifications.md) for behavior and the [CI budget](docs/budgets.md) for the time limit. Budget overruns on `main` and on release tags that pass the version check are tracked in GitHub Issues.
 
+### Profile CPU usage on macOS
+
+Build an optimized ktav binary with Rust debug information using `cargo build --locked --profile profiling --bin ktav`.
+The [profiling procedure](docs/specifications.md#開発時のプロファイリング) shows how to record CPU samples with Xcode Instruments and keep the measurement data separate from your ktav library.
+
 ## Releases
 
 The Release workflow packages `ktav` for Linux x86-64, Linux AArch64, and macOS Apple silicon. It also packages `ktav.wasm` for WASI Preview 1.
