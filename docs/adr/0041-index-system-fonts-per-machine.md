@@ -1,6 +1,6 @@
 # ADR 0041: システムフォントの検索のために、端末ごとの索引を持つ
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"I1（索引の出力と読み直した出力が一致する範囲）","by":["docs/adr/0062-allow-an-uncached-system-font-search.md"],"kind":"replace"}]
 
 ## 文脈
 
