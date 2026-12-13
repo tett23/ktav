@@ -310,6 +310,7 @@ impl IndexedFile {
                 style: metadata.style,
                 version: metadata.version,
                 source: None,
+                source_url: None,
                 path: path.to_owned(),
                 face: metadata.face,
                 sha256: sha256.clone(),

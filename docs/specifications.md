@@ -252,6 +252,20 @@ macOS と Linux の `ktav catalog index` は、使用中のカタログの検索
 取り込んだフォントを `copy --local-use` でコピーすると、フォントだけが指定先に置かれる。
 [ADR 0007](adr/0007-import-local-fonts.md)
 
+`ktav import FONT_FILE --source-url URL` は、入手元の HTTP または HTTPS の URL を入力どおりに記録する。
+URL の上限は 2,048 バイトで、ホストが空かホスト部分にユーザー情報がある URL はエラーになる。
+`ktav local set-source-url FONT_ID URL` で URL を設定し、`ktav local unset-source-url FONT_ID` で消す。
+URL は取り込んだフォントと文書の組ごとに一つ記録し、URL の変更でフォント ID は変わらない。
+同じ組を `--source-url` を指定せず取り込み直すと、記録済みの URL を引き継ぐ。
+`search --json` と `show --json` は URL を `source_url` に出し、URL が無いときは `null` を出す。
+
+`ktav import FONT_FILE --license -` と、取り込んだフォントに対する `ktav local set-license FONT_ID -` は、空でない UTF-8 の本文を標準入力から読み、受け取ったバイト列を私用文書 `license.txt` として保存する。
+一度の取り込みで標準入力から読める文書は一つで、配布に添える文書はファイルで指定する。
+`local set-license` は文書を足した組の ID を返す。
+できた組の URL があればそれを残し、無ければ元の組の URL を引き継ぐ。
+ファイル名 `-` を指定するときは `./-` と書く。
+[ADR 0042](adr/0042-record-import-source-urls-and-pasted-license-texts.md)
+
 ## 配布条件
 
 `ktav license check --format FORMAT --font-use MODE [FONT_ID ...]` は、必要な文書と確認事項を返す。

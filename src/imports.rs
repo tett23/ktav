@@ -18,6 +18,13 @@ pub struct Imports {
     directory: PathBuf,
 }
 
+/// Evidence from a file or a UTF-8 license body to keep with an import.
+#[derive(Clone, Debug)]
+pub enum LicenseSource {
+    Path(PathBuf),
+    Text(Vec<u8>),
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Blob {
     name: String,
@@ -41,6 +48,8 @@ struct Face {
 #[derive(Deserialize, Serialize)]
 struct Record {
     original: PathBuf,
+    #[serde(default)]
+    source_url: Option<String>,
     font: Blob,
     faces: Vec<Face>,
     documents: Vec<StoredDocument>,
@@ -72,18 +81,39 @@ impl Imports {
         licenses: &[PathBuf],
         notices: &[PathBuf],
     ) -> Result<Vec<FontInfo>> {
+        let licenses: Vec<_> = licenses.iter().cloned().map(LicenseSource::Path).collect();
+        self.import_with_source(font, &licenses, notices, None)
+    }
+
+    /// Imports a font with its optional source URL and private license evidence.
+    pub fn import_with_source(
+        &self,
+        font: &Path,
+        licenses: &[LicenseSource],
+        notices: &[PathBuf],
+        source_url: Option<&str>,
+    ) -> Result<Vec<FontInfo>> {
+        if let Some(url) = source_url {
+            check_source_url(url)?;
+        }
         let original = font
             .canonicalize()
             .map_err(|error| path_error(font, error))?;
         let font = Payload::read(&original)?;
-        let documents = [
-            (licenses, DocumentRole::Private),
-            (notices, DocumentRole::Notice),
-        ]
-        .into_iter()
-        .flat_map(|(paths, role)| paths.iter().map(move |path| Document::read(path, role)))
-        .collect::<Result<Vec<_>>>()?;
-        self.publish(original, font, documents)
+        let documents = licenses
+            .iter()
+            .map(|license| match license {
+                LicenseSource::Path(path) => Document::read(path, DocumentRole::Private),
+                LicenseSource::Text(text) => Document::license_text(text),
+            })
+            .chain(
+                notices
+                    .iter()
+                    .map(|path| Document::read(path, DocumentRole::Notice)),
+            )
+            .collect::<Result<Vec<_>>>()?;
+        let _lock = self.lock(true)?;
+        self.publish(original, font, documents, source_url, true)
     }
 
     pub fn fonts(&self) -> Result<Vec<FontInfo>> {
@@ -116,29 +146,58 @@ impl Imports {
 
     /// Adds a private document to a new package, keeping the previous version.
     pub fn set_license(&self, font_id: &str, document: &Path) -> Result<FontInfo> {
-        let (font, original, mut documents, face) = {
-            let _lock = self.lock(false)?;
-            let (directory, record, _, face) = self.entry(font_id)?;
-            let font = Payload::verified(&record.font_path(&directory), &record.font)?;
-            let documents = record
-                .documents
-                .iter()
-                .enumerate()
-                .map(|(index, document)| {
-                    let path = document_path(&directory, index, &document.blob);
-                    Ok(Document {
-                        payload: Payload::verified(&path, &document.blob)?,
-                        role: document.role,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            (font, record.original, documents, face)
-        };
+        self.add_license(font_id, || Document::read(document, DocumentRole::Private))
+    }
 
-        documents.push(Document::read(document, DocumentRole::Private)?);
-        self.publish(original, font, documents)?
+    pub(crate) fn set_license_text(&self, font_id: &str, text: &[u8]) -> Result<FontInfo> {
+        let document = Document::license_text(text)?;
+        self.add_license(font_id, || Ok(document))
+    }
+
+    fn add_license(
+        &self,
+        font_id: &str,
+        read_document: impl FnOnce() -> Result<Document>,
+    ) -> Result<FontInfo> {
+        let _lock = self.lock(true)?;
+        let (directory, record, _, face) = self.entry(font_id)?;
+        let font = Payload::verified(&record.font_path(&directory), &record.font)?;
+        let mut documents = record
+            .documents
+            .iter()
+            .enumerate()
+            .map(|(index, document)| {
+                let path = document_path(&directory, index, &document.blob);
+                Ok(Document {
+                    payload: Payload::verified(&path, &document.blob)?,
+                    role: document.role,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        documents.push(read_document()?);
+        self.publish(
+            record.original,
+            font,
+            documents,
+            record.source_url.as_deref(),
+            false,
+        )?
+        .into_iter()
+        .find(|entry| entry.face == face)
+        .ok_or_else(|| unknown_font(font_id))
+    }
+
+    pub(crate) fn set_source_url(&self, font_id: &str, url: Option<&str>) -> Result<FontInfo> {
+        if let Some(url) = url {
+            check_source_url(url)?;
+        }
+        let _lock = self.lock(true)?;
+        let (directory, mut record, key, _) = self.entry(font_id)?;
+        record.update_source_url(&directory, url)?;
+        record
+            .fonts(&directory, key)
             .into_iter()
-            .find(|entry| entry.face == face)
+            .find(|entry| entry.id == font_id)
             .ok_or_else(|| unknown_font(font_id))
     }
 
@@ -178,11 +237,14 @@ impl Imports {
         copy_files(destination, &items)
     }
 
+    // The caller holds the exclusive import lock across lookup and publication.
     fn publish(
         &self,
         original: PathBuf,
         font: Payload,
         mut documents: Vec<Document>,
+        source_url: Option<&str>,
+        replace_source_url: bool,
     ) -> Result<Vec<FontInfo>> {
         let faces: Vec<Face> = read_faces(&font.bytes)
             .map_err(|error| {
@@ -212,16 +274,19 @@ impl Imports {
 
         let key = group_key(&font, &documents);
         let destination = self.directory.join(&key);
-        let _lock = self.lock(true)?;
         if destination.is_dir() {
-            let existing = Record::open(&destination)?;
+            let mut existing = Record::open(&destination)?;
             existing.verify(&destination)?;
+            if source_url.is_some() && (replace_source_url || existing.source_url.is_none()) {
+                existing.update_source_url(&destination, source_url)?;
+            }
             return Ok(existing.fonts(&destination, &key));
         }
 
         let temporary = crate::tempfile::tempdir_in(&self.directory)?;
         let record = Record {
             original,
+            source_url: source_url.map(str::to_owned),
             font: font.blob,
             faces,
             documents: documents
@@ -305,6 +370,19 @@ impl Record {
         Ok(record)
     }
 
+    fn update_source_url(&mut self, directory: &Path, url: Option<&str>) -> Result<()> {
+        if self.source_url.as_deref() != url {
+            self.source_url = url.map(str::to_owned);
+            let mut staged = crate::tempfile::NamedTempFile::new_in(directory)?;
+            serde_json::to_writer(&mut staged, self)?;
+            staged.as_file().sync_all()?;
+            staged
+                .persist(directory.join("record.json"))
+                .map_err(|error| error.error)?;
+        }
+        Ok(())
+    }
+
     fn font_path(&self, directory: &Path) -> PathBuf {
         directory.join("font").join(&self.font.name)
     }
@@ -341,6 +419,7 @@ impl Record {
                 style: face.style.clone(),
                 version: face.version.clone(),
                 source: Some(self.original.display().to_string()),
+                source_url: self.source_url.clone(),
                 path: path.clone(),
                 face: face.index,
                 sha256: self.font.digest.clone(),
@@ -390,12 +469,57 @@ impl Payload {
 }
 
 impl Document {
+    fn license_text(text: &[u8]) -> Result<Self> {
+        if text.is_empty() || std::str::from_utf8(text).is_err() {
+            return Err(Error::new(
+                "invalid_license_text",
+                "Expected non-empty UTF-8 license text",
+            ));
+        }
+        Ok(Self {
+            payload: Payload {
+                blob: Blob {
+                    name: "license.txt".into(),
+                    digest: sha256(text),
+                },
+                bytes: text.to_vec(),
+            },
+            role: DocumentRole::Private,
+        })
+    }
+
     fn read(path: &Path, role: DocumentRole) -> Result<Self> {
         Ok(Self {
             payload: Payload::read(path)?,
             role,
         })
     }
+}
+
+/// Checks the syntax of a source URL without normalizing or fetching it.
+pub fn check_source_url(url: &str) -> Result<()> {
+    let valid = |url: &str| {
+        let Some((scheme, tail)) = url.split_once("://") else {
+            return false;
+        };
+        let authority = tail.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = authority.split(':').next().unwrap_or_default();
+        url.len() <= 2048
+            && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+            && !host.is_empty()
+            && !url
+                .bytes()
+                .any(|byte| byte == b' ' || byte.is_ascii_control())
+            && authority.is_ascii()
+            && !authority.contains(['@', '<', '>', '"', '{', '}', '|', '\\', '^', '`'])
+    };
+    if !valid(url) {
+        return Err(Error::new(
+            "invalid_url",
+            "Expected an HTTP or HTTPS source URL",
+        ));
+    }
+    Ok(())
 }
 
 fn group_key(font: &Payload, documents: &[Document]) -> String {

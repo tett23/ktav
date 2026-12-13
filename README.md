@@ -67,6 +67,13 @@ ktav license check --format epub --font-use bundled "$font_id"
 
 Use `ktav import FONT_FILE` to keep a local copy of a font outside the catalog.
 Add `--license FILE` for a private agreement and `--notice FILE` for a document to accompany distribution.
+Use `--license -` to read a non-empty UTF-8 license from standard input and `--source-url URL` to record where you obtained the font.
+For an existing import, use `ktav local set-license FONT_ID -` to add license text, `ktav local set-source-url FONT_ID URL` to set the URL, and `ktav local unset-source-url FONT_ID` to clear it.
+The URL appears in `ktav show` and in the `source_url` field of JSON search and show results.
+Changing the URL keeps the font ID.
+Adding a license document changes the ID when it changes the set of documents.
+[ADR 0042](docs/adr/0042-record-import-source-urls-and-pasted-license-texts.md)
+
 Use `ktav local register PATH` to index a font file or directory in place.
 
 Run `ktav help` for the command list and `ktav help local register` for a command's arguments.
