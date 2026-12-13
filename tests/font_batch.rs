@@ -17,6 +17,7 @@ fn with_font(test: impl FnOnce(&Source<'_>)) {
         style: "Regular".into(),
         version: Some("1.000".into()),
         source: Some("ADR 0047 fixtures".into()),
+        source_url: None,
         path: "edit.ttf".into(),
         face: 0,
         sha256: sha256(FONT),
