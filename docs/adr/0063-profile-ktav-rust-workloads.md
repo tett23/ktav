@@ -1,6 +1,6 @@
 # ADR 0063: Rust の関数名付きで ktav の CPU 使用箇所を計測する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
