@@ -325,6 +325,7 @@ The [profiling procedure](docs/specifications.md#開発時のプロファイリ�
 ## Releases
 
 The Release workflow packages `ktav` for Linux x86-64, Linux AArch64, and macOS Apple silicon. It also packages `ktav.wasm` for WASI Preview 1.
+The native release test step builds the CLI that the workflow checks and packages. [Rust CI build procedure](docs/adr/0067-avoid-redundant-cargo-ci-builds.md)
 After the version change reaches `main`, run the Release workflow manually before tagging to warm the Rust build cache and check the packages. Download the archives and SHA-256 files from Actions.
 
 For a release, set the version in `Cargo.toml` and update `Cargo.lock`, then push an annotated tag for that commit on `main`, such as `v0.1.0`.
