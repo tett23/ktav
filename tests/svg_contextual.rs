@@ -226,6 +226,33 @@ fn adr0054_i1_rebuild_rejects_a_hole_closed_by_rounding() {
 }
 
 #[test]
+fn adr0054_i1_rebuild_rejects_a_hole_tangent_to_the_rounded_outer_line() {
+    let source = manifest("outline = \"glyf\"", &GLYPHS[..1], "");
+    for transform in ["", " transform=\"matrix(1 .5 0 1 0 0)\""] {
+        for (offset, valid) in [(0.25, false), (0.0, true), (1.25, true)] {
+            // The untransformed quadratic has y = 100 + offset + (3t - 1)^2.
+            // At offset 0.25 the rounded hole touches the outer contour at t = 1/3.
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+<path{transform} d="M100 100H900V900H100Z M300 {}V500H600V{}Q450 {} 300 {}Z"/>
+</svg>"#,
+                101.0 + offset,
+                104.0 + offset,
+                98.0 + offset,
+                101.0 + offset,
+            );
+            let (dir, result) = build(&source, &svg);
+            if valid {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().code, "outline_topology_changed");
+                assert!(!dir.path().join("out").exists());
+            }
+        }
+    }
+}
+
+#[test]
 fn adr0054_i1_rebuild_matches_the_legacy_cff_manifest_record() {
     let plain = manifest("", &GLYPHS[..1], "");
     let explicit = manifest("outline = \"cff\"", &GLYPHS[..1], "");

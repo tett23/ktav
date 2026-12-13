@@ -1,5 +1,7 @@
 //! Compares the contour arrangement before and after TrueType conversion.
 
+mod contact;
+
 use super::outline::{self, Contour, Segment};
 use crate::{Error, Result};
 
@@ -27,9 +29,12 @@ pub(super) fn check(before: &[Contour], after: &[Contour]) -> Result<()> {
             return Err(changed());
         }
     }
-    let before: Vec<_> = before.iter().map(|contour| polyline(contour)).collect();
-    let after: Vec<_> = after.iter().map(|contour| polyline(contour)).collect();
-    if containment(&before) != containment(&after) || crossings(&before) != crossings(&after) {
+    let before_path: Vec<_> = before.iter().map(|contour| polyline(contour)).collect();
+    let after_path: Vec<_> = after.iter().map(|contour| polyline(contour)).collect();
+    if containment(&before_path) != containment(&after_path)
+        || crossings(&before_path) != crossings(&after_path)
+        || contact::gained_line_tangency(before, after)
+    {
         return Err(changed());
     }
     Ok(())
