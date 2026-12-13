@@ -1734,3 +1734,54 @@ fn adr0045_i14_general_format_14_writer_keeps_composite_bytes() {
         ]
     );
 }
+
+#[test]
+fn adr0043_i4_i6_emoji_inspection_uses_composition_version_and_rejection() {
+    use ktav_fonts::probe::{Target, inspect};
+    let faces = sequence_faces(sequence_face(&[]));
+    let inspect_emoji = |bytes: &[u8]| {
+        inspect(&Target {
+            source: "emoji".to_owned(),
+            bytes: bytes.to_vec(),
+            face: Some(0),
+        })
+        .unwrap()
+        .faces
+        .into_iter()
+        .next()
+        .unwrap()
+        .emoji
+        .unwrap()
+    };
+    let emoji = inspect_emoji(&faces.iter().find(|(id, _)| *id == "emoji").unwrap().1);
+    assert!(emoji.composable.accepted);
+    let value: serde_json::Value = with_faces(&faces, |sources| {
+        let recipe = recipe(DIGITS6, SEQUENCE_TAIL);
+        let allocations = allocate(&recipe, sources).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let written = ktav_fonts::compose_ttf::export(
+            &recipe,
+            sources,
+            &allocations,
+            &temp.path().join("out"),
+        )
+        .unwrap();
+        serde_json::from_slice(&std::fs::read(written.composition).unwrap()).unwrap()
+    });
+    assert_eq!(value["emoji_unicode_version"], emoji.unicode_version);
+
+    let bytes = Face::new(vec![0, 100, 101], &[(0x1F600, 1)])
+        .with_uvs(Uvs {
+            selector: 0xFE0F,
+            defaults: Vec::new(),
+            mapped: vec![(0x1F600, 2)],
+        })
+        .bytes();
+    let reported = inspect_emoji(&bytes).composable;
+    assert!(!reported.accepted);
+    assert_eq!(reported.reason, Some("variation_sequence"));
+    let faces = [("text", text_face(500, &[0x41])), ("emoji", bytes)];
+    let error = compose_error(&recipe(TEXT6, "emoji = { font = \"emoji\" }\n"), &faces);
+    assert_eq!(error.code, "unsupported_composite_font");
+    assert_eq!(error.message, reported.message.unwrap());
+}

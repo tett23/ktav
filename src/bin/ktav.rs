@@ -1069,6 +1069,26 @@ fn display_inspection(inspection: &Inspection) -> String {
                 format!("  outlines: {}", list(&tags(&face.outlines))),
                 format!("  color: {}", list(&tags(&face.color))),
                 format!(
+                    "  emoji: {}",
+                    face.emoji.as_ref().map_or_else(
+                        || "none".to_owned(),
+                        |emoji| {
+                            let composable = emoji.composable.reason.map_or_else(
+                                || "composable".to_owned(),
+                                |reason| format!("not composable ({reason})"),
+                            );
+                            format!(
+                                "{} of {} (Unicode {}), outline {}, color {}, {composable}",
+                                emoji.mapped,
+                                emoji.class_size,
+                                emoji.unicode_version,
+                                or_none(&emoji.outline),
+                                or_none(&emoji.color),
+                            )
+                        },
+                    )
+                ),
+                format!(
                     "  axes: {}",
                     list(
                         &face

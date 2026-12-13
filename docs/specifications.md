@@ -980,6 +980,20 @@ WOFF、WOFF2、gzip などの入れ物と dfont を受けつけるのは `valida
 加えて、`gsub` と `gpos` のスクリプト、言語システム、機能の参照を返す。
 出どころのテーブルが無いか読めない値は、`null` か空の配列にし、操作は止めない。
 
+各フェイスの `emoji` は、絵文字の文字種の表の Unicode の版 `unicode_version` と符号位置の総数 `class_size` を返す。
+`mapped` は、`compose` が選ぶ Unicode の `cmap` サブテーブルで、グリフ 0 以外に対応する絵文字の符号位置の数である。
+その符号位置のうち、アウトラインのある字形に対応する数を `outline`、カラーの字形に対応する数を `color` に返す。
+字形に両方があれば、両方に数える。
+対応するテーブルを読めないときは、`outline` または `color` を `null` にする。
+WASI、フェイスや `cmap` を読めない場合、または `compose` が使える Unicode サブテーブルが無い場合には、`emoji` 全体を `null` にする。
+
+`emoji.composable` は、`compose` が絵文字の書体として一つのフェイスを受け付けるかを `accepted` で返す。
+受け付けないときは、最初に該当した検査の `reason` と `message` を返す。
+受け付けるときは、両方とも `null` である。
+ほかの書体との組み合わせなど、合成設定に依存する条件は `compose` で検査する。
+人が読める出力では、`color` の行の直後に `emoji` の行を表示する。
+[ADR 0043](adr/0043-report-emoji-coverage-in-font-inspect.md) を参照。
+
 `inspect` の人が読める出力は、`--json` の出力と違い、タグの終わりの空白を書かず、値が無いことを `none` で表す。
 テーブル、スクリプト、言語、機能のタグは、終わりの空白を除いて書く (`CFF ` は `CFF` と書く)。
 値が `null` か空の配列のキーの行は `  <キー>: none` と書くので、人が読める出力では `null` と空の配列を区別しない。
