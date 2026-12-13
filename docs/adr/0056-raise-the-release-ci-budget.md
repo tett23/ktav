@@ -1,6 +1,6 @@
 # ADR 0056: 配布 CI の予算を480秒に上げる
 
-Status: superseded-pending [{"part":"rc8 のタグを打ち直す手順、A2 とそのテスト設計","by":["docs/adr/0059-verify-release-budget-on-the-next-release.md"],"kind":"replace"}]
+Status: superseded [{"part":"rc8 のタグを打ち直す手順、A2 とそのテスト設計","by":["docs/adr/0059-verify-release-budget-on-the-next-release.md"],"kind":"replace"}]
 
 ## 文脈
 
