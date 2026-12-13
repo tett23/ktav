@@ -236,6 +236,16 @@ Rust の `Library::open` は既定で索引を使わず、`with_system_font_inde
 索引の読み書きに失敗しても検索結果に影響しない。
 `--license-text` の説明と著作権表示は、選ばれたファイルから読む。
 
+既定の検索で索引の鍵が一致していても、ファイルの内容が書き換わっている場合がある。
+現在のファイルから検索するには、`ktav search --refresh-system-index` を使う。
+この指定では、システムフォントの検索行を、各ファイルを読み直して作る。
+絞り込みと範囲の終端は既存の規則に従う。
+コールバックを含む検索が正常に終わると、読み直した項目で索引を更新する。
+索引を保存できなくても現在のファイルから得た結果を返す。
+この指定が索引に作用するのは、システムフォントを検索するときに限る。
+Rust では、索引のパスを指定した `Library` に `with_system_font_index_refresh(true)` を使う。
+[ADR 0062](adr/0062-allow-an-uncached-system-font-search.md)
+
 システムフォントだけの検索は `--state-dir` の下に `local/` と `local/fonts/` を用意する。
 索引は `--state-dir` の外に置き、システムフォントの検索はロックを取らない。
 [ADR 0041](adr/0041-index-system-fonts-per-machine.md)

@@ -44,6 +44,9 @@ The CLI keeps a system font index at `~/Library/Caches/ktav/system-fonts.json` o
 On Linux it uses `$XDG_CACHE_HOME/ktav/system-fonts.json` if `XDG_CACHE_HOME` is absolute, or `~/.cache/ktav/system-fonts.json` otherwise.
 The index stays on this machine even when multiple installations share a state directory. Use `ktav cache clear` to remove it.
 
+Search reuses system font entries when the file metadata matches, so a change that leaves the metadata unchanged can keep a stale result.
+Use `ktav search --refresh-system-index` to read the current system font files and refresh the local index after a successful search.
+
 Search results report whether each font is available and whether ktav can verify permission for the selected use.
 Use `ktav search --for pdf-embed` to check a PDF candidate, or choose `project`, `print`, `html-bundle`, `epub-bundle`, or `compose`.
 Add `--whole-font` for a PDF export that embeds the entire font.

@@ -45,6 +45,9 @@ enum Command {
         query: Option<String>,
         #[arg(long, value_enum)]
         source: Option<Source>,
+        /// Read system fonts again and refresh the local index
+        #[arg(long)]
+        refresh_system_index: bool,
         /// Include the available license body in each result.
         #[arg(long)]
         license_text: bool,
@@ -648,6 +651,7 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
         Command::Search {
             query,
             source,
+            refresh_system_index,
             license_text,
             purpose,
             whole_font,
@@ -658,6 +662,7 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
             let mut rows = Vec::new();
             let mut wrote_row = false;
             let mut stdout = io::stdout().lock();
+            let library = library.with_system_font_index_refresh(refresh_system_index);
             let diagnostics = library.visit_search_for(
                 query.as_deref(),
                 source.map(Origin::from),

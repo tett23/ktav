@@ -38,6 +38,7 @@ pub fn default_system_font_index() -> Option<PathBuf> {
 pub struct Library {
     state_dir: PathBuf,
     system_font_index: Option<PathBuf>,
+    refresh_system_font_index: bool,
     local: LocalStore,
     imports: Imports,
 }
@@ -113,6 +114,7 @@ impl Library {
         Ok(Self {
             state_dir: state_dir.to_path_buf(),
             system_font_index: None,
+            refresh_system_font_index: false,
             local: LocalStore::open(state_dir)?,
             imports: Imports::open(state_dir)?,
         })
@@ -121,6 +123,12 @@ impl Library {
     /// Opts into a system font index for searches and ID lookups.
     pub fn with_system_font_index(mut self, path: Option<PathBuf>) -> Self {
         self.system_font_index = path;
+        self
+    }
+
+    /// Reads system files again during searches and refreshes the configured index.
+    pub fn with_system_font_index_refresh(mut self, refresh: bool) -> Self {
+        self.refresh_system_font_index = refresh;
         self
     }
 
@@ -309,7 +317,10 @@ impl Library {
             };
             visit_system_search(
                 paths,
-                self.system_font_index.as_deref(),
+                crate::system::IndexUse::from_path(
+                    self.system_font_index.as_deref(),
+                    self.refresh_system_font_index,
+                ),
                 &filter,
                 license_text,
                 purpose,
@@ -1092,7 +1103,7 @@ fn import_search_entry(
 
 pub(crate) fn visit_system_search(
     paths: Vec<PathBuf>,
-    index_path: Option<&Path>,
+    index_use: crate::system::IndexUse<'_>,
     filter: &SearchQuery,
     license_text: bool,
     purpose: FontPurpose,
@@ -1101,7 +1112,7 @@ pub(crate) fn visit_system_search(
 ) -> Result<()> {
     crate::system::visit_fonts(
         paths,
-        index_path,
+        index_use,
         filter,
         license_text,
         range,
