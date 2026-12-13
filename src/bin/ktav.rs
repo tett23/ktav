@@ -141,6 +141,10 @@ enum FontCommand {
         #[arg(long, value_name = "DIR")]
         to: PathBuf,
     },
+    /// Read and edit managed font editions using a versioned change list.
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[command(subcommand)]
+    Batch(FontBatchCommand),
     /// Show the metadata of each face.
     Inspect {
         #[command(flatten)]
@@ -201,6 +205,25 @@ enum FontCommand {
         palette: Option<u16>,
         #[arg(long, value_name = "FILE")]
         output: PathBuf,
+    },
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[derive(Subcommand)]
+enum FontBatchCommand {
+    /// Read glyphs and positioning data from a managed font edition.
+    Inspect {
+        #[arg(value_name = "FONT_ID")]
+        font: String,
+    },
+    /// Apply a versioned batch to a managed font edition.
+    Apply {
+        #[arg(value_name = "FONT_ID")]
+        font: String,
+        #[arg(value_name = "EDITS_JSON")]
+        edits: PathBuf,
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
     },
 }
 
@@ -903,16 +926,13 @@ fn download_notice(version: &str, size: Option<u64>) -> String {
 const INVALID_FONT_EXIT: u8 = 3;
 
 fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) -> Result<ExitCode> {
-    let library_target = |id: &str| {
-        let state_dir = match &state_dir {
-            Some(directory) => directory.clone(),
-            None => default_state_dir()?,
-        };
-        open_cli_library(&state_dir)?.probe_target_with_path(id)
+    let open_library = || match &state_dir {
+        Some(directory) => open_cli_library(directory),
+        None => open_cli_library(&default_state_dir()?),
     };
     let load = |target: FaceTarget| match (target.font, target.file) {
         (_, Some(path)) => Target::from_file(&path, target.face).map(|font| (font, Some(path))),
-        (Some(id), None) => library_target(&id),
+        (Some(id), None) => open_library()?.probe_target_with_path(&id),
         (None, None) => unreachable!("clap requires FONT_ID or --file"),
     };
     match command {
@@ -926,12 +946,27 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
         #[cfg(any(target_vendor = "apple", target_os = "linux"))]
         FontCommand::Edit { manifest, to } => {
             let manifest = ktav_fonts::glyphs::edit::EditManifest::from_path(&manifest)?;
-            let state_dir = match &state_dir {
-                Some(directory) => directory.clone(),
-                None => default_state_dir()?,
+            emit(json, &open_library()?.edit_font(&manifest, &to)?, |edit| {
+                format!("Edited {}", edit.font.display())
+            })?;
+        }
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        FontCommand::Batch(FontBatchCommand::Inspect { font }) => {
+            let view = open_library()?.inspect_font_for_batch(&font)?;
+            emit(json, &view, |view| {
+                format!("Read {} glyphs from face {}.", view.glyphs.len(), view.face)
+            })?;
+        }
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        FontCommand::Batch(FontBatchCommand::Apply { font, edits, to }) => {
+            let with_path = |mut error: Error| {
+                error.path = Some(edits.clone());
+                error
             };
-            let library = open_cli_library(&state_dir)?;
-            emit(json, &library.edit_font(&manifest, &to)?, |edit| {
+            let bytes = std::fs::read(&edits).map_err(|error| with_path(error.into()))?;
+            let batch = serde_json::from_slice(&bytes).map_err(|error| with_path(error.into()))?;
+            let result = open_library()?.edit_font_batch(&font, &batch, &to)?;
+            emit(json, &result, |edit| {
                 format!("Edited {}", edit.font.display())
             })?;
         }
