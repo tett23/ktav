@@ -14,6 +14,7 @@ fn record(id: &str, version: &str, font: &[u8], documents: &[&[u8]]) -> FontInfo
         style: "Regular".into(),
         version: Some(version.into()),
         source: Some("Test source".into()),
+        source_url: None,
         path: "catalog/Test.ttf".into(),
         face: 0,
         sha256: sha256(font),

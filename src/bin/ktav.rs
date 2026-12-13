@@ -7,7 +7,8 @@ use ktav_fonts::compose::Recipe;
 use ktav_fonts::permissions::{self, Permission, PermissionUse, ProjectFont};
 use ktav_fonts::{
     CopyResult, EmbeddedText, Error, FontInfo, FontPurpose, FontSearchEntry, FontSelection,
-    FontSelectionBasis, Library, LicenseKind, Origin, Result, default_state_dir,
+    FontSelectionBasis, Library, LicenseKind, LicenseSource, Origin, Result, check_source_url,
+    default_state_dir,
     license::{Format, LicenseReport, Use},
     local::Registration,
     probe::{self, Inspection, RenderRequest, ShapeRequest, Shaping, Subject, Target, Validation},
@@ -16,7 +17,7 @@ use serde::Serialize;
 use std::{
     borrow::Cow,
     fmt::Write as _,
-    io::{self, Write as _},
+    io::{self, Read as _, Write as _},
     num::NonZeroU16,
     ops::Range,
     path::{Path, PathBuf},
@@ -78,9 +79,12 @@ enum Command {
     Import {
         #[arg(value_name = "FONT_FILE")]
         font: PathBuf,
-        /// Keep a license or private agreement with the import.
+        /// Keep a license with the import. Use - once to read UTF-8 text from stdin.
         #[arg(long, value_name = "FILE")]
         license: Vec<PathBuf>,
+        /// Record where the font was obtained.
+        #[arg(long, value_name = "URL")]
+        source_url: Option<String>,
         /// Mark a document to include when the font is copied for distribution.
         #[arg(long, value_name = "FILE")]
         notice: Vec<PathBuf>,
@@ -325,7 +329,20 @@ enum LocalCommand {
     SetLicense {
         #[arg(value_name = "FONT_ID")]
         font: String,
+        /// License document. For imports, use - to read UTF-8 text from stdin.
+        #[arg(value_name = "FILE")]
         path: PathBuf,
+    },
+    /// Set the source URL of an imported font.
+    SetSourceUrl {
+        #[arg(value_name = "FONT_ID")]
+        font: String,
+        url: String,
+    },
+    /// Clear the source URL of an imported font.
+    UnsetSourceUrl {
+        #[arg(value_name = "FONT_ID")]
+        font: String,
     },
 }
 
@@ -616,6 +633,7 @@ fn main() -> ExitCode {
 }
 
 fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<()> {
+    let mut license_text = preflight_import_input(&command)?;
     let state_dir = match state_dir {
         Some(directory) => directory,
         None => default_state_dir()?,
@@ -683,8 +701,23 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
             font,
             license,
             notice,
+            source_url,
         } => {
-            let fonts = library.imports().import(&font, &license, &notice)?;
+            let licenses: Vec<_> = license
+                .into_iter()
+                .map(
+                    |path| match license_text.take_if(|_| path.as_os_str() == "-") {
+                        Some(text) => LicenseSource::Text(text),
+                        None => LicenseSource::Path(path),
+                    },
+                )
+                .collect();
+            let fonts = library.imports().import_with_source(
+                &font,
+                &licenses,
+                &notice,
+                source_url.as_deref(),
+            )?;
             emit(json, &fonts, |fonts| display_fonts(fonts))
         }
         Command::Fetch { font } => emit(json, &library.fetch(&font)?, |result| {
@@ -697,7 +730,7 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
         Command::Cache(CacheCommand::Clear) => emit(json, &library.clear_cache()?, |count| {
             format!("Removed {count} cached bundles.")
         }),
-        Command::Local(command) => execute_local(&library, command, json),
+        Command::Local(command) => execute_local(&library, command, json, license_text),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::Catalog(CatalogCommand::Index) => emit(
             json,
@@ -1036,6 +1069,26 @@ fn display_inspection(inspection: &Inspection) -> String {
                 format!("  outlines: {}", list(&tags(&face.outlines))),
                 format!("  color: {}", list(&tags(&face.color))),
                 format!(
+                    "  emoji: {}",
+                    face.emoji.as_ref().map_or_else(
+                        || "none".to_owned(),
+                        |emoji| {
+                            let composable = emoji.composable.reason.map_or_else(
+                                || "composable".to_owned(),
+                                |reason| format!("not composable ({reason})"),
+                            );
+                            format!(
+                                "{} of {} (Unicode {}), outline {}, color {}, {composable}",
+                                emoji.mapped,
+                                emoji.class_size,
+                                emoji.unicode_version,
+                                or_none(&emoji.outline),
+                                or_none(&emoji.color),
+                            )
+                        },
+                    )
+                ),
+                format!(
                     "  axes: {}",
                     list(
                         &face
@@ -1239,7 +1292,75 @@ fn display_permission(record: &Permission) -> String {
     )
 }
 
-fn execute_local(library: &Library, command: LocalCommand, json: bool) -> Result<()> {
+fn preflight_import_input(command: &Command) -> Result<Option<Vec<u8>>> {
+    let use_stdin = match command {
+        Command::Import {
+            license,
+            notice,
+            source_url,
+            ..
+        } => {
+            if let Some(url) = source_url {
+                check_source_url(url)?;
+            }
+            if notice.iter().any(|path| path.as_os_str() == "-") {
+                return Err(Error::new("stdin_not_allowed", "--notice requires a file"));
+            }
+            let stdin_count = license
+                .iter()
+                .filter(|path| path.as_os_str() == "-")
+                .count();
+            if stdin_count > 1 {
+                return Err(Error::new(
+                    "stdin_used_twice",
+                    "Pass --license - at most once",
+                ));
+            }
+            stdin_count == 1
+        }
+        Command::Local(
+            LocalCommand::SetSourceUrl { font, .. } | LocalCommand::UnsetSourceUrl { font },
+        ) if !font.starts_with("import-") => {
+            return Err(Error::new(
+                "not_imported",
+                "Source URLs require an imported font",
+            ));
+        }
+        Command::Local(LocalCommand::SetSourceUrl { url, .. }) => {
+            check_source_url(url)?;
+            false
+        }
+        Command::Local(LocalCommand::SetLicense { font, path }) if path.as_os_str() == "-" => {
+            if !font.starts_with("import-") {
+                return Err(Error::new(
+                    "stdin_requires_import",
+                    "License text requires an imported font",
+                ));
+            }
+            true
+        }
+        _ => false,
+    };
+    if !use_stdin {
+        return Ok(None);
+    }
+    let mut text = Vec::new();
+    io::stdin().lock().read_to_end(&mut text)?;
+    if text.is_empty() || std::str::from_utf8(&text).is_err() {
+        return Err(Error::new(
+            "invalid_license_text",
+            "Expected non-empty UTF-8 license text",
+        ));
+    }
+    Ok(Some(text))
+}
+
+fn execute_local(
+    library: &Library,
+    command: LocalCommand,
+    json: bool,
+    license_text: Option<Vec<u8>>,
+) -> Result<()> {
     let local = library.local();
     match command {
         LocalCommand::Register { path } => {
@@ -1255,7 +1376,19 @@ fn execute_local(library: &Library, command: LocalCommand, json: bool) -> Result
             format!("Removed {}", display_registration(path))
         }),
         LocalCommand::SetLicense { font, path } => {
-            emit(json, &library.set_license(&font, &path)?, display_font)
+            let entry = match license_text {
+                Some(text) => library.set_license_text(&font, &text)?,
+                None => library.set_license(&font, &path)?,
+            };
+            emit(json, &entry, display_font)
+        }
+        LocalCommand::SetSourceUrl { font, url } => emit(
+            json,
+            &library.set_source_url(&font, Some(&url))?,
+            display_font,
+        ),
+        LocalCommand::UnsetSourceUrl { font } => {
+            emit(json, &library.set_source_url(&font, None)?, display_font)
         }
     }
 }
@@ -1399,6 +1532,9 @@ fn display_font(font: &FontInfo) -> String {
     ];
     if let Some(source) = &font.source {
         lines.push(format!("Source: {source}"));
+    }
+    if let Some(url) = &font.source_url {
+        lines.push(format!("Source URL: {url}"));
     }
     if let Some(version) = &font.version {
         lines.push(format!("Version: {version}"));

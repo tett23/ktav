@@ -67,6 +67,13 @@ ktav license check --format epub --font-use bundled "$font_id"
 
 Use `ktav import FONT_FILE` to keep a local copy of a font outside the catalog.
 Add `--license FILE` for a private agreement and `--notice FILE` for a document to accompany distribution.
+Use `--license -` to read a non-empty UTF-8 license from standard input and `--source-url URL` to record where you obtained the font.
+For an existing import, use `ktav local set-license FONT_ID -` to add license text, `ktav local set-source-url FONT_ID URL` to set the URL, and `ktav local unset-source-url FONT_ID` to clear it.
+The URL appears in `ktav show` and in the `source_url` field of JSON search and show results.
+Changing the URL keeps the font ID.
+Adding a license document changes the ID when it changes the set of documents.
+[ADR 0042](docs/adr/0042-record-import-source-urls-and-pasted-license-texts.md)
+
 Use `ktav local register PATH` to index a font file or directory in place.
 
 Run `ktav help` for the command list and `ktav help local register` for a command's arguments.
@@ -233,6 +240,11 @@ ktav font render --file Emoji.ttf --ppem 64 --char U+1F600 --color --output smil
 ```
 
 `inspect` lists names, metrics, the character count, outline and color tables, variation axes, the table directory, and the scripts and features of `GSUB` and `GPOS`.
+On macOS and Linux, the emoji summary counts mapped characters, outlines, and color glyphs.
+It also reports whether the face passes the per-face checks for composition.
+WASI reports `emoji: none` in text and `"emoji": null` in JSON.
+See [emoji coverage](docs/adr/0043-report-emoji-coverage-in-font-inspect.md).
+
 `validate` accepts WOFF, WOFF2, and other wrapped formats. It prints every finding and exits with code 3 when any finding is an error.
 `shape` reports glyph IDs, clusters, advances, offsets, and pen positions in font units. It rejects an unknown direction, script, or language instead of guessing. Separate features with commas or spaces; a feature that cannot be read stops the command.
 `render` writes a PNG: grayscale with black ink by default, or RGBA with color glyphs and bitmap strikes when you add `--color`. Choose a font palette with `--palette N`.
@@ -259,8 +271,10 @@ The Release workflow packages `ktav` for Linux x86-64, Linux AArch64, and macOS 
 After the version change reaches `main`, run the Release workflow manually before tagging to warm the Rust build cache and check the packages. Download the archives and SHA-256 files from Actions.
 
 For a release, set the version in `Cargo.toml` and update `Cargo.lock`, then push an annotated tag for that commit on `main`, such as `v0.1.0`.
-Write the English release notes in the tag annotation. A tag such as `v0.1.0-rc` publishes a prerelease when it matches the Cargo version and all build, test, checksum, and budget checks pass. The Release workflow has a 300-second budget for the sum of measured job times.
-[CLI release workflow ADR](docs/adr/0012-build-and-publish-cli-releases.md), [CI budget ADR](docs/adr/0029-limit-release-ci-and-cache-rust-builds.md) · [Release CI budget ADR](docs/adr/0029-limit-release-ci-and-cache-rust-builds.md)
+Write the English release notes in the tag annotation.
+A tag such as `v0.1.0-rc` publishes a prerelease when it matches the Cargo version and all build, test, checksum, and budget checks pass.
+The Release workflow has a 480-second budget for the sum of measured job times.
+[CLI release workflow ADR](docs/adr/0012-build-and-publish-cli-releases.md), [Release CI timing and cache ADR](docs/adr/0029-limit-release-ci-and-cache-rust-builds.md), [Release CI budget ADR](docs/adr/0056-raise-the-release-ci-budget.md)
 
 ## License
 

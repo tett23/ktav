@@ -191,6 +191,7 @@ fn metadata(id: &str, bytes: &[u8], license: &[u8]) -> FontInfo {
         style: "Regular".into(),
         version: Some("1.0".into()),
         source: Some("Test fonts".into()),
+        source_url: None,
         path: "font.ttf".into(),
         face: 0,
         sha256: sha256(bytes),

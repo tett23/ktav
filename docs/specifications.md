@@ -252,6 +252,20 @@ macOS と Linux の `ktav catalog index` は、使用中のカタログの検索
 取り込んだフォントを `copy --local-use` でコピーすると、フォントだけが指定先に置かれる。
 [ADR 0007](adr/0007-import-local-fonts.md)
 
+`ktav import FONT_FILE --source-url URL` は、入手元の HTTP または HTTPS の URL を入力どおりに記録する。
+URL の上限は 2,048 バイトで、ホストが空かホスト部分にユーザー情報がある URL はエラーになる。
+`ktav local set-source-url FONT_ID URL` で URL を設定し、`ktav local unset-source-url FONT_ID` で消す。
+URL は取り込んだフォントと文書の組ごとに一つ記録し、URL の変更でフォント ID は変わらない。
+同じ組を `--source-url` を指定せず取り込み直すと、記録済みの URL を引き継ぐ。
+`search --json` と `show --json` は URL を `source_url` に出し、URL が無いときは `null` を出す。
+
+`ktav import FONT_FILE --license -` と、取り込んだフォントに対する `ktav local set-license FONT_ID -` は、空でない UTF-8 の本文を標準入力から読み、受け取ったバイト列を私用文書 `license.txt` として保存する。
+一度の取り込みで標準入力から読める文書は一つで、配布に添える文書はファイルで指定する。
+`local set-license` は文書を足した組の ID を返す。
+できた組の URL があればそれを残し、無ければ元の組の URL を引き継ぐ。
+ファイル名 `-` を指定するときは `./-` と書く。
+[ADR 0042](adr/0042-record-import-source-urls-and-pasted-license-texts.md)
+
 ## 配布条件
 
 `ktav license check --format FORMAT --font-use MODE [FONT_ID ...]` は、必要な文書と確認事項を返す。
@@ -1009,6 +1023,20 @@ WOFF、WOFF2、gzip などの入れ物と dfont を受けつけるのは `valida
 加えて、`gsub` と `gpos` のスクリプト、言語システム、機能の参照を返す。
 出どころのテーブルが無いか読めない値は、`null` か空の配列にし、操作は止めない。
 
+各フェイスの `emoji` は、絵文字の文字種の表の Unicode の版 `unicode_version` と符号位置の総数 `class_size` を返す。
+`mapped` は、`compose` が選ぶ Unicode の `cmap` サブテーブルで、グリフ 0 以外に対応する絵文字の符号位置の数である。
+その符号位置のうち、アウトラインのある字形に対応する数を `outline`、カラーの字形に対応する数を `color` に返す。
+字形に両方があれば、両方に数える。
+対応するテーブルを読めないときは、`outline` または `color` を `null` にする。
+WASI、フェイスや `cmap` を読めない場合、または `compose` が使える Unicode サブテーブルが無い場合には、`emoji` 全体を `null` にする。
+
+`emoji.composable` は、`compose` が絵文字の書体として一つのフェイスを受け付けるかを `accepted` で返す。
+受け付けないときは、最初に該当した検査の `reason` と `message` を返す。
+受け付けるときは、両方とも `null` である。
+ほかの書体との組み合わせなど、合成設定に依存する条件は `compose` で検査する。
+人が読める出力では、`color` の行の直後に `emoji` の行を表示する。
+[ADR 0043](adr/0043-report-emoji-coverage-in-font-inspect.md) を参照。
+
 `inspect` の人が読める出力は、`--json` の出力と違い、タグの終わりの空白を書かず、値が無いことを `none` で表す。
 テーブル、スクリプト、言語、機能のタグは、終わりの空白を除いて書く (`CFF ` は `CFF` と書く)。
 値が `null` か空の配列のキーの行は `  <キー>: none` と書くので、人が読める出力では `null` と空の配列を区別しない。
@@ -1098,10 +1126,13 @@ WASI 向けには `wasm32-wasip1` をビルドし、Wasmtime で `ktav.wasm` が
 WASI 版の利用時は、Wasmtime にディレクトリを公開し、ハッシュを検証したカタログ ZIP の保管先を `--state-dir` で指定する。
 `ktav font` の四つのコマンドも WASI 版で使える。
 ネットワークからのカタログ取得、OS フォント列挙、フォント合成、ワークスペースの個別許可の判定と管理にはネイティブ版を使う。
-Release ワークフローは、版の確認、各ターゲットのパッケージ化、配布アーカイブの SHA-256 検証までにかかった各ジョブの時間を足し、合計300秒以内かを確かめる。計測は各ジョブの最初の計測ステップから始まる。ランナー割り当て前の待ち時間、キャッシュの保存、Actions へのアーティファクトのアップロード、ジョブ後処理、GitHub Releases への公開は計測の対象外とする。
+
+Release ワークフローは、版の確認、各ターゲットのパッケージ化、配布アーカイブの SHA-256 検証までにかかった各ジョブの時間を足し、合計 480 秒以内かを確かめる。
+計測は各ジョブの最初の計測ステップから始まる。
+ランナー割り当て前の待ち時間、キャッシュの保存、Actions へのアーティファクトのアップロード、ジョブ後処理、GitHub Releases への公開は計測の対象外とする。
 
 手動実行では、四つの配布物を Actions から取得できる。版を更新したコミットが `main` に入った後に手動実行すると、配布タグの実行で復元する Rust のビルドキャッシュを用意できる。注釈付きタグの push で、四つのビルドとテスト、チェックサム、予算の検査がすべて成功すると、GitHub Releases にアーカイブと SHA-256 ファイルを添付する。
-[ADR 0012](adr/0012-build-and-publish-cli-releases.md)、[ADR 0024](adr/0024-retire-intel-mac-release-artifacts.md)、[ADR 0025](adr/0025-package-the-wasi-cli.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)
+[ADR 0012](adr/0012-build-and-publish-cli-releases.md)、[ADR 0024](adr/0024-retire-intel-mac-release-artifacts.md)、[ADR 0025](adr/0025-package-the-wasi-cli.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)、[ADR 0056](adr/0056-raise-the-release-ci-budget.md)
 
 ## CI
 

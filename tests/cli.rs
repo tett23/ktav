@@ -1915,3 +1915,353 @@ fn adr0047_a3_edit_then_validate_has_no_error() {
     );
     assert_eq!(validation["errors"], 0, "{validation:#}");
 }
+
+fn import_input(state: &Path, arguments: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ktav"))
+        .arg("--state-dir")
+        .arg(state)
+        .arg("--json")
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if let Err(error) = child.stdin.take().unwrap().write_all(input) {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+    child.wait_with_output().unwrap()
+}
+
+fn import_success(output: Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn import_error(output: Output, code: &str) {
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stderr)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(error["code"], code);
+}
+
+fn import_state_snapshot(path: &Path) -> BTreeMap<PathBuf, Option<String>> {
+    fn visit(path: &Path, snapshot: &mut BTreeMap<PathBuf, Option<String>>) {
+        if path.is_dir() {
+            snapshot.insert(path.to_owned(), None);
+            for entry in fs::read_dir(path).unwrap() {
+                visit(&entry.unwrap().path(), snapshot);
+            }
+        } else if path.is_file() {
+            snapshot.insert(path.to_owned(), Some(sha256(&fs::read(path).unwrap())));
+        }
+    }
+    let mut snapshot = BTreeMap::new();
+    visit(path, &mut snapshot);
+    snapshot
+}
+
+#[test]
+fn adr0042_i1_i2_i3_i4_i9_a1_a2_a3_source_url_updates_in_place() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let font = write_font(temp.path(), "Personal.ttf", "Personal");
+    let args = ["import", font.to_str().unwrap(), "--license", "-"];
+    let original = import_success(import_input(&state, &args, b"Terms\r\n"));
+    let id = original[0]["id"].as_str().unwrap();
+    assert_eq!(original[0].get("source_url"), Some(&Value::Null));
+    let check = [
+        "license",
+        "check",
+        "--format",
+        "epub",
+        "--font-use",
+        "bundled",
+        id,
+    ];
+    let assessment = json(&state, &check);
+    let url = "HTTP://Example.com/origin";
+    let updated = import_success(import_input(
+        &state,
+        &[&args[..], &["--source-url", url]].concat(),
+        b"Terms\r\n",
+    ));
+    assert_eq!(updated[0]["id"], id);
+    assert_eq!(updated[0]["source_url"], url);
+    assert_eq!(updated[0]["source"], original[0]["source"]);
+    assert_eq!(json(&state, &["show", id])["source_url"], url);
+    let human = run(&state, &["show", id]);
+    assert!(String::from_utf8_lossy(&human.stdout).contains(&format!("Source URL: {url}")));
+    assert_eq!(
+        json(&state, &["search", "--source", "import"])[0]["source_url"],
+        url
+    );
+    assert_eq!(json(&state, &check), assessment);
+    assert_eq!(
+        import_success(import_input(&state, &args, b"Terms\r\n"))[0],
+        updated[0]
+    );
+
+    let prefix = "https://example.com/";
+    let long = format!("{prefix}{}", "p".repeat(2048 - prefix.len()));
+    let replaced = import_success(import_input(
+        &state,
+        &[&args[..], &["--source-url", &long]].concat(),
+        b"Terms\r\n",
+    ));
+    assert_eq!(replaced[0]["id"], id);
+    assert_eq!(replaced[0]["source_url"], long);
+    let set = json(&state, &["local", "set-source-url", id, url]);
+    assert_eq!(set["id"], id);
+    assert_eq!(set["source_url"], url);
+    let appended = import_success(import_input(
+        &state,
+        &["local", "set-license", id, "-"],
+        b"More",
+    ));
+    assert_ne!(appended["id"], id);
+    assert_eq!(appended["source_url"], url);
+    let unset = json(&state, &["local", "unset-source-url", id]);
+    assert_eq!(unset["id"], id);
+    assert_eq!(unset.get("source_url"), Some(&Value::Null));
+}
+
+#[test]
+fn adr0042_i5_i7_i11_i13_i14_preflight_errors_preserve_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let empty_state = temp.path().join("empty");
+    let populated_state = temp.path().join("populated");
+    let font = write_font(temp.path(), "Personal.ttf", "Personal");
+    let file = font.to_str().unwrap();
+    json(&populated_state, &["import", file]);
+    fs::write(temp.path().join("-"), b"Existing file").unwrap();
+    let long = format!("https://example.com/{}", "p".repeat(2029));
+    for state in [&empty_state, &populated_state] {
+        let before = import_state_snapshot(state);
+        for url in [
+            "ftp://example.com/",
+            "https://",
+            "https://:80/",
+            "https://example.com/a b",
+            "https://user@example.com/",
+            "https://é.test/",
+            "http://host\\part/",
+            long.as_str(),
+        ] {
+            import_error(
+                import_input(state, &["import", file, "--source-url", url], b""),
+                "invalid_url",
+            );
+        }
+        let bad_inputs: &[(&[&str], &[u8], &str)] = &[
+            (
+                &["import", file, "--license", "-"],
+                b"",
+                "invalid_license_text",
+            ),
+            (
+                &["import", file, "--license", "-"],
+                &[255],
+                "invalid_license_text",
+            ),
+            (
+                &["import", file, "--license", "-", "--license", "-"],
+                b"",
+                "stdin_used_twice",
+            ),
+            (&["import", file, "--notice", "-"], b"", "stdin_not_allowed"),
+            (
+                &["import", file, "--notice", "-", "--source-url", "bad"],
+                b"",
+                "invalid_url",
+            ),
+            (
+                &["local", "set-license", "local-id", "-"],
+                b"",
+                "stdin_requires_import",
+            ),
+            (
+                &["local", "set-source-url", "local-id", "bad"],
+                b"",
+                "not_imported",
+            ),
+            (
+                &["local", "unset-source-url", "catalog-id"],
+                b"",
+                "not_imported",
+            ),
+        ];
+        for &(args, body, code) in bad_inputs {
+            import_error(import_input(state, args, body), code);
+        }
+        let notice = Command::new(env!("CARGO_BIN_EXE_ktav"))
+            .current_dir(temp.path())
+            .arg("--state-dir")
+            .arg(state)
+            .args(["--json", "import", file, "--notice", "-"])
+            .output()
+            .unwrap();
+        import_error(notice, "stdin_not_allowed");
+        assert_eq!(import_state_snapshot(state), before);
+    }
+    let literal = Command::new(env!("CARGO_BIN_EXE_ktav"))
+        .current_dir(temp.path())
+        .arg("--state-dir")
+        .arg(&populated_state)
+        .args(["--json", "import", file, "--notice", "./-"])
+        .output()
+        .unwrap();
+    let literal = import_success(literal);
+    let notice = literal[0]["licenses"][0]["path"].as_str().unwrap();
+    assert_eq!(fs::read(notice).unwrap(), b"Existing file");
+
+    let before = import_state_snapshot(&populated_state);
+    let missing = format!("import-{}:0", "0".repeat(64));
+    for args in [
+        &["local", "set-source-url", &missing, "https://example.com/"][..],
+        &["local", "unset-source-url", &missing],
+        &["local", "set-license", &missing, "-"],
+    ] {
+        import_error(
+            import_input(&populated_state, args, b"terms"),
+            "unknown_font",
+        );
+    }
+    assert_eq!(import_state_snapshot(&populated_state), before);
+}
+
+#[test]
+fn adr0042_i6_i8_text_and_file_share_identity_and_urls_follow_the_package() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let file_state = temp.path().join("file-state");
+    let font = write_font(temp.path(), "Personal.ttf", "Personal");
+    let file = font.to_str().unwrap();
+    let terms = temp.path().join("Private.txt");
+    let terms_path = terms.to_str().unwrap();
+    fs::write(&terms, b"x").unwrap();
+    let text_package = import_success(import_input(
+        &state,
+        &["import", file, "--license", "-"],
+        b"x",
+    ));
+    let from_file = json(&file_state, &["import", file, "--license", terms_path]);
+    assert_eq!(text_package[0]["id"], from_file[0]["id"]);
+    let text_path = Path::new(text_package[0]["licenses"][0]["path"].as_str().unwrap());
+    let file_path = from_file[0]["licenses"][0]["path"].as_str().unwrap();
+    assert_eq!(text_path.file_name().unwrap(), "license.txt");
+    assert_eq!(fs::read(text_path).unwrap(), fs::read(file_path).unwrap());
+
+    let source = "https://example.com/source";
+    let own = "https://example.com/own";
+    let initial = json(&state, &["import", file, "--source-url", source]);
+    let id = initial[0]["id"].as_str().unwrap();
+    let inherited = json(&state, &["local", "set-license", id, terms_path]);
+    let inherited_id = inherited["id"].as_str().unwrap();
+    assert_eq!(inherited_id, text_package[0]["id"]);
+    assert_eq!(inherited["source_url"], source);
+    json(&state, &["local", "set-source-url", inherited_id, own]);
+    assert_eq!(
+        json(&state, &["local", "set-license", id, terms_path])["source_url"],
+        own
+    );
+    let fresh = import_success(import_input(
+        &state,
+        &["local", "set-license", id, "-"],
+        b"y",
+    ));
+    assert_ne!(fresh["id"], inherited_id);
+    assert_eq!(fresh["source_url"], source);
+}
+
+fn remove_source_url(value: &mut Value) {
+    value.as_object_mut().unwrap().remove("source_url");
+}
+
+#[test]
+fn adr0042_i9_i10_existing_records_and_indexes_load_without_source_url() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let font = write_font(temp.path(), "Personal.ttf", "Personal");
+    let file = font.to_str().unwrap();
+    let imported = json(&state, &["import", file]);
+    let id = imported[0]["id"].as_str().unwrap();
+    let group = id.split_once(':').unwrap().0;
+    let record = state.join("local/fonts").join(group).join("record.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    remove_source_url(&mut data);
+    fs::write(record, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert_eq!(
+        json(&state, &["show", id]).get("source_url"),
+        Some(&Value::Null)
+    );
+
+    json(&state, &["local", "register", file]);
+    let references = state.join("local/references.json");
+    let mut index: Value = serde_json::from_slice(&fs::read(&references).unwrap()).unwrap();
+    for file in index["files"].as_object_mut().unwrap().values_mut() {
+        for face in file["faces"].as_array_mut().unwrap() {
+            remove_source_url(face);
+        }
+    }
+    fs::write(references, serde_json::to_vec(&index).unwrap()).unwrap();
+    let local = json(&state, &["search", "--source", "local"]);
+    assert_eq!(local.as_array().unwrap().len(), 2);
+    for row in local.as_array().unwrap() {
+        assert_eq!(row.get("source_url"), Some(&Value::Null));
+        let id = row["id"].as_str().unwrap();
+        assert_eq!(
+            json(&state, &["show", id]).get("source_url"),
+            Some(&Value::Null)
+        );
+    }
+
+    let (zip, digest) = build_snapshot(temp.path(), "1", &["Catalog fixture"]);
+    install(&state, "1", &zip, &digest).unwrap();
+    json(&state, &["catalog", "index"]);
+    let cached = state.join("catalog/search-index.v1");
+    let data = fs::read(&cached).unwrap();
+    let header_end = 8 + u64::from_le_bytes(data[..8].try_into().unwrap()) as usize;
+    let mut header: Value = serde_json::from_slice(&data[8..header_end]).unwrap();
+    let mut row: Value = serde_json::from_slice(&data[header_end..]).unwrap();
+    remove_source_url(&mut row);
+    row["source"] = Value::String("Cached fixture".into());
+    let row = serde_json::to_vec(&row).unwrap();
+    header["rows"][0]["length"] = Value::from(row.len());
+    let header = serde_json::to_vec(&header).unwrap();
+    fs::write(
+        cached,
+        [
+            &(header.len() as u64).to_le_bytes()[..],
+            header.as_slice(),
+            row.as_slice(),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let catalog = json(&state, &["search", "--source", "catalog"]);
+    assert_eq!(catalog[0]["source"], "Cached fixture");
+    assert_eq!(catalog[0].get("source_url"), Some(&Value::Null));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn adr0042_i9_system_font_json_has_null_source_url() {
+    let temp = tempfile::tempdir().unwrap();
+    let system = json(
+        temp.path(),
+        &[
+            "search",
+            "--source",
+            "system",
+            "Helvetica",
+            "--range",
+            "0..1",
+        ],
+    );
+    assert_eq!(system[0].get("source_url"), Some(&Value::Null));
+}

@@ -72,10 +72,28 @@ pub struct FaceInspection {
     pub character_count: Option<usize>,
     pub outlines: Vec<String>,
     pub color: Vec<String>,
+    pub emoji: Option<EmojiInspection>,
     pub axes: Vec<Axis>,
     pub tables: Vec<TableEntry>,
     pub gsub: Option<Layout>,
     pub gpos: Option<Layout>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct EmojiInspection {
+    pub unicode_version: &'static str,
+    pub class_size: usize,
+    pub mapped: usize,
+    pub outline: Option<usize>,
+    pub color: Option<usize>,
+    pub composable: EmojiComposability,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct EmojiComposability {
+    pub accepted: bool,
+    pub reason: Option<&'static str>,
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -515,6 +533,16 @@ fn checked_face(inspection: &FontInspection<'_>, face: u32) -> Result<u32> {
     }
 }
 
+fn emoji_result(composition_check: Option<EmojiInspection>) -> Option<EmojiInspection> {
+    composition_check
+}
+
+#[cfg(test)]
+#[test]
+fn adr0043_i9_emoji_result_is_absent_without_composition_support() {
+    assert!(emoji_result(None).is_none());
+}
+
 fn inspect_face(bytes: &[u8], inspection: &FontInspection<'_>, face: u32) -> FaceInspection {
     let layout = match inspection.inspect_face(face) {
         Ok(info) => Some((layout(&info.gsub), layout(&info.gpos))),
@@ -543,6 +571,10 @@ fn inspect_face(bytes: &[u8], inspection: &FontInspection<'_>, face: u32) -> Fac
             .map(|tag| (*tag).to_owned())
             .collect::<Vec<_>>()
     };
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    let emoji = crate::compose_ttf::inspect_emoji(bytes, face);
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    let emoji = None;
     FaceInspection {
         face,
         family: name(sfnt::family_name),
@@ -570,6 +602,7 @@ fn inspect_face(bytes: &[u8], inspection: &FontInspection<'_>, face: u32) -> Fac
             .map(|cmap| character_count(&cmap)),
         outlines: present(&["glyf", "CFF ", "CFF2"]),
         color: present(&["COLR", "CBDT", "sbix", "SVG "]),
+        emoji: emoji_result(emoji),
         axes: font
             .as_ref()
             .and_then(|font| font.fvar().ok())
