@@ -1027,7 +1027,7 @@ CFF の輪郭は移動、直線、三次曲線の制御点と閉じる操作を�
 
 macOS と Linux の `ktav font batch inspect FONT_ID --json` は、管理下のフォントを `Library::inspect_font_for_batch` で読み、同じ `FontView` を JSON で返す。
 `ktav font batch apply FONT_ID EDITS_JSON --to DIR --json` は、版 1 の変更列 JSON を読み、`Library::edit_font_batch` に渡す。
-成功時の JSON は発行したフォントと編集記録のパスを `font` と `record` に持つ。
+成功時の JSON では、`font` が発行したフォントのパス、`record` が編集記録のパスを示す。
 `--state-dir` で管理データの場所を指定できる。
 解析か検査に失敗したときは診断を JSON で標準エラーに出し、原本と出力先を変更しない。
 ライブラリが操作番号つきの診断を返したときは、その番号を残す。
@@ -1035,7 +1035,7 @@ macOS と Linux の `ktav font batch inspect FONT_ID --json` は、管理下の�
 
 ## フォントファイルを調べる
 
-`ktav font` の四つのコマンドは、一つのフォントファイルの中身を調べる。
+`ktav font` の `inspect`、`validate`、`shape`、`render` は、一つのフォントファイルの中身を調べる。
 `inspect` はフェイスのメタデータを、`validate` は検証の指摘を、`shape` はシェーピングの結果を出し、`render` はグリフか文字列を PNG に描く。
 四つの操作は sofel のライブラリで行い、どれもネットワークを使わないので、WASI 版の CLI でも使える。
 [ADR 0033](adr/0033-inspect-validate-shape-and-render-font-files.md)

@@ -235,8 +235,8 @@ Rust clients can call `glyphs::edit::EditManifest::from_path` and `Library::edit
 Editing clients can call `Library::inspect_font_for_batch` to read the original glyphs, metrics, and kerning. Pass a version-one `glyphs::batch::Batch` to `Library::edit_font_batch` to apply an ordered edit list to that exact font and face. ktav validates the full list and writes the result and provenance together. [ADR 0055](docs/adr/0055-batch-font-edits.md)
 
 On macOS and Linux, editing clients can use the same operations from the command line.
-`inspect` reads a managed font and returns its glyphs and positioning data as JSON.
-`apply` reads a version-one edit list and returns the paths to the published font and its edit record as `font` and `record`.
+With `--json`, `inspect` returns a managed font's glyphs and positioning data.
+`apply` reads a version-one edit list and returns the paths to the published font and its edit record in the `font` and `record` JSON fields.
 [ADR 0061](docs/adr/0061-expose-font-batches-to-cli-clients.md)
 
 ```sh
@@ -246,7 +246,7 @@ ktav font batch apply "$font_id" edits.json --to ./edited --json
 
 ## Inspect font files
 
-The `ktav font` commands examine one font file: its metadata, its validation findings, how it shapes text, and how it renders.
+Use `ktav font inspect`, `validate`, `shape`, or `render` to examine a single font file.
 Pass a font ID from the library, or a file with `--file PATH` and optionally `--face N` for one face of a collection.
 
 ```sh
