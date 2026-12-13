@@ -253,6 +253,59 @@ fn adr0054_i1_rebuild_rejects_a_hole_tangent_to_the_rounded_outer_line() {
 }
 
 #[test]
+fn adr0054_i1_rebuild_rejects_paired_quadratics_that_gain_contact() {
+    let source = manifest("outline = \"glyf\"", &GLYPHS[..1], "");
+    // The two x projections both reach 400 at t = 1/3. In the
+    // second case the inner x projection is a different polynomial.
+    for (x_control, x_end) in [(450, 600), (453, 588)] {
+        for (offset, valid) in [(0.25, false), (0.0, true), (1.25, true)] {
+            // The outer quadratic is 100 - (3t - 1)^2. The inner one
+            // is 100 + offset + (3t - 1)^2, traversed the other way.
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+<path d="M100 110L300 99Q450 102 600 96L900 110V900H100Z M300 {}V500H{x_end}V{}Q{x_control} {} 300 {}Z"/>
+</svg>"#,
+                101.0 + offset,
+                104.0 + offset,
+                98.0 + offset,
+                101.0 + offset,
+            );
+            let (dir, result) = build(&source, &svg);
+            if valid {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().code, "outline_topology_changed");
+                assert!(!dir.path().join("out").exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0054_i1_rebuild_aligns_linear_projections_for_tangencies() {
+    let source = manifest("outline = \"glyf\"", &GLYPHS[..1], "");
+    for (offset, valid) in [(0.25, false), (0.0, true), (1.25, true)] {
+        // The two curves reach x = 400 at t = 1/3 and u = 2/5.
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+<path d="M100 110L300 99Q450 102 600 96L900 110V900H100Z M220 {}V500H670V{}Q445 {} 220 {}Z"/>
+</svg>"#,
+            104.0 + offset,
+            109.0 + offset,
+            94.0 + offset,
+            104.0 + offset,
+        );
+        let (dir, result) = build(&source, &svg);
+        if valid {
+            result.unwrap();
+        } else {
+            assert_eq!(result.unwrap_err().code, "outline_topology_changed");
+            assert!(!dir.path().join("out").exists());
+        }
+    }
+}
+
+#[test]
 fn adr0054_i1_rebuild_matches_the_legacy_cff_manifest_record() {
     let plain = manifest("", &GLYPHS[..1], "");
     let explicit = manifest("outline = \"cff\"", &GLYPHS[..1], "");

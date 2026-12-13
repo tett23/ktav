@@ -33,7 +33,7 @@ pub(super) fn check(before: &[Contour], after: &[Contour]) -> Result<()> {
     let after_path: Vec<_> = after.iter().map(|contour| polyline(contour)).collect();
     if containment(&before_path) != containment(&after_path)
         || crossings(&before_path) != crossings(&after_path)
-        || contact::gained_line_tangency(before, after)
+        || contact::gained_contact(before, after)
     {
         return Err(changed());
     }
