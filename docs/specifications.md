@@ -1000,6 +1000,29 @@ ktav は OS のフォントを編集しない。
 書き出しは、一時ディレクトリに作ってから `renameat` の `NOREPLACE` で公開し、どの誤りでも出力先に何も作らない。
 「SVG からフォントを作る」の誤りのコード (`svg_unreadable`、`svg_unsupported`、`too_many_layers`、`duplicate_variation_sequence`、`duplicate_alternate` など) も同じ意味で使う。
 
+### 変更列による一括編集
+
+`Library::inspect_font_for_batch(id)` は、元のフォントの SHA-256、フェイス番号、UPM、名前、文字と字形番号の対応、メトリクス、輪郭を返す。
+TrueType の輪郭は曲線上かどうかのフラグを付けた点列、または複合字形の参照と変換を返す。
+点列では二つの曲線外の点が続く箇所に暗黙の中点がある。
+CFF の輪郭は移動、直線、三次曲線の制御点と閉じる操作を返す。
+また、可変軸、字形単位のペア、クラスの条件、文脈の条件、GPOS の軸範囲による機能の置換を返す。
+[ADR 0055](adr/0055-batch-font-edits.md)
+
+`Library::edit_font_batch(id, &batch, dir)` は、変更列の原本の SHA-256 とフェイス番号を照合した後、全操作を検証してから別のディレクトリに発行する。
+変更列の JSON は `version` に 1、`sha256` に原本の SHA-256、`face` にフェイス番号、`edits` に操作の配列を入れる。
+操作の `op` は `addGlyph`、`replaceOutline`、`setAdvance`、`mapCharacter`、`setName`、`setPair` のいずれかとする。
+字形の参照は `existing` に元の字形番号、または `added` に先行する操作で追加した字形の名前を入れたオブジェクトとする。
+輪郭の点はフォント単位で Y が上に増える座標とし、輪郭ごとに `move` で始め、`line`、`quad`、`cubic` をつなぎ、`close` で閉じる。
+新しい字形の送り幅は既定で UPM とし、`setAdvance` で指定できる。
+
+元の著作権、製造元、ライセンスの名前レコードを残す。
+ファミリー名を保持する場合にも、予約フォント名とライセンスの検査を行う。
+操作が空なら、原本と同じバイト列を書き出す。
+`setPair` は横組みの `kern` の個別ペアの第一字の `xAdvance` を変える。
+対象のペアにクラスや文脈の調整が重なる場合は書き出せない。
+発行した `edit.json` の `batch` に元の操作列を記録する。
+
 ## フォントファイルを調べる
 
 `ktav font` の四つのコマンドは、一つのフォントファイルの中身を調べる。

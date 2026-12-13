@@ -7,6 +7,7 @@
 //! not reach are copied byte for byte; `CFF ` fonts are written again with
 //! the composite font writer `cff_table`.
 
+pub(super) mod batch_view;
 mod cu2qu;
 pub(super) mod glyf;
 mod manifest;
@@ -17,6 +18,7 @@ mod tests;
 
 pub use manifest::{AddedGlyph, EditFont, EditManifest, MetricsEdit, Replacement};
 
+use super::batch::{Batch, Plan};
 use super::color::{self, ColorGlyphs, Fill};
 use super::outline::{self, Contour, Segment};
 use super::variants;
@@ -104,6 +106,14 @@ fn findings(bytes: &[u8], face: Option<u32>) -> Vec<Finding> {
 /// Checks the license of the source font and the output family without
 /// writing anything: the checks of a composite font's sources.
 pub fn preflight(edit: &EditManifest, source: &Source<'_>) -> Result<PreflightReport> {
+    preflight_for(edit, source, true)
+}
+
+fn preflight_for(
+    edit: &EditManifest,
+    source: &Source<'_>,
+    require_new_family: bool,
+) -> Result<PreflightReport> {
     let mut issues = Vec::new();
     let id = source.font.id.as_str();
     if id.starts_with("system-") {
@@ -114,6 +124,9 @@ pub fn preflight(edit: &EditManifest, source: &Source<'_>) -> Result<PreflightRe
         ));
     }
     let font = compose::inspect_source(source, &edit.font.family, &mut issues);
+    if !require_new_family {
+        issues.retain(|issue| issue.code != "family_name_conflict");
+    }
     let kind = font
         .license_kind
         .filter(|kind| matches!(kind, LicenseKind::Ofl11 | LicenseKind::Mit));
@@ -364,6 +377,30 @@ fn edit_with(
     destination: &Path,
     seams: &Seams,
 ) -> Result<Edit> {
+    edit_with_plan(edit, source, destination, seams, None)
+}
+
+pub(super) fn apply_batch(
+    plan: &Plan<'_>,
+    source: &Source<'_>,
+    destination: &Path,
+) -> Result<Edit> {
+    edit_with_plan(
+        &plan.manifest,
+        source,
+        destination,
+        &Seams::default(),
+        Some(plan),
+    )
+}
+
+fn edit_with_plan(
+    edit: &EditManifest,
+    source: &Source<'_>,
+    destination: &Path,
+    seams: &Seams,
+    batch: Option<&Plan<'_>>,
+) -> Result<Edit> {
     if destination.symlink_metadata().is_ok() {
         return Err(destination_exists(destination));
     }
@@ -380,11 +417,22 @@ fn edit_with(
             finding.table, finding.kind, finding.message
         )));
     }
-    let report = preflight(edit, source)?;
+    let unchanged = batch.is_some_and(|plan| plan.batch.edits.is_empty());
+    let report = preflight_for(edit, source, batch.is_none())?;
     if !report.allowed {
         return Err(preflight_failed(&report));
     }
-    let edited = Edited::new(edit, &original)?;
+    let edited = Edited::new(edit, &original, batch)?;
+    if unchanged {
+        let output = Output {
+            bytes: source.bytes.to_vec(),
+            advances: Vec::new(),
+            total: original.count,
+            dropped: Vec::new(),
+            layout: None,
+        };
+        return publish(edit, source, &edited, &output, report, destination);
+    }
     let output = edited.font(seams)?;
     edited.check(&output, &report.fonts[0].reserved_font_names)?;
     let known: BTreeSet<(&str, &str)> = source_findings
@@ -412,6 +460,7 @@ fn edit_with(
 struct Edited<'e, 'a> {
     edit: &'e EditManifest,
     original: &'e Original<'a>,
+    batch: Option<&'e Plan<'e>>,
     /// Source glyph id to its `[[replace]]`.
     replaced: BTreeMap<u16, &'e Replacement>,
     /// Output glyph id to its `[[metrics]]`.
@@ -462,7 +511,11 @@ impl<'e, 'a> Edited<'e, 'a> {
         }
     }
 
-    fn new(edit: &'e EditManifest, original: &'e Original<'a>) -> Result<Self> {
+    fn new(
+        edit: &'e EditManifest,
+        original: &'e Original<'a>,
+        batch: Option<&'e Plan<'e>>,
+    ) -> Result<Self> {
         let face = &original.face;
         let count = original.count;
         let limit: u32 = if original.cff { 32767 } else { 65535 };
@@ -483,6 +536,7 @@ impl<'e, 'a> Edited<'e, 'a> {
         let mut edited = Edited {
             edit,
             original,
+            batch,
             replaced: BTreeMap::new(),
             metrics: BTreeMap::new(),
             parsed: Vec::new(),
@@ -643,7 +697,21 @@ impl<'e, 'a> Edited<'e, 'a> {
             }
         }
 
-        edited.read_svg()?;
+        if let Some(plan) = batch {
+            let drawn = |contours: &Vec<Contour>| Drawn {
+                contours: contours.clone(),
+                layers: Vec::new(),
+                width: f64::from(original.units_per_em),
+            };
+            edited.added = plan.added.iter().map(drawn).collect();
+            edited.replacements = plan
+                .replacements
+                .iter()
+                .map(|(id, contours)| (*id, drawn(contours)))
+                .collect();
+        } else {
+            edited.read_svg()?;
+        }
         edited.check_names()?;
         edited.variants()?;
         Ok(edited)
@@ -816,6 +884,9 @@ impl<'e, 'a> Edited<'e, 'a> {
             if let Some(code) = glyph.codepoint {
                 mapping.insert(code, count + index as u16);
             }
+        }
+        if let Some(plan) = self.batch {
+            mapping.extend(&plan.mapping);
         }
         let mut sequences: BTreeMap<(u32, u32), Option<u16>> = self
             .original
@@ -1001,7 +1072,7 @@ impl<'e, 'a> Edited<'e, 'a> {
         }
         let loca_format = if original.cff {
             let names = names::Names::read(table(face, b"name")?)?;
-            let postscript = names::postscript_name(&self.edit.font.family, &names.subfamily());
+            let postscript = self.postscript_name(&names.subfamily());
             let cff = compose_cff::cff_table(
                 &postscript,
                 original.units_per_em,
@@ -1034,7 +1105,11 @@ impl<'e, 'a> Edited<'e, 'a> {
             ),
         ));
         let codepoints: Vec<u32> = self.mapping.keys().copied().collect();
-        let max_context = (!self.alternates.is_empty()).then_some(1);
+        let max_context = if self.batch.is_some_and(|batch| !batch.pairs.is_empty()) {
+            Some(2)
+        } else {
+            (!self.alternates.is_empty()).then_some(1)
+        };
         out.push((
             *b"OS/2",
             tables::os2(
@@ -1058,6 +1133,11 @@ impl<'e, 'a> Edited<'e, 'a> {
 
         let mut dropped = Vec::new();
         let mut layout = None;
+        if let Some(batch) = self.batch
+            && !batch.pairs.is_empty()
+        {
+            out.push((*b"GPOS", compose_layout::batch::edit(face, &batch.pairs)?));
+        }
         if !self.alternates.is_empty() {
             let lookups = variants::alternate_lookups(&self.alternates);
             let mut built: BuiltLayout = Vec::new();
@@ -1259,7 +1339,11 @@ impl<'e, 'a> Edited<'e, 'a> {
                 Ok(data)
             };
         for (id, drawn) in &self.replacements {
-            let contours = quadratic(&drawn.contours, tolerance)?;
+            let contours = if self.batch.is_some() {
+                super::truetype::checked_points(&drawn.contours)?
+            } else {
+                quadratic(&drawn.contours, tolerance)?
+            };
             descriptions[usize::from(*id)] = encode(*id, contours, false)?;
         }
         for (id, entry) in &self.metrics {
@@ -1286,7 +1370,11 @@ impl<'e, 'a> Edited<'e, 'a> {
         }
         for (index, drawn) in self.added.iter().enumerate() {
             let id = count + index as u16;
-            let contours = quadratic(&drawn.contours, tolerance)?;
+            let contours = if self.batch.is_some() {
+                super::truetype::checked_points(&drawn.contours)?
+            } else {
+                quadratic(&drawn.contours, tolerance)?
+            };
             descriptions.push(encode(id, contours, false)?);
         }
         for (_, drawn, index) in layers {
@@ -1479,12 +1567,41 @@ impl<'e, 'a> Edited<'e, 'a> {
         Ok(stats)
     }
 
+    fn postscript_name(&self, subfamily: &str) -> String {
+        if let Some(batch) = self.batch {
+            if let Some(value) = batch.names.get(&6) {
+                return value.clone();
+            }
+            if !batch.names.contains_key(&1)
+                && let Ok(names) = self.original.face.name()
+                && let Some(value) = crate::sfnt::name(&names, crate::sfnt::POSTSCRIPT_NAME)
+            {
+                return value;
+            }
+        }
+        names::postscript_name(&self.edit.font.family, subfamily)
+    }
+
     fn name_table(&self) -> Result<Vec<u8>> {
         let face = &self.original.face;
-        let names = names::Names::read(table(face, b"name")?)?;
+        let data = table(face, b"name")?;
+        if self.batch.is_some_and(|batch| batch.names.is_empty()) {
+            return Ok(data.to_vec());
+        }
+        let names = names::Names::read(data)?;
+        if let Some(batch) = self.batch
+            && !batch.names.contains_key(&1)
+        {
+            let values: Vec<_> = batch
+                .names
+                .iter()
+                .map(|(id, name)| (*id, name.clone()))
+                .collect();
+            return Ok(names.edited(&values, &[]));
+        }
         let subfamily = names.subfamily();
         let family = &self.edit.font.family;
-        let postscript = names::postscript_name(family, &subfamily);
+        let postscript = self.postscript_name(&subfamily);
         let unique = match &self.edit.font.version {
             Some(version) => version.clone(),
             None => {
@@ -1492,13 +1609,18 @@ impl<'e, 'a> Edited<'e, 'a> {
                 format!("{:.3}", f64::from(revision) / 65536.0)
             }
         };
-        let (values, removed) = names::values(
+        let (mut values, mut removed) = names::values(
             family,
             &subfamily,
             &unique,
             self.edit.font.version.as_deref(),
             &postscript,
         );
+        if let Some(batch) = self.batch {
+            values.retain(|(id, _)| !batch.names.contains_key(id));
+            removed.retain(|id| !batch.names.contains_key(id));
+            values.extend(batch.names.iter().map(|(id, name)| (*id, name.clone())));
+        }
         Ok(names.edited(&values, &removed))
     }
 
@@ -1544,6 +1666,39 @@ impl<'e, 'a> Edited<'e, 'a> {
             }
         }
         let hmtx = face.hmtx().map_err(read)?;
+        if let Some(batch) = self.batch {
+            for (&id, metric) in &self.metrics {
+                if let Some(value) = metric.advance
+                    && hmtx.advance(GlyphId::new(u32::from(id))) != Some(value)
+                {
+                    return Err(super::batch::at_operation(
+                        invalid_output(format!(
+                            "The requested advance of glyph {id} conflicts with its component metrics."
+                        )),
+                        batch.advance_operations[&id],
+                    ));
+                }
+            }
+            if !batch.pairs.is_empty() {
+                let (pairs, _) = compose_layout::batch::pairs(&face)
+                    .map_err(|error| invalid_output(error.message))?;
+                for (&(left, right), &(value, index)) in &batch.pairs {
+                    if !pairs.iter().any(|pair| {
+                        pair.left == left
+                            && pair.right == right
+                            && pair.x_advance == value
+                            && pair.features.iter().any(|feature| feature == "kern")
+                    }) {
+                        return Err(super::batch::at_operation(
+                            invalid_output(format!(
+                                "The output GPOS has no requested pair ({left}, {right})."
+                            )),
+                            index,
+                        ));
+                    }
+                }
+            }
+        }
         for (id, advance) in output.advances.iter().enumerate() {
             if hmtx.advance(GlyphId::new(id as u32)) != Some(*advance) {
                 return Err(invalid_output(format!(
@@ -1601,6 +1756,9 @@ impl<'e, 'a> Edited<'e, 'a> {
             }
         }
         for tag in [b"GPOS", b"GDEF"] {
+            if tag == b"GPOS" && self.batch.is_some_and(|batch| !batch.pairs.is_empty()) {
+                continue;
+            }
             if face.table_data(tag) != original.table_data(tag) {
                 return Err(invalid_output(format!(
                     "The output changes {}.",
@@ -1788,7 +1946,10 @@ struct SourceRecord<'a> {
 
 #[derive(Serialize)]
 struct Record<'a> {
-    manifest: &'a EditManifest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manifest: Option<&'a EditManifest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    batch: Option<&'a Batch>,
     source: SourceRecord<'a>,
     svg: Vec<SvgRecord>,
     font_sha256: String,
@@ -1834,20 +1995,24 @@ fn publish(
     } else {
         "font.ttf"
     };
-    let svg: Vec<SvgRecord> = edit
-        .replacements
-        .iter()
-        .map(|entry| &entry.svg)
-        .chain(edit.glyphs.iter().map(|glyph| &glyph.svg))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|svg| SvgRecord {
-            path: svg.clone(),
-            sha256: edited.files[&edit.base.join(svg)].0.clone(),
-        })
-        .collect();
+    let svg: Vec<SvgRecord> = if edited.batch.is_none() {
+        edit.replacements
+            .iter()
+            .map(|entry| &entry.svg)
+            .chain(edit.glyphs.iter().map(|glyph| &glyph.svg))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|svg| SvgRecord {
+                path: svg.clone(),
+                sha256: edited.files[&edit.base.join(svg)].0.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let record = Record {
-        manifest: edit,
+        manifest: edited.batch.is_none().then_some(edit),
+        batch: edited.batch.map(|plan| plan.batch),
         source: SourceRecord {
             id: &source.font.id,
             sha256: &source.font.sha256,

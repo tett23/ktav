@@ -110,7 +110,7 @@ fn rewritten(layout: &SourceLayout, glyphs: u16) -> Result<Vec<Written>> {
         .collect()
 }
 
-fn out_lang(layout: &SourceLayout, lang: &LangSys) -> OutLangSys {
+pub(super) fn out_lang(layout: &SourceLayout, lang: &LangSys) -> OutLangSys {
     let record = |index: u16| -> FeatureRecord { layout.features[usize::from(index)].clone() };
     let mut features: BTreeMap<[u8; 4], BTreeSet<u16>> = BTreeMap::new();
     for index in &lang.features {

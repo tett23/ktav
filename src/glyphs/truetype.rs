@@ -140,7 +140,7 @@ fn rounded_contour(points: &[GlyfPoint]) -> Contour {
     segments
 }
 
-fn encode_contours(contours: &[Contour]) -> Result<Glyph> {
+pub(super) fn checked_points(contours: &[Contour]) -> Result<Vec<Vec<GlyfPoint>>> {
     let before: Vec<_> = contours
         .iter()
         .map(|contour| outline::reversed(contour))
@@ -154,6 +154,11 @@ fn encode_contours(contours: &[Contour]) -> Result<Glyph> {
         .map(|contour| rounded_contour(contour))
         .collect();
     super::topology::check(&before, &after)?;
+    Ok(contours)
+}
+
+fn encode_contours(contours: &[Contour]) -> Result<Glyph> {
+    let contours = checked_points(contours)?;
     let mut all_points = contours.iter().flatten();
     let bounds = all_points.next().map(|&(x, y, _)| {
         all_points.fold([x, y, x, y], |[min_x, min_y, max_x, max_y], &(x, y, _)| {
