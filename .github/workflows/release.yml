@@ -102,9 +102,6 @@ jobs:
             ~/.cargo/git/db
             target
           key: ${{ steps.rust_cache_key.outputs.key }}
-      - name: Build the release binary
-        if: matrix.target != 'wasm32-wasip1'
-        run: cargo +stable build --release --workspace --locked --all-targets --target "$RUST_TARGET"
       - name: Run release tests
         if: matrix.target != 'wasm32-wasip1'
         run: cargo +stable test --release --workspace --locked --all-targets --target "$RUST_TARGET"
@@ -152,6 +149,9 @@ jobs:
           fi
           binary="target/$RUST_TARGET/release/$cli"
           if [[ "$RUST_TARGET" != wasm32-wasip1 ]]; then
+            version=$("$binary" --version)
+            printf '%s\n' "$version"
+            test "$version" = "ktav ${RELEASE_TAG#v}"
             "$binary" --help
           fi
           stage=$(mktemp -d)

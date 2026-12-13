@@ -148,8 +148,6 @@ jobs:
           done
       - name: Run Clippy
         run: cargo +stable clippy --workspace --locked --all-targets -- -D warnings
-      - name: Build Rust targets
-        run: cargo +stable build --workspace --locked --all-targets
       - name: Run Rust tests
         id: rust_tests
         run: cargo +stable test --workspace --locked --all-targets
