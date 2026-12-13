@@ -839,13 +839,24 @@ mod tests {
     #[test]
     fn adr0041_i2_file_replacements_and_metadata_changes_invalidate_the_stamp() {
         use std::fs::FileTimes;
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         use std::time::{Duration, SystemTime};
 
         let temp = crate::tempfile::tempdir().unwrap();
         let path = temp.path().join("sample.ttf");
         let replacement = temp.path().join("replace.ttf");
         fs::write(&path, font_bytes(&[(1, "First")])).unwrap();
+        let set_modified = |seconds| {
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(
+                    FileTimes::new()
+                        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)),
+                )
+                .unwrap();
+        };
         let entry = || {
             let metadata = fs::metadata(&path).unwrap();
             inspect_for_index(
@@ -854,26 +865,30 @@ mod tests {
             )
             .unwrap()
         };
+        // A same-size write may otherwise keep both timestamps in the same tick.
+        set_modified(1_000_000_000);
         let first = entry();
         assert!(first.matches(&entry().stamp));
         fs::write(&path, font_bytes(&[(1, "After")])).unwrap();
         assert!(!first.matches(&entry().stamp));
 
         let second = entry();
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_times(
-                FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1000)),
-            )
-            .unwrap();
+        set_modified(1_100_000_000);
         assert!(!second.matches(&entry().stamp));
 
         let third = entry();
-        std::thread::sleep(Duration::from_millis(2));
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(!third.matches(&entry().stamp));
+        let before = fs::metadata(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(before.mode() ^ 0o100)).unwrap();
+        let after = fs::metadata(&path).unwrap();
+        assert_ne!(before.mode(), after.mode());
+        assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+        let same_ctime =
+            (before.ctime(), before.ctime_nsec()) == (after.ctime(), after.ctime_nsec());
+        // The unit test for individual stamp fields always exercises a changed ctime.
+        assert_eq!(
+            third.matches(&index::Stamp::of(&after).unwrap()),
+            same_ctime
+        );
 
         let fourth = entry();
         fs::copy(&path, &replacement).unwrap();
