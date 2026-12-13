@@ -20,6 +20,7 @@ fn font(kind: LicenseKind, version: &str, licenses: Vec<LicenseDocument>) -> Fon
         style: "Regular".into(),
         version: Some(version.into()),
         source: Some("Fixture Press".into()),
+        source_url: None,
         path: "Example.ttf".into(),
         face: 0,
         sha256: sha256(b"fixture font"),

@@ -31,6 +31,7 @@ fn failing_edit(seams: &Seams) -> Error {
         style: "Regular".into(),
         version: Some("1.000".into()),
         source: Some("ADR 0047 fixtures".into()),
+        source_url: None,
         path: "edit.ttf".into(),
         face: 0,
         sha256: crate::sha256(FONT),

@@ -181,6 +181,7 @@ fn with_bytes(bytes: Vec<u8>, test: impl FnOnce(Source<'_>)) {
         style: "Regular".into(),
         version: Some("v1".into()),
         source: Some("Fixture Press".into()),
+        source_url: None,
         path: "source.ttf".into(),
         face: 0,
         sha256: sha256(&bytes),

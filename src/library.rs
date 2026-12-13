@@ -127,6 +127,28 @@ impl Library {
         }
     }
 
+    /// Adds pasted license text to an imported font package.
+    pub fn set_license_text(&self, id: &str, text: &[u8]) -> Result<FontInfo> {
+        if !id.starts_with("import-") {
+            return Err(Error::new(
+                "stdin_requires_import",
+                "License text requires an imported font",
+            ));
+        }
+        self.imports.set_license_text(id, text)
+    }
+
+    /// Sets or clears an imported package's source URL without changing its ID.
+    pub fn set_source_url(&self, id: &str, url: Option<&str>) -> Result<FontInfo> {
+        if !id.starts_with("import-") {
+            return Err(Error::new(
+                "not_imported",
+                "Source URLs require an imported font",
+            ));
+        }
+        self.imports.set_source_url(id, url)
+    }
+
     pub fn search(&self, query: Option<&str>, origin: Option<Origin>) -> Result<Vec<FontInfo>> {
         Ok(self
             .search_details(query, origin, false)?
@@ -949,6 +971,7 @@ fn project_font(font: &ProjectFont, id: Option<&str>) -> FontInfo {
         style: String::new(),
         version: None,
         source: None,
+        source_url: None,
         path: font.path.clone(),
         face: font.face,
         sha256: font.sha256.clone(),

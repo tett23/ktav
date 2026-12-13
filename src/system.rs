@@ -168,6 +168,7 @@ fn row(path: &Path, face: u32, labels: [Option<String>; 3], available: bool) -> 
         style: style.unwrap_or_default(),
         version,
         source: Some("system".into()),
+        source_url: None,
         path: path.into(),
         face,
         sha256: String::new(),

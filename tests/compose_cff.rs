@@ -129,6 +129,7 @@ fn with_sources(first_is_cff: bool, check: impl FnOnce(&[Source<'_>; 2])) {
         style: "Regular".into(),
         version: Some("1.0".into()),
         source: Some("Fixture Fonts".into()),
+        source_url: None,
         path: format!("{id}.otf").into(),
         face: 0,
         sha256: sha256(&bytes[usize::from(id == "second")]),

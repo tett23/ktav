@@ -21,6 +21,7 @@ fn fixture(id: &str, version: &str, licenses: Vec<LicenseDocument>) -> FontInfo 
         style: "Regular".into(),
         version: Some(version.into()),
         source: Some("Fixture Press".into()),
+        source_url: None,
         path: PathBuf::from("Fixture.ttf"),
         face: 0,
         sha256: sha256(b"fixture font bytes"),

@@ -97,6 +97,8 @@ pub struct FontInfo {
     pub style: String,
     pub version: Option<String>,
     pub source: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
     pub path: PathBuf,
     pub face: u32,
     pub sha256: String,
