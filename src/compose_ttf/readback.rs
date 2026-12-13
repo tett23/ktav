@@ -41,6 +41,22 @@ fn read<T>(value: std::result::Result<T, FontError>) -> Result<T> {
 
 /// Codepoints that every face is asked for, besides the codepoints of its
 /// subtables.
+// Compare the ADR 0040 fields in their original serialized order.
+fn probe_before_emoji(inspection: &probe::Inspection) -> String {
+    let json = serde_json::to_string(inspection).unwrap();
+    let mut remaining = json.as_str();
+    let mut original = String::new();
+    while let Some((before, value)) = remaining.split_once(",\"emoji\":") {
+        original.push_str(before);
+        let mut values =
+            serde_json::Deserializer::from_str(value).into_iter::<serde::de::IgnoredAny>();
+        values.next().unwrap().unwrap();
+        remaining = &value[values.byte_offset()..];
+    }
+    original.push_str(remaining);
+    original
+}
+
 fn probe_codepoints() -> BTreeSet<u32> {
     (0..=0x3100)
         .chain(0xF000..=0xFFFF)
@@ -64,7 +80,7 @@ fn readback(bytes: &[u8]) -> Vec<(String, String)> {
     sections.push((
         "probe".to_owned(),
         match probe::inspect(&target) {
-            Ok(inspection) => serde_json::to_string(&inspection).unwrap(),
+            Ok(inspection) => probe_before_emoji(&inspection),
             Err(error) => code(&error),
         },
     ));
