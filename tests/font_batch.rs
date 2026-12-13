@@ -181,3 +181,27 @@ fn adr0055_i2_an_empty_batch_keeps_the_original_bytes() {
         assert_eq!(FONT, fs::read(edited.font).unwrap());
     });
 }
+
+#[test]
+fn adr0060_i2_batch_reuses_the_outline_certificate_and_leaves_no_output() {
+    with_font(|source| {
+        let dir = ktav_fonts::tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let mut changes = vec![json!({"op": "setName", "id": 1, "text": "Kotoba Batch"})];
+        changes.push(json!({"op": "addGlyph", "name": "touch", "outline": [[
+            {"op":"move", "to":[100.0,110.0]}, {"op":"line", "to":[300.0,99.0]},
+            {"op":"quad", "control":[451.0,102.0], "to":[596.0,96.0]},
+            {"op":"line", "to":[900.0,110.0]}, {"op":"line", "to":[900.0,900.0]},
+            {"op":"line", "to":[100.0,900.0]}, {"op":"close"}
+        ], [
+            {"op":"move", "to":[220.0,104.25]}, {"op":"line", "to":[220.0,500.0]},
+            {"op":"line", "to":[670.0,500.0]}, {"op":"line", "to":[670.0,109.25]},
+            {"op":"quad", "control":[445.0,94.25], "to":[220.0,104.25]}, {"op":"close"}
+        ]]}));
+        let error = edit(&batch(changes), source, &out).unwrap_err();
+        assert_eq!(error.code, "outline_topology_unverified");
+        assert_eq!(error.path.as_deref(), Some(source.font.path.as_path()));
+        assert!(error.message.contains("glyph ID"));
+        assert!(!out.exists());
+    });
+}

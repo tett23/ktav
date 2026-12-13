@@ -433,7 +433,7 @@ fn edit_with_plan(
         };
         return publish(edit, source, &edited, &output, report, destination);
     }
-    let output = edited.font(seams)?;
+    let output = edited.font(seams, &source.font.path)?;
     edited.check(&output, &report.fonts[0].reserved_font_names)?;
     let known: BTreeSet<(&str, &str)> = source_findings
         .iter()
@@ -928,7 +928,7 @@ impl<'e, 'a> Edited<'e, 'a> {
     // -----------------------------------------------------------------------
     // Writing
 
-    fn font(&self, seams: &Seams) -> Result<Output> {
+    fn font(&self, seams: &Seams, source_path: &Path) -> Result<Output> {
         let original = self.original;
         let face = &original.face;
         let count = self.count();
@@ -970,7 +970,7 @@ impl<'e, 'a> Edited<'e, 'a> {
         let outline = if original.cff {
             self.cff_outlines(&layers)?
         } else {
-            self.glyf_outlines(&layers)?
+            self.glyf_outlines(&layers, source_path)?
         };
         if !original.cff {
             self.use_my_metrics(&mut advances);
@@ -1308,9 +1308,27 @@ impl<'e, 'a> Edited<'e, 'a> {
             .collect()
     }
 
-    fn glyf_outlines(&self, layers: &[(u16, &Drawn, usize)]) -> Result<Outlines> {
+    fn glyf_outlines(
+        &self,
+        layers: &[(u16, &Drawn, usize)],
+        source_path: &Path,
+    ) -> Result<Outlines> {
         let count = self.count();
         let tolerance = f64::from(self.original.units_per_em) / 1000.0;
+        let points_for = |id: u16, drawn: &Drawn| {
+            if self.batch.is_none() {
+                return quadratic(&drawn.contours, tolerance);
+            }
+            super::truetype::checked_points(&drawn.contours).map_err(|mut error| {
+                error.message = format!(
+                    "{}: glyph ID {id}. {}",
+                    source_path.display(),
+                    error.message
+                );
+                error.path = Some(source_path.to_owned());
+                error
+            })
+        };
         let mut descriptions: Vec<Vec<u8>> =
             self.descriptions.iter().map(|data| data.to_vec()).collect();
         let mut parsed_new: BTreeMap<u16, Parsed> = BTreeMap::new();
@@ -1339,11 +1357,7 @@ impl<'e, 'a> Edited<'e, 'a> {
                 Ok(data)
             };
         for (id, drawn) in &self.replacements {
-            let contours = if self.batch.is_some() {
-                super::truetype::checked_points(&drawn.contours)?
-            } else {
-                quadratic(&drawn.contours, tolerance)?
-            };
+            let contours = points_for(*id, drawn)?;
             descriptions[usize::from(*id)] = encode(*id, contours, false)?;
         }
         for (id, entry) in &self.metrics {
@@ -1370,11 +1384,7 @@ impl<'e, 'a> Edited<'e, 'a> {
         }
         for (index, drawn) in self.added.iter().enumerate() {
             let id = count + index as u16;
-            let contours = if self.batch.is_some() {
-                super::truetype::checked_points(&drawn.contours)?
-            } else {
-                quadratic(&drawn.contours, tolerance)?
-            };
+            let contours = points_for(id, drawn)?;
             descriptions.push(encode(id, contours, false)?);
         }
         for (_, drawn, index) in layers {

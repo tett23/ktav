@@ -8,6 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "support/sofel_reader.rs"]
+mod sofel_reader;
+
 const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M10 10H90V90H10Z"/></svg>"#;
 
 fn build(manifest: &str, svg: &str) -> (TempDir, ktav_fonts::Result<glyphs::Build>) {
@@ -105,7 +108,7 @@ fn adr0054_i2_chain_after_a_ligature_and_only_with_lookahead() {
 }
 
 #[test]
-fn adr0054_a1_shape_with_each_feature_combination() {
+fn adr0054_a1_adr0060_a2_shape_with_each_feature_combination() {
     let fixture = example("cursive");
     for outline in ["cff", "glyf"] {
         let dir = tempfile::tempdir().unwrap();
@@ -226,7 +229,7 @@ fn adr0054_i1_rebuild_rejects_a_hole_closed_by_rounding() {
 }
 
 #[test]
-fn adr0054_i1_rebuild_rejects_a_hole_tangent_to_the_rounded_outer_line() {
+fn adr0054_i1_adr0060_i1_rebuild_rejects_a_hole_tangent_to_the_rounded_outer_line() {
     let source = manifest("outline = \"glyf\"", &GLYPHS[..1], "");
     for transform in ["", " transform=\"matrix(1 .5 0 1 0 0)\""] {
         for (offset, valid) in [(0.25, false), (0.0, true), (1.25, true)] {
@@ -302,6 +305,87 @@ fn adr0054_i1_rebuild_aligns_linear_projections_for_tangencies() {
             assert_eq!(result.unwrap_err().code, "outline_topology_changed");
             assert!(!dir.path().join("out").exists());
         }
+    }
+}
+
+const NONLINEAR_CONTACT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+<path d="M100 110L300 99Q451 102 596 96L900 110V900H100Z M220 104.25V500H670V109.25Q445 94.25 220 104.25Z"/>
+</svg>"#;
+
+#[test]
+fn adr0060_i2_a1_unverified_curves_do_not_publish() {
+    let source = manifest("outline = \"glyf\"", &GLYPHS[..1], "");
+    let (dir, result) = build(&source, NONLINEAR_CONTACT);
+    let error = result.unwrap_err();
+    assert_eq!(error.code, "outline_topology_unverified");
+    assert_eq!(
+        error.path.as_deref(),
+        Some(dir.path().join("glyph.svg").as_path())
+    );
+    assert!(error.message.contains("glyph \"a\""));
+    assert!(!dir.path().join("out").exists());
+}
+
+#[test]
+fn adr0060_i2_existing_destination_is_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("keep"), "existing artifact").unwrap();
+    fs::write(dir.path().join("glyph.svg"), NONLINEAR_CONTACT).unwrap();
+    let source = Manifest::parse(
+        &manifest("outline = \"glyf\"", &GLYPHS[..1], ""),
+        dir.path(),
+    )
+    .unwrap();
+    let error = glyphs::build(&source, &out).unwrap_err();
+    assert_eq!(error.code, "destination_exists");
+    assert_eq!(
+        fs::read_to_string(out.join("keep")).unwrap(),
+        "existing artifact"
+    );
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+}
+
+#[test]
+fn adr0060_cff_can_still_build_the_unverified_true_type_input() {
+    let source = manifest("", &GLYPHS[..1], "");
+    let (_dir, output) = build(&source, NONLINEAR_CONTACT);
+    assert!(output.unwrap().font.ends_with("font.otf"));
+}
+
+#[test]
+fn adr0060_i3_readback_retains_winding_and_containment() {
+    use sofel_reader::{FontRef, Glyph, GlyphId, Point};
+
+    let source = manifest("outline = \"glyf\"", &GLYPHS[..1], "");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+<path d="M100.25 100.25H900.25V900.25H100.25Z M300.25 300.25V600.25H600.25V300.25Z"/>
+</svg>"#;
+    let (_dir, output) = build(&source, svg);
+    let bytes = fs::read(output.unwrap().font).unwrap();
+    let face = FontRef::new(&bytes).unwrap();
+    let Glyph::Simple(glyph) = face.glyph(GlyphId::new(1)).unwrap().unwrap() else {
+        panic!("expected a simple glyph");
+    };
+    assert_eq!(glyph.end_pts_of_contours(), [3, 7]);
+    let points: Vec<_> = glyph.points().collect();
+    assert!(points.iter().all(|p| p.on_curve));
+    let area = |ring: &[Point]| -> i64 {
+        ring.iter()
+            .zip(ring.iter().cycle().skip(1))
+            .map(|(a, b)| i64::from(a.x) * i64::from(b.y) - i64::from(a.y) * i64::from(b.x))
+            .sum()
+    };
+    assert!(area(&points[..4]) < 0);
+    assert!(area(&points[4..]) > 0);
+    for edge in points[..4].iter().zip(points[..4].iter().cycle().skip(1)) {
+        let (a, b) = edge;
+        assert!(points[4..].iter().all(|p| {
+            let dx = i64::from(b.x) - i64::from(a.x);
+            let dy = i64::from(b.y) - i64::from(a.y);
+            dx * (i64::from(p.y) - i64::from(a.y)) < dy * (i64::from(p.x) - i64::from(a.x))
+        }));
     }
 }
 

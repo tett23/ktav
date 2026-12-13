@@ -200,7 +200,11 @@ glyph = "a.round"
 The `viewBox` of each SVG spans the font's descender to ascender, so draw glyphs on the same canvas height.
 Convert strokes, clipping, and even-odd fills to plain filled outlines in your drawing tool first; ktav stops with the file and element name when an SVG uses something it cannot convert exactly.
 An SVG with more than one color, or with translucent fills, becomes a color glyph (`COLR` and `CPAL`); add `monochrome = true` to a glyph to keep only its outline.
-Set `outline = "glyf"` in `[font]` to build a monochrome TrueType font. A `[[contextual]]` rule replaces a glyph when the glyphs before and after it match, using the OpenType `calt` feature in either outline format.
+Set `outline = "glyf"` in `[font]` to build a monochrome TrueType font.
+ktav writes TrueType outlines after it verifies that rounding preserved the contour arrangement.
+If ktav can establish a change, it reports `outline_topology_changed`. If it cannot verify the arrangement, it reports `outline_topology_unverified`. [ADR 0060](docs/adr/0060-require-verified-topology-for-rounded-outlines.md)
+
+A `[[contextual]]` rule replaces a glyph when the glyphs before and after it match, using the OpenType `calt` feature in either outline format.
 The command validates the font and creates a new directory containing `font.otf` or `font.ttf` and `build.json`, which records the manifest and the SHA-256 of every input and the output font. [ADR 0054](docs/adr/0054-cursive-svg-fonts.md)
 ktav does not check the license of the glyphs you drew; to use the font in a composite font, `ktav import` it with its license.
 Rust clients can call `glyphs::Manifest::from_path` and `glyphs::build`. See the [manifest and SVG rules](docs/adr/0045-build-fonts-from-svg.md) the [glyph variants](docs/adr/0046-add-glyph-variants.md), the [word-boundary ligatures](docs/adr/0049-apply-ligatures-only-at-word-boundaries.md), and the [kerning](docs/adr/0050-kern-pairs-in-svg-built-fonts.md).
@@ -236,6 +240,7 @@ The command creates a new directory containing `font.ttf` or `font.otf`, `edit.j
 Rust clients can call `glyphs::edit::EditManifest::from_path` and `Library::edit_font`. See the [edit rules](docs/adr/0047-edit-glyphs-of-existing-fonts.md).
 
 Editing clients can call `Library::inspect_font_for_batch` to read the original glyphs, metrics, and kerning. Pass a version-one `glyphs::batch::Batch` to `Library::edit_font_batch` to apply an ordered edit list to that exact font and face. ktav validates the full list and writes the result and provenance together. [ADR 0055](docs/adr/0055-batch-font-edits.md)
+New TrueType outlines go through the same contour verification as SVG builds. [ADR 0060](docs/adr/0060-require-verified-topology-for-rounded-outlines.md)
 
 ## Inspect font files
 
