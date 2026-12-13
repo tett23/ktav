@@ -178,18 +178,41 @@ mod tests {
         let path = Path::new("/fonts/a");
         let entries = Entries::from([(path_key(path), file)]);
         let matches = |path: &Path, stamp| {
-            entries.get(&path_key(path)).is_some_and(|file| file.matches(stamp))
+            entries
+                .get(&path_key(path))
+                .is_some_and(|file| file.matches(stamp))
         };
         assert!(matches(path, &stamp));
         assert!(!matches(Path::new("/fonts/b"), &stamp));
         for changed in [
-            Stamp { dev: 1, ..stamp.clone() },
-            Stamp { inode: 1, ..stamp.clone() },
-            Stamp { size: 1, ..stamp.clone() },
-            Stamp { mtime: 1, ..stamp.clone() },
-            Stamp { mtime_nanos: 1, ..stamp.clone() },
-            Stamp { ctime: 1, ..stamp.clone() },
-            Stamp { ctime_nanos: 1, ..stamp },
+            Stamp {
+                dev: 1,
+                ..stamp.clone()
+            },
+            Stamp {
+                inode: 1,
+                ..stamp.clone()
+            },
+            Stamp {
+                size: 1,
+                ..stamp.clone()
+            },
+            Stamp {
+                mtime: 1,
+                ..stamp.clone()
+            },
+            Stamp {
+                mtime_nanos: 1,
+                ..stamp.clone()
+            },
+            Stamp {
+                ctime: 1,
+                ..stamp.clone()
+            },
+            Stamp {
+                ctime_nanos: 1,
+                ..stamp
+            },
         ] {
             assert!(!matches(path, &changed));
         }
