@@ -26,7 +26,10 @@ mod layout_faces;
 mod sofel_reader;
 
 fn run(state: &Path, arguments: &[&str]) -> Output {
+    let cache_home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("system-font-cache-home");
     Command::new(env!("CARGO_BIN_EXE_ktav"))
+        .env("HOME", &cache_home)
+        .env("XDG_CACHE_HOME", cache_home.join(".cache"))
         .arg("--state-dir")
         .arg(state)
         .args(arguments)
@@ -2264,4 +2267,100 @@ fn adr0042_i9_system_font_json_has_null_source_url() {
         ],
     );
     assert_eq!(system[0].get("source_url"), Some(&Value::Null));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn adr0041_cache_command(state: &Path, cache_home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ktav"))
+        .env("HOME", cache_home)
+        .env("XDG_CACHE_HOME", cache_home.join(".cache"))
+        .arg("--state-dir")
+        .arg(state)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn adr0041_index_path(cache_home: &Path) -> PathBuf {
+    let directory = if cfg!(target_os = "macos") {
+        "Library/Caches"
+    } else {
+        ".cache"
+    };
+    cache_home.join(directory).join("ktav/system-fonts.json")
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0041_i9_cache_clear_removes_only_the_index_without_counting_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let cache_home = temp.path().join("home");
+    let index = adr0041_index_path(&cache_home);
+    fs::create_dir_all(index.parent().unwrap()).unwrap();
+    fs::write(&index, b"existing index").unwrap();
+    for _ in 0..2 {
+        let output = adr0041_cache_command(&state, &cache_home, &["--json", "cache", "clear"]);
+        assert!(output.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            serde_json::json!(0)
+        );
+        assert!(!index.exists());
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0041_i10_cache_clear_reports_an_index_it_cannot_remove() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let cache_home = temp.path().join("home");
+    let index = adr0041_index_path(&cache_home);
+    let directory = index.parent().unwrap();
+    fs::create_dir_all(directory).unwrap();
+    fs::write(&index, b"existing index").unwrap();
+    let permissions = fs::metadata(directory).unwrap().permissions();
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = adr0041_cache_command(&state, &cache_home, &["cache", "clear"]);
+    fs::set_permissions(directory, permissions).unwrap();
+    if index.exists() {
+        assert!(!result.status.success());
+        assert_eq!(fs::read(&index).unwrap(), b"existing index");
+    } else {
+        // Privileged test runners can remove entries in read-only directories.
+        fs::create_dir(&index).unwrap();
+        let result = adr0041_cache_command(&state, &cache_home, &["cache", "clear"]);
+        assert!(!result.status.success());
+        assert!(index.is_dir());
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0041_i3_i8_a_failed_cache_write_keeps_the_same_system_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let cache_home = temp.path().join("home");
+    let index = adr0041_index_path(&cache_home);
+    fs::create_dir_all(index.parent().unwrap().parent().unwrap()).unwrap();
+    fs::write(index.parent().unwrap(), b"not a directory").unwrap();
+    let args = ["--json", "search", "--source", "system", "--range", "0..1"];
+    let output = adr0041_cache_command(&state, &cache_home, &args);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let without_home = adr0041_cache_command(&state, Path::new(""), &args);
+    assert_eq!(output.stdout, without_home.stdout);
+    let entries = |directory: &Path| {
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(entries(&state), ["local"]);
+    assert_eq!(entries(&state.join("local")), ["fonts"]);
+    assert!(entries(&state.join("local/fonts")).is_empty());
 }

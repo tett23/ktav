@@ -1,8 +1,8 @@
 use crate::{FontInfo, LicenseKind, sha256};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sofel_font::inspect::{FontInspection, FsType, LicenseInfo, NameEntry, NameTable, NameText};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LicenseStatus {
     Unreadable,
@@ -24,7 +24,7 @@ impl LicenseStatus {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[serde(tag = "status", content = "value")]
 pub enum EmbeddingFlags {
@@ -33,7 +33,7 @@ pub enum EmbeddingFlags {
     Value(u16),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct EmbeddedName {
     pub record_index: usize,
     pub platform_id: u16,
@@ -44,7 +44,7 @@ pub struct EmbeddedName {
     pub language_tag: Option<EmbeddedText>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[serde(tag = "status", content = "value")]
 pub enum EmbeddedText {

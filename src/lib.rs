@@ -46,6 +46,7 @@ pub use embedded_license::{
 pub use imports::{LicenseSource, check_source_url};
 pub use library::{
     FontSearchEntry, FontSearchResult, InstallResult, Library, PreparedFont, default_state_dir,
+    default_system_font_index,
 };
 pub use model::{DocumentRole, Error, FontInfo, LicenseDocument, LicenseKind, Origin, Result};
 pub use purpose::{FontPurpose, FontSelection, FontSelectionBasis};

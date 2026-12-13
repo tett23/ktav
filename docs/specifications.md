@@ -214,12 +214,31 @@ SHA-256 が一致した ZIP を読めないとき、表のライセンス文書�
 
 利用中のカタログからは、ネットワークに接続せずにコピーできる。
 `ktav fetch FONT_ID` はフォントと文書をキャッシュに用意する。
-`ktav cache clear` はキャッシュから取り出し済みの組と、`catalog list` の索引のキャッシュを消す。
-出力の `Removed {count} cached bundles.` の数には、索引のキャッシュを含めない（[ADR 0014](adr/0014-list-published-catalog-fonts.md)）。
+`ktav cache clear` は、キャッシュから取り出し済みの組、`catalog list` の索引のキャッシュ、システムフォントの索引を消す。
+索引が無ければそのまま進み、索引を消せなければエラーを返す。
+出力の `Removed {count} cached bundles.` の数には、索引を含めない。
+[ADR 0014](adr/0014-list-published-catalog-fonts.md)、[ADR 0041](adr/0041-index-system-fonts-per-machine.md)
 カタログ、利用者の取り込み、プロジェクトへコピーしたファイルはそれぞれの場所に残る。
 [ADR 0004](adr/0004-fetch-and-cache-fonts.md)
 
 OS フォントの検索は [ADR 0018](adr/0018-read-embedded-licenses-for-system-and-imported-fonts.md) に従う。`ktav search` はカタログ、登録、import、OS の四つの出所を検索する。`--source system` は macOS の Core Text と Linux の Fontconfig が返したフォントを読み取る。`--source import` は import のみに絞り、`--source local` は登録と import を含む。OS の列挙に失敗した場合、全出所の検索は取得できた一覧を返し、標準エラーに診断を出す。
+
+CLI はシステムフォントの検索と ID の引きに、端末ごとの索引を使う。
+索引の場所は macOS では `~/Library/Caches/ktav/system-fonts.json` とする。
+Linux では絶対パスの `XDG_CACHE_HOME` を使い、設定が無いか絶対パスでなければ `~/.cache` を使う。
+その下に `ktav/system-fonts.json` を置く。
+`HOME` が空か未設定なら索引なしで検索する。
+Rust の `Library::open` は既定で索引を使わず、`with_system_font_index` でパスを指定できる。
+
+検索のたびに OS からフォントを列挙する。
+索引は、正規化したパス、デバイス、inode、サイズ、ナノ秒単位の更新時刻と ctime が一致するファイルに使う。
+索引を読めないか、形式または ktav の版が違うときは、索引を捨てて読み直す。
+索引の読み書きに失敗しても検索結果に影響しない。
+`--license-text` の説明と著作権表示は、選ばれたファイルから読む。
+
+システムフォントだけの検索は `--state-dir` の下に `local/` と `local/fonts/` を用意する。
+索引は `--state-dir` の外に置き、システムフォントの検索はロックを取らない。
+[ADR 0041](adr/0041-index-system-fonts-per-machine.md)
 
 `ktav search --range START..END` は一致した結果を 0 始まりで数え、開始位置を含み終了位置を含まない範囲を返す。
 `Library::visit_search_for` は同じ範囲の行をコールバックに一件ずつ渡す。
