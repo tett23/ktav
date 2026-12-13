@@ -1,6 +1,6 @@
 # ADR 0052: ktav が自分で読む外からの入力をファジングする
 
-Status: superseded-pending [{"part":"A4 とそのテスト設計（配布 CI の予算）","by":["docs/adr/0059-verify-release-budget-on-the-next-release.md"],"kind":"replace"}]
+Status: superseded [{"part":"A4 とそのテスト設計（配布 CI の予算）","by":["docs/adr/0059-verify-release-budget-on-the-next-release.md"],"kind":"replace"}]
 
 ## 文脈
 
