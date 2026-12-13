@@ -1,0 +1,66 @@
+[font]
+family = "Cursive Example"
+version = "1.000"
+outline = "glyf"
+
+[[glyph]]
+name = "a"
+svg = "glyph.svg"
+codepoint = "U+0061"
+advance = 300
+
+[[glyph]]
+name = "b"
+svg = "glyph.svg"
+codepoint = "U+0062"
+advance = 400
+
+[[glyph]]
+name = "c"
+svg = "glyph.svg"
+codepoint = "U+0063"
+advance = 500
+
+[[glyph]]
+name = "d"
+svg = "glyph.svg"
+codepoint = "U+0064"
+advance = 450
+
+[[glyph]]
+name = "ab"
+svg = "glyph.svg"
+advance = 680
+
+[[glyph]]
+name = "c.med"
+svg = "connected.svg"
+advance = 520
+
+[[ligature]]
+components = ["a", "b"]
+glyph = "ab"
+
+[[contextual]]
+before = ["ab"]
+input = "c"
+after = ["d"]
+replacement = "c.med"
+
+[[contextual]]
+before = ["b"]
+input = "c"
+after = ["d"]
+replacement = "c.med"
+
+[[contextual]]
+before = ["c.med"]
+input = "c"
+after = ["d"]
+replacement = "c.med"
+
+[[contextual]]
+before = ["ab"]
+input = "c"
+after = ["c", "d"]
+replacement = "c.med"

@@ -1,0 +1,8 @@
+[font]
+family = "Private Use Example"
+version = "1.000"
+
+[[glyph]]
+name = "script.sign"
+svg = "sign.svg"
+codepoint = "U+E000"

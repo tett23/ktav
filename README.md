@@ -118,6 +118,8 @@ Rust clients can call `Library::compose_preflight` for the license report and `L
 
 ## Build fonts from SVG
 
+Follow the [SVG font building guide](docs/svg-font-build.md) for examples of ligatures, cursive forms and private-use characters.
+
 On macOS and Linux, `ktav font build font.toml --to ./kotoba` builds a CFF OpenType font from glyphs drawn as SVG files, such as gaiji, icons, or the script of a constructed language.
 The TOML manifest names the family and version in `[font]`, maps each SVG file to a glyph name and an optional codepoint in `[[glyph]]`, and replaces sequences of glyphs with one glyph in `[[ligature]]`.
 A ligature with `boundary = "word"` applies only to a whole word: the glyph before it and the glyph after it must each be a word separator (the space by default; set `word_separators` in `[font]`), a variant of one, or the end of the text, so that a glyph for a short word such as `an` does not appear inside `plan` or `answer`.
@@ -180,7 +182,8 @@ glyph = "a.round"
 The `viewBox` of each SVG spans the font's descender to ascender, so draw glyphs on the same canvas height.
 Convert strokes, clipping, and even-odd fills to plain filled outlines in your drawing tool first; ktav stops with the file and element name when an SVG uses something it cannot convert exactly.
 An SVG with more than one color, or with translucent fills, becomes a color glyph (`COLR` and `CPAL`); add `monochrome = true` to a glyph to keep only its outline.
-The command creates a new directory containing `font.otf` and `build.json`, which records the manifest and the SHA-256 of every input and of the font, and it validates the font before it writes anything.
+Set `outline = "glyf"` in `[font]` to build a monochrome TrueType font. A `[[contextual]]` rule replaces a glyph when the glyphs before and after it match, using the OpenType `calt` feature in either outline format.
+The command validates the font and creates a new directory containing `font.otf` or `font.ttf` and `build.json`, which records the manifest and the SHA-256 of every input and the output font. [ADR 0054](docs/adr/0054-cursive-svg-fonts.md)
 ktav does not check the license of the glyphs you drew; to use the font in a composite font, `ktav import` it with its license.
 Rust clients can call `glyphs::Manifest::from_path` and `glyphs::build`. See the [manifest and SVG rules](docs/adr/0045-build-fonts-from-svg.md) the [glyph variants](docs/adr/0046-add-glyph-variants.md), the [word-boundary ligatures](docs/adr/0049-apply-ligatures-only-at-word-boundaries.md), and the [kerning](docs/adr/0050-kern-pairs-in-svg-built-fonts.md).
 

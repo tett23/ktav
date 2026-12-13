@@ -2,7 +2,7 @@
 
 use super::{coordinate_out_of_range, svg_unreadable, svg_unsupported};
 use crate::Result;
-use crate::compose_cff::{self, CffGlyph, Segment};
+use crate::compose_cff::{self, CffGlyph};
 use sofel_svg::file::{self, ElementKind, FillRule, Paint, Point};
 use std::path::Path;
 
@@ -31,7 +31,16 @@ pub(crate) fn determinant(m: &Matrix) -> f64 {
     m[0] * m[3] - m[1] * m[2]
 }
 
-/// One contour: a move followed by lines and cubic curves, in font units.
+/// One outline command in font units.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Segment {
+    Move([f64; 2]),
+    Line([f64; 2]),
+    Quad([[f64; 2]; 2]),
+    Cubic([[f64; 2]; 3]),
+}
+
+/// One contour starts with a move and closes implicitly.
 pub(crate) type Contour = Vec<Segment>;
 
 /// A shape that is drawn: its contours, oriented with a positive area, and
@@ -157,36 +166,25 @@ fn contours(segments: &[file::Segment], conversion: &Matrix) -> Vec<Contour> {
     let map = |p: Point| apply(conversion, [p.x, p.y]);
     let mut out: Vec<Contour> = Vec::new();
     let mut start = [0.0; 2];
-    let mut current = [0.0; 2];
     let mut closed = false;
     for segment in segments {
         if closed && !matches!(segment, file::Segment::Move(_) | file::Segment::Close) {
             out.push(vec![Segment::Move(start)]);
-            current = start;
         }
         closed = false;
         match *segment {
             file::Segment::Move(p) => {
                 start = map(p);
-                current = start;
                 out.push(vec![Segment::Move(start)]);
             }
             file::Segment::Line(p) => {
-                current = map(p);
-                push(&mut out, start, Segment::Line(current));
+                push(&mut out, start, Segment::Line(map(p)));
             }
             file::Segment::Quad(c, p) => {
-                let (c, end) = (map(c), map(p));
-                push(
-                    &mut out,
-                    start,
-                    Segment::Cubic([two_thirds(current, c), two_thirds(end, c), end]),
-                );
-                current = end;
+                push(&mut out, start, Segment::Quad([map(c), map(p)]));
             }
             file::Segment::Cubic(c1, c2, p) => {
-                current = map(p);
-                push(&mut out, start, Segment::Cubic([map(c1), map(c2), current]));
+                push(&mut out, start, Segment::Cubic([map(c1), map(c2), map(p)]));
             }
             file::Segment::Close => closed = true,
         }
@@ -204,19 +202,39 @@ fn push(out: &mut Vec<Contour>, start: [f64; 2], segment: Segment) {
 
 fn end(segment: &Segment) -> [f64; 2] {
     match segment {
-        Segment::Move(p) | Segment::Line(p) | Segment::Cubic([_, _, p]) => *p,
+        Segment::Move(p) | Segment::Line(p) | Segment::Quad([_, p]) | Segment::Cubic([_, _, p]) => {
+            *p
+        }
     }
 }
 
-fn points(contours: &[Contour]) -> impl Iterator<Item = [f64; 2]> + '_ {
-    contours.iter().flatten().flat_map(|segment| match segment {
-        Segment::Move(p) | Segment::Line(p) => vec![*p],
-        Segment::Cubic(points) => points.to_vec(),
+/// Cubic commands for the CFF writer and the existing SVG editing rules.
+pub(crate) fn cff_segments(contour: &[Segment]) -> impl Iterator<Item = compose_cff::Segment> + '_ {
+    contour.iter().scan([0.0; 2], |current, segment| {
+        let converted = match *segment {
+            Segment::Move(p) => compose_cff::Segment::Move(p),
+            Segment::Line(p) => compose_cff::Segment::Line(p),
+            Segment::Quad([c, p]) => {
+                compose_cff::Segment::Cubic([two_thirds(*current, c), two_thirds(p, c), p])
+            }
+            Segment::Cubic(points) => compose_cff::Segment::Cubic(points),
+        };
+        *current = end(segment);
+        Some(converted)
+    })
+}
+
+fn points(
+    segments: impl IntoIterator<Item = compose_cff::Segment>,
+) -> impl Iterator<Item = [f64; 2]> {
+    segments.into_iter().flat_map(|segment| match segment {
+        compose_cff::Segment::Move(p) | compose_cff::Segment::Line(p) => vec![p],
+        compose_cff::Segment::Cubic(points) => points.to_vec(),
     })
 }
 
 fn extent(contours: &[Contour]) -> ([f64; 2], [f64; 2]) {
-    points(contours).fold(
+    points(contours.iter().flat_map(|contour| cff_segments(contour))).fold(
         ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
         |(low, high), p| {
             (
@@ -244,7 +262,8 @@ fn degenerate(shape: &file::Shape, contours: &[Contour]) -> bool {
 }
 
 fn collinear(contours: &[Contour]) -> bool {
-    let all: Vec<[f64; 2]> = points(contours).collect();
+    let all: Vec<[f64; 2]> =
+        points(contours.iter().flat_map(|contour| cff_segments(contour))).collect();
     let Some(&first) = all.first() else {
         return true;
     };
@@ -274,17 +293,17 @@ pub(crate) fn signed_area(contour: &[Segment]) -> f64 {
     let mut start = [0.0; 2];
     let mut twice = 0.0;
     let line = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - b[0] * a[1];
-    for segment in contour {
-        match *segment {
-            Segment::Move(p) => {
+    for segment in cff_segments(contour) {
+        match segment {
+            compose_cff::Segment::Move(p) => {
                 start = p;
                 current = p;
             }
-            Segment::Line(p) => {
+            compose_cff::Segment::Line(p) => {
                 twice += line(current, p);
                 current = p;
             }
-            Segment::Cubic([c1, c2, p]) => {
+            compose_cff::Segment::Cubic([c1, c2, p]) => {
                 let nodes = [
                     (0.5 - 0.5 * (0.6f64).sqrt(), 5.0 / 18.0),
                     (0.5, 8.0 / 18.0),
@@ -320,6 +339,7 @@ pub(crate) fn reversed(contour: &[Segment]) -> Contour {
     let mut out = vec![Segment::Move(*ends.last().unwrap())];
     for i in (1..contour.len()).rev() {
         out.push(match contour[i] {
+            Segment::Quad([c, _]) => Segment::Quad([c, ends[i - 1]]),
             Segment::Cubic([c1, c2, _]) => Segment::Cubic([c2, c1, ends[i - 1]]),
             _ => Segment::Line(ends[i - 1]),
         });
@@ -331,8 +351,12 @@ pub(crate) fn reversed(contour: &[Segment]) -> Contour {
 /// ranges: every point in -32768..=32767, and every difference from the
 /// previous point (the origin for the first) in -32768..32768.
 pub(crate) fn encode(path: &Path, name: &str, contours: &[Contour]) -> Result<CffGlyph> {
+    let segments: Vec<_> = contours
+        .iter()
+        .flat_map(|contour| cff_segments(contour))
+        .collect();
     let mut previous = [0i64; 2];
-    for p in points(contours) {
+    for p in points(segments.iter().copied()) {
         for axis in 0..2 {
             let value = p[axis];
             if !(-32768.0..=32767.0).contains(&value) {
@@ -352,5 +376,5 @@ pub(crate) fn encode(path: &Path, name: &str, contours: &[Contour]) -> Result<Cf
             previous[axis] = fixed;
         }
     }
-    compose_cff::glyph_from_segments(contours.iter().flatten().copied().collect())
+    compose_cff::glyph_from_segments(segments)
 }

@@ -629,13 +629,14 @@ GlyphClassDef を持たない書体の区画では、出力の `GDEF` を作る�
 
 ## SVG からフォントを作る
 
-macOS と Linux の `ktav font build MANIFEST --to DIR` は、SVG のファイルと、それらを文字に対応させる TOML のマニフェストから、CFF の輪郭を持つ OpenType のフォントを作る。
+macOS と Linux の `ktav font build MANIFEST --to DIR` は、SVG のファイルと、それらを文字に対応させる TOML のマニフェストから、CFF か TrueType の輪郭を持つ OpenType フォントを作る。
 Rust のライブラリでは、`glyphs::Manifest::from_path` でマニフェストを読み、`glyphs::build(&manifest, &dir)` で書く。
 `build` は、ktav の管理データを読まず、`Library` を使わない。
-出力先 `DIR` には、`font.otf` と、マニフェストの中身、各 SVG のファイルの SHA-256、`font.otf` の SHA-256 を記録する `build.json` を置く。
+出力先 `DIR` には、CFF の `font.otf` か TrueType の `font.ttf` を置く。
+`build.json` は、マニフェスト、各 SVG とフォントの SHA-256、TrueType または接続形を指定すると、出力名も記録する。
 [ADR 0045](adr/0045-build-fonts-from-svg.md)
 
-マニフェストは、`[font]`、`[[glyph]]`、`[[ligature]]`、`[[variation_sequence]]`、`[[alternate]]`、`[[kerning]]` の六つの表を持ち、知らないキーは `invalid_manifest` の誤りにする。
+マニフェストは、`[font]`、`[[glyph]]`、`[[ligature]]`、`[[variation_sequence]]`、`[[alternate]]`、`[[kerning]]`、`[[contextual]]` の表を持ち、知らないキーは `invalid_manifest` の誤りにする。
 `[font]` の `family` (1 から 255 個の UTF-16 の符号単位) と `version` (`^[0-9]{1,5}\.[0-9]{1,5}$` に合い、整数の部分が 32767 以下) は必須である。
 `units_per_em` は 16 から 16384 で既定は 1000、`ascender` は 1 から 32767 で既定は `units_per_em` の 0.88 倍を丸めた値、`descender` は -32768 から 0 で既定は `ascender - units_per_em` である。
 `copyright`、`license`、`license_url` は任意で、どれも 1 から 8191 個の UTF-16 の符号単位であり、`license_url` は `http://` か `https://` で始まる。
@@ -646,6 +647,21 @@ Rust のライブラリでは、`glyphs::Manifest::from_path` でマニフェス
 `[font]` の任意の `word_separators` は、語の区切りの文字の列で、既定は `["U+0020"]` である。
 各要素は `codepoint` と同じ形で書き、列の中で一意でなければならない。空の列でもよく、対応する字形の無い文字を含んでもよい。
 [ADR 0049](adr/0049-apply-ligatures-only-at-word-boundaries.md)
+
+TrueType 輪郭で作るには、`[font]` に `outline = "glyf"` を指定する。
+既定の `outline = "cff"` は CFF 輪郭で出力する。
+TrueType では、複数の色や透明度を持つ字形を使う場合に `monochrome = true` を指定する。
+TrueType の三次曲線は、三次に戻したときに両制御点の各軸の差が 1/4 フォント単位以下になるまで、最大 16 段の分割を行って二次曲線で近似する。
+輪郭の座標は最近接整数に丸め、ちょうど中間ならゼロから遠い側の整数を選ぶ。
+[ADR 0054](adr/0054-cursive-svg-fonts.md)
+
+接続形は、輪郭の形式を問わず `[[contextual]]` で指定する。
+前後に必要な字形名を読み順で `before` と `after` に列べ、置換する一字形を `input`、置換先の一字形を `replacement` に書く。
+前後がともに空の場合、字形名がマニフェストに無い場合、または同じ前後と入力の条件が重複した場合は、ビルドを拒む。
+置換は `calt` で合字の後に適用する。
+前後の長さの合計が長い規則を優先し、長さが同じならマニフェストで先に書かれた規則を優先する。
+OS/2 の `usMaxContext` には、前の字形を含めずに、入力と後の字形を数える。
+[ADR 0054](adr/0054-cursive-svg-fonts.md)
 
 異体字は、`[[variation_sequence]]` と `[[alternate]]` の二つの表で書く。
 [ADR 0046](adr/0046-add-glyph-variants.md)
@@ -688,11 +704,11 @@ SVG のファイルは sofel-svg の `file::parse` で読み、[ADR 0045](adr/00
 
 SVG の点 `(x, y)` は、`viewBox` を `(minX, minY, width, height)`、`s = (ascender - descender) / height` として、フォントの点 `((x - minX) × s, descender + (minY + height - y) × s)` に換算する。
 `advance` を省いた字形の送り幅は、`width × s` を 0.5 を 0 から遠い方へ丸めた値である。
-換算した点は丸めずに CFF の 16.16 の固定小数点で書き、二次の曲線は三次の曲線に直す。
+CFF では、換算した点は丸めずに 16.16 の固定小数点で書き、二次の曲線は三次の曲線に直す。
 点の座標が -32768 から 32767 に、隣り合う点の差が -32768 以上 32768 未満に、送り幅や外接の箱から求めた値が `int16` に収まらなければ、`coordinate_out_of_range` の誤りにする。
 単色の字形は、図形ごとに符号つき面積の和が正になるよう輪郭の向きをそろえてから、すべての図形の輪郭を一つにまとめる。
 
-出力は、`CFF `、`OS/2` (版 4)、`VORG`、`cmap`、`head`、`hhea`、`hmtx`、`maxp` (版 0.5)、`name`、`post` (版 3)、`vhea` (版 1.1)、`vmtx` を持つ。
+CFF の出力は、`CFF `、`OS/2` (版 4)、`VORG`、`cmap`、`head`、`hhea`、`hmtx`、`maxp` (版 0.5)、`name`、`post` (版 3)、`vhea` (版 1.1)、`vmtx` を持つ。
 `cmap` は、(3, 1) の format 4 に基本多言語面の符号位置を小さい順に 65535 バイトに収まる分だけ、(3, 10) の format 12 にすべての対応を持つ。
 `[[ligature]]` があれば、機能ごとに型 4 の lookup を `rlig`、`liga`、`dlig` の順に作り、用字系 `DFLT` と `latn` の既定の言語に登録した `GSUB` を、合成フォントと同じ `write_layout` で書く。
 一つの lookup の中では、先頭の字形が同じ合字を `components` の長い順に並べ、同じ長さはマニフェストの順に並べる。
@@ -747,12 +763,14 @@ GSUB の lookup は、語の合字の型 6 の lookup (`rlig`、`liga`、`dlig` 
 | 語の合字 | その `components` の長さに 1 を足した値 |
 | `[[alternate]]` が一つでもある | 1 |
 | `[[kerning]]` が一つでもある | 2 |
+| 接続形 | その `after` の長さに 1 を足した値 |
 
 語の合字は、型 6 の lookup の部分表で `components` の後ろに語の字形を一つ先読みするので、その一字も数える。組の調整は二つの字形を見るので、2 である。
 この値は、出力の `GSUB` と `GPOS` の lookup から、OpenType の仕様の数え方 (連鎖の lookup では入力と先読みの字形の数の和) で求めた値と等しい。
 [ADR 0046](adr/0046-add-glyph-variants.md)
 [ADR 0050](adr/0050-kern-pairs-in-svg-built-fonts.md)
 [ADR 0051](adr/0051-count-lookahead-in-max-context.md)
+[ADR 0054](adr/0054-cursive-svg-fonts.md)
 
 `[[kerning]]` があれば、出力に `GPOS` を足す。`[[kerning]]` が無ければ、`GPOS` を書かない。
 `GPOS` は、`kern` の機能に登録した lookup を一つだけ持ち、その機能を合字と同じく `DFLT` と `latn` の既定の言語に登録して、同じ `write_layout` で書く。
@@ -776,7 +794,7 @@ GSUB の lookup は、語の合字の型 6 の lookup (`rlig`、`liga`、`dlig` 
 | `invalid_manifest` | TOML として読めない、知らないキーがある、値が範囲の外にある、必須のキーが無い、字形の名前か層の字形の名前が規則に合わない、`.notdef` が `codepoint` を持つ、`selector` が異体字セレクタの範囲の外にある、`[[alternate]]` の `feature` が表に無い、`glyph` と `alternate` が同じ字形を指す、`boundary` が表に無い値、`word_separators` の要素が範囲の外か重なる、語の合字の `components` に `W` に無い字形がある、`[[kerning]]` の `left` か `right` が `.notdef`、`value` が 0 か整数でない |
 | `duplicate_glyph_name` | 字形の名前が重なる (層の字形の名前を含む) |
 | `duplicate_codepoint` | 二つの字形が同じ符号位置を持つ |
-| `unknown_glyph` | 合字、異体字、カーニングが無い字形の名前を指す |
+| `unknown_glyph` | 合字、異体字、カーニング、接続形の指定が無い字形の名前を指す |
 | `duplicate_ligature` | `components` が同じ合字が二つある。`feature` や `boundary` が違っても誤りにする |
 | `base_not_mapped` | `[[variation_sequence]]` の `base` が出力の cmap に載らない |
 | `duplicate_variation_sequence` | 同じ `base` と `selector` の組が二つある |
@@ -785,6 +803,8 @@ GSUB の lookup は、語の合字の型 6 の lookup (`rlig`、`liga`、`dlig` 
 | `svg_unreadable` | SVG のファイルか XML を読めない。`viewBox` が無いか、幅か高さが正でない |
 | `svg_unsupported` | 範囲の外の要素や属性の値がある、勾配の写像が特異である、符号つき面積の和が 0 の図形がある |
 | `coordinate_out_of_range` | 換算した値が範囲に収まらない |
+| `curve_too_complex` | TrueType の三次曲線を 16 段で分割しても近似の誤差が上限を超える |
+| `outline_topology_changed` | TrueType への変換で輪郭のつぶれ、向き、包含関係、交差順の変化を検出した |
 | `too_many_glyphs` | 層を含めた字形の数が 65535 を超える |
 | `too_many_layers` | 一つのカラーグリフの層が 255 個を超える |
 | `layout_overflow` | `GSUB` か `GPOS` が `write_layout` のオフセットと大きさに収まらないか、lookup の部分表が 16 ビットのオフセットに収まらない |
