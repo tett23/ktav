@@ -1883,7 +1883,7 @@ fn adr0057_i2_core_text_requires_every_run_to_use_the_system_face() {
             assert_eq!(result["color"], true, "{text}");
             let png = sofel_png::decode_rgba(&fs::read(&output).unwrap(), 1 << 20).unwrap();
             assert!(
-                png.rgba.chunks_exact(4).any(|pixel| {
+                png.rgba.as_chunks::<4>().0.iter().any(|pixel| {
                     pixel[3] != 0 && (pixel[0] != pixel[1] || pixel[1] != pixel[2])
                 }),
                 "{text}"

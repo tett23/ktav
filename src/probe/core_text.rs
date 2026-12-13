@@ -275,10 +275,7 @@ fn draw(line: &CFType) -> Result<Image> {
     drop(context);
 
     // PNG stores straight alpha. Core Graphics draws with premultiplied alpha.
-    for pixel in pixels.chunks_exact_mut(4) {
-        let [red, green, blue, alpha] = pixel else {
-            unreachable!()
-        };
+    for [red, green, blue, alpha] in pixels.as_chunks_mut::<4>().0 {
         if *alpha == 0 {
             continue;
         }
