@@ -848,8 +848,8 @@ fn read_subtable(r: &Reader<'_>, kind: u16, at: usize, index: usize) -> Result<S
                 let pairs = (0..usize::from(r.u16(set)?))
                     .map(|pair| {
                         let record = set + 2 + pair * record_size;
-                        let (one, size) = r.value(record + 2, formats.0, at)?;
-                        let (two, _) = r.value(record + 2 + size, formats.1, at)?;
+                        let (one, size) = r.value(record + 2, formats.0, set)?;
+                        let (two, _) = r.value(record + 2 + size, formats.1, set)?;
                         Ok((r.u16(record)?, one, two))
                     })
                     .collect::<Result<_>>()?;
