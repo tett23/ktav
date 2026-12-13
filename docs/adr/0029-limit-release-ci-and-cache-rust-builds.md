@@ -1,6 +1,6 @@
 # ADR 0029: 配布 CI に300秒の予算を適用し、Rust のビルドをキャッシュする
 
-Status: superseded [{"part":"通常 CI と配布 CI が共用する予算行","by":["docs/adr/0030-report-ci-budget-violations-in-github-issues.md"]}]
+Status: superseded [{"part":"通常 CI と配布 CI が共用する予算行","by":["docs/adr/0030-report-ci-budget-violations-in-github-issues.md"]},{"part":"I1（配布 CI の上限）","by":["docs/adr/0056-raise-the-release-ci-budget.md"],"kind":"replace"},{"part":"A1（配布 CI の上限）","by":["docs/adr/0056-raise-the-release-ci-budget.md"],"kind":"replace"},{"part":"境界の表（配布 CI の上限）","by":["docs/adr/0056-raise-the-release-ci-budget.md"],"kind":"replace"},{"part":"テスト設計（配布 CI の上限）","by":["docs/adr/0056-raise-the-release-ci-budget.md"],"kind":"replace"},{"part":"トレードオフ（配布 CI の上限）","by":["docs/adr/0056-raise-the-release-ci-budget.md"],"kind":"replace"}]
 
 ## 文脈
 
