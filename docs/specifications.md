@@ -1062,7 +1062,7 @@ Release ワークフローは、版の確認、各ターゲットのパッケー
 
 ## CI
 
-`adr` ジョブは `main` への push と pull request で、ADR と変更不可の記録、文書のリンクを検査する。文書だけの差分では `rust` をスキップする。ルートの `LICENSE` はテストの入力として扱う。
+`adr` ジョブは `main` への push と pull request で、adr-guard v0.14.0 を使って ADR と変更不可の記録、文書のリンクを検査する（[ADR 0053](adr/0053-update-adr-guard-to-v0.14.0.md)）。文書だけの差分では `rust` をスキップする。ルートの `LICENSE` はテストの入力として扱う。
 Rust の検査が必要な場合は、`adr` が成功した後に `rust` で整形、依存の確かめ、clippy、ビルド、テストを実行する。依存の確かめでは、`cargo tree -i` で `read-fonts` と `skrifa` が依存に無いことを確かめる。clippy は既定の lint で動き、警告が一つでもあればジョブが失敗する。Cargo の依存取得物とビルド出力はキャッシュから復元できる。
 実行したジョブの計測時間の合計を 300 秒以内とし、各ジョブのランナー割り当て前の待ち時間を除く。
 [ADR 0013](adr/0013-separate-adr-and-rust-ci.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)、[ADR 0038](adr/0038-run-clippy-in-ci.md)、[ADR 0040](adr/0040-read-fonts-with-sofel.md)
