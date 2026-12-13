@@ -1,6 +1,6 @@
 # ADR 0065: 合成で検証済みの入力を受け渡す
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
