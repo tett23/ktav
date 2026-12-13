@@ -138,10 +138,13 @@ fn adr0055_a1_pair_replaces_the_original_record() {
             .iter()
             .find(|pair| pair.features.iter().any(|tag| tag == "kern"))
             .unwrap();
-        let chosen = batch(vec![json!({
-            "op":"setPair", "left":{"existing":pair.left},
-            "right":{"existing":pair.right}, "value":-111
-        })]);
+        let chosen = batch(vec![
+            json!({"op": "setName", "id": 1, "text": "Kotoba Pair Edit"}),
+            json!({
+                "op":"setPair", "left":{"existing":pair.left},
+                "right":{"existing":pair.right}, "value":-111
+            }),
+        ]);
         let result = edit(&chosen, source, &dir.path().join("out")).unwrap();
         let output = inspect(&fs::read(result.font).unwrap(), 0).unwrap();
         let mut expected = original.pairs.clone();

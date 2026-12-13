@@ -106,6 +106,14 @@ fn findings(bytes: &[u8], face: Option<u32>) -> Vec<Finding> {
 /// Checks the license of the source font and the output family without
 /// writing anything: the checks of a composite font's sources.
 pub fn preflight(edit: &EditManifest, source: &Source<'_>) -> Result<PreflightReport> {
+    preflight_for(edit, source, true)
+}
+
+fn preflight_for(
+    edit: &EditManifest,
+    source: &Source<'_>,
+    renamed: bool,
+) -> Result<PreflightReport> {
     let mut issues = Vec::new();
     let id = source.font.id.as_str();
     if id.starts_with("system-") {
@@ -116,6 +124,9 @@ pub fn preflight(edit: &EditManifest, source: &Source<'_>) -> Result<PreflightRe
         ));
     }
     let font = compose::inspect_source(source, &edit.font.family, &mut issues);
+    if !renamed {
+        issues.retain(|issue| issue.code != "family_name_conflict");
+    }
     let kind = font
         .license_kind
         .filter(|kind| matches!(kind, LicenseKind::Ofl11 | LicenseKind::Mit));
@@ -406,12 +417,13 @@ fn edit_with_plan(
             finding.table, finding.kind, finding.message
         )));
     }
-    let report = preflight(edit, source)?;
+    let unchanged = batch.is_some_and(|plan| plan.batch.edits.is_empty());
+    let report = preflight_for(edit, source, !unchanged)?;
     if !report.allowed {
         return Err(preflight_failed(&report));
     }
     let edited = Edited::new(edit, &original, batch)?;
-    if batch.is_some_and(|plan| plan.batch.edits.is_empty()) {
+    if unchanged {
         let output = Output {
             bytes: source.bytes.to_vec(),
             advances: Vec::new(),
