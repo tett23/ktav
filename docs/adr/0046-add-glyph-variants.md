@@ -1,6 +1,6 @@
 # ADR 0046: 異体字を足す
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

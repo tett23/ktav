@@ -1814,3 +1814,86 @@ fn adr0043_i5_i7_non_composition_cmaps_leave_emoji_absent() {
     assert!(face["emoji"].is_null());
     assert_eq!(face["character_count"], 1);
 }
+
+const APPLE_COLOR_EMOJI: &str = "/System/Library/Fonts/Apple Color Emoji.ttc";
+
+#[test]
+fn adr0057_i1_local_preview_requires_the_system_face() {
+    let state = tempfile::tempdir().unwrap();
+    let other = state.path().join("Apple Color Emoji.ttf");
+    fs::write(&other, glyph_font("Apple Color Emoji")).unwrap();
+    let inspect = |path| {
+        json(
+            state.path(),
+            &["font", "inspect", "--file", path, "--face", "0"],
+        )
+    };
+    let result = inspect(other.to_str().unwrap());
+    assert_eq!(
+        result["faces"][0]["emoji"].get("local_preview_backend"),
+        Some(&Value::Null)
+    );
+
+    if cfg!(target_os = "macos") {
+        let result = inspect(APPLE_COLOR_EMOJI);
+        let emoji = &result["faces"][0]["emoji"];
+        assert_eq!(emoji["local_preview_backend"], "core-text");
+        assert_eq!(emoji["composable"]["accepted"], false);
+        let copy = state.path().join("Apple Color Emoji.ttc");
+        fs::copy(APPLE_COLOR_EMOJI, &copy).unwrap();
+        assert_eq!(
+            inspect(copy.to_str().unwrap())["faces"][0]["emoji"]["local_preview_backend"],
+            Value::Null
+        );
+    }
+}
+
+#[test]
+fn adr0057_i2_core_text_requires_every_run_to_use_the_system_face() {
+    let state = tempfile::tempdir().unwrap();
+    let output = state.path().join("emoji.png");
+    let other = state.path().join("Apple Color Emoji.ttf");
+    fs::write(&other, glyph_font("Apple Color Emoji")).unwrap();
+    let path = if cfg!(target_os = "macos") {
+        APPLE_COLOR_EMOJI
+    } else {
+        other.to_str().unwrap()
+    };
+    let render = |text| {
+        [
+            "font",
+            "render",
+            "--file",
+            path,
+            "--face",
+            "0",
+            "--backend",
+            "core-text",
+            "--ppem",
+            "64",
+            "--text",
+            text,
+            "--output",
+            output.to_str().unwrap(),
+        ]
+    };
+    if cfg!(target_os = "macos") {
+        for text in ["😀", "👩🏽‍💻", "🇯🇵", "1️⃣"] {
+            let result = json(state.path(), &render(text));
+            assert_eq!(result["color"], true, "{text}");
+            let png = sofel_png::decode_rgba(&fs::read(&output).unwrap(), 1 << 20).unwrap();
+            assert!(
+                png.rgba.as_chunks::<4>().0.iter().any(|pixel| {
+                    pixel[3] != 0 && (pixel[0] != pixel[1] || pixel[1] != pixel[2])
+                }),
+                "{text}"
+            );
+        }
+        fs::remove_file(&output).unwrap();
+    }
+    assert_eq!(failure(state.path(), &render("😀A")), "render_failed");
+    assert!(!output.exists());
+    fs::write(&output, b"existing").unwrap();
+    assert_eq!(failure(state.path(), &render("😀A")), "render_failed");
+    assert_eq!(fs::read(output).unwrap(), b"existing");
+}

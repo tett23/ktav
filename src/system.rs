@@ -14,9 +14,33 @@ use std::path::{Path, PathBuf};
 
 mod index;
 
+#[derive(Clone, Copy)]
+pub(crate) enum IndexUse<'a> {
+    Disabled,
+    Reuse(&'a Path),
+    Refresh(&'a Path),
+}
+
+impl<'a> IndexUse<'a> {
+    pub(crate) fn from_path(path: Option<&'a Path>, refresh: bool) -> Self {
+        match (path, refresh) {
+            (None, _) => Self::Disabled,
+            (Some(path), false) => Self::Reuse(path),
+            (Some(path), true) => Self::Refresh(path),
+        }
+    }
+
+    fn path(self) -> Option<&'a Path> {
+        match self {
+            Self::Disabled => None,
+            Self::Reuse(path) | Self::Refresh(path) => Some(path),
+        }
+    }
+}
+
 pub(crate) fn visit_fonts(
     paths: Vec<PathBuf>,
-    index_path: Option<&Path>,
+    index_use: IndexUse<'_>,
     query: &SearchQuery,
     include_text: bool,
     range: Range<usize>,
@@ -24,7 +48,7 @@ pub(crate) fn visit_fonts(
 ) -> Result<()> {
     visit_selected(
         paths,
-        index_path,
+        index_use,
         Selection {
             query,
             id: None,
@@ -52,7 +76,7 @@ fn find_font(
     let mut found = None;
     visit_selected(
         paths,
-        index_path,
+        IndexUse::from_path(index_path, false),
         Selection {
             query: &SearchQuery::new(None, Some(Origin::System)),
             id: Some(id),
@@ -97,7 +121,7 @@ impl Selection<'_> {
 
 fn visit_selected(
     paths: Vec<PathBuf>,
-    index_path: Option<&Path>,
+    index_use: IndexUse<'_>,
     mut selection: Selection<'_>,
     include_text: bool,
     mut visit: impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
@@ -112,6 +136,7 @@ fn visit_selected(
             Err(_) => (path, false),
         })
         .collect();
+    let index_path = index_use.path();
     let original = index_path.map(index::read);
     let mut updated = original.clone();
     if let Some(updated) = &mut updated {
@@ -139,9 +164,10 @@ fn visit_selected(
                 .as_ref()
                 .filter(|_| normalized)
                 .and_then(index::Stamp::of);
-            if let Some(entry) = updated
-                .get(&key)
-                .filter(|entry| stamp.as_ref().is_some_and(|stamp| entry.matches(stamp)))
+            if matches!(index_use, IndexUse::Reuse(_))
+                && let Some(entry) = updated
+                    .get(&key)
+                    .filter(|entry| stamp.as_ref().is_some_and(|stamp| entry.matches(stamp)))
             {
                 visit_indexed(&path, entry, None, &mut selection, include_text, &mut visit)?;
             } else {
@@ -501,7 +527,7 @@ mod tests {
         let mut result = Vec::new();
         visit_selected(
             paths,
-            None,
+            IndexUse::Disabled,
             Selection {
                 query: &SearchQuery::new(query, Some(Origin::System)),
                 id,
@@ -574,7 +600,7 @@ mod tests {
         let mut families = Vec::new();
         visit_fonts(
             vec![second.clone(), first],
-            None,
+            IndexUse::Disabled,
             &SearchQuery::new(None, Some(Origin::System)),
             false,
             0..2,
@@ -732,7 +758,7 @@ mod tests {
         let mut rows = Vec::new();
         crate::library::visit_system_search(
             paths.to_vec(),
-            index_path,
+            IndexUse::from_path(index_path, false),
             filter,
             include_text,
             purpose,
@@ -1033,7 +1059,7 @@ mod tests {
         let run = |visit: &mut dyn FnMut(FontInfo, EmbeddedLicense) -> Result<()>| {
             visit_fonts(
                 vec![first.clone(), second.clone()],
-                Some(&cache),
+                IndexUse::Reuse(&cache),
                 &filter,
                 false,
                 0..usize::MAX,
@@ -1065,5 +1091,131 @@ mod tests {
         assert_eq!(error.code, "test_stop");
         assert_eq!(fs::read(&cache).unwrap(), original);
         assert_eq!(meta(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0062_i1_i2_a1_refresh_uses_current_rows_and_keeps_unprocessed_entries() {
+        let temp = crate::tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let first = root.join("a.ttf");
+        let second = root.join("b.ttf");
+        let cache = root.join("cache.json");
+        fs::write(
+            &first,
+            font_bytes(&[
+                (1, "Current Family"),
+                (0, "Copyright Fixture Author"),
+                (13, include_str!("catalog/ofl-1.1.txt")),
+                (14, "https://example.invalid/license"),
+            ]),
+        )
+        .unwrap();
+        fs::write(&second, font_bytes(&[(1, "Another Family")])).unwrap();
+        let wildcard = SearchQuery::new(None, Some(Origin::System));
+        let find_current = SearchQuery::new(Some("Current"), Some(Origin::System));
+        let run = |index, query: &SearchQuery, range| {
+            let mut rows = Vec::new();
+            crate::library::visit_system_search(
+                vec![first.clone(), second.clone()],
+                index,
+                query,
+                true,
+                crate::FontPurpose::Print,
+                range,
+                |row| {
+                    rows.push(row);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            rows
+        };
+        let expected = run(IndexUse::Disabled, &find_current, 0..1);
+        assert_eq!(expected.len(), 1);
+        assert!(
+            !expected[0]
+                .embedded_license
+                .as_ref()
+                .unwrap()
+                .description
+                .is_empty()
+        );
+        run(IndexUse::Reuse(&cache), &wildcard, 0..usize::MAX);
+        let mut entries = index::read(&cache);
+        let first_key = index::path_key(&first);
+        let second_key = index::path_key(&second);
+        entries.get_mut(&first_key).unwrap().faces[0].labels[0] = Some("Stale First".into());
+        entries.get_mut(&second_key).unwrap().faces[0].labels[0] = Some("Stale Second".into());
+        let second_before = entries[&second_key].clone();
+        index::write(&cache, entries).unwrap();
+        assert!(run(IndexUse::Reuse(&cache), &find_current, 0..1).is_empty());
+
+        let refreshed = run(IndexUse::Refresh(&cache), &find_current, 0..1);
+        assert_eq!(
+            serde_json::to_vec(&refreshed).unwrap(),
+            serde_json::to_vec(&expected).unwrap(),
+        );
+        let entries = index::read(&cache);
+        assert_eq!(
+            entries[&first_key].faces[0].labels[0].as_deref(),
+            Some("Current Family")
+        );
+        assert_eq!(entries[&second_key], second_before);
+        assert_eq!(
+            run(IndexUse::Reuse(&cache), &find_current, 0..1)[0]
+                .font
+                .family,
+            "Current Family"
+        );
+
+        let blocked_cache = root.join("blocked");
+        fs::create_dir(&blocked_cache).unwrap();
+        let refreshed = run(IndexUse::Refresh(&blocked_cache), &find_current, 0..1);
+        assert_eq!(
+            serde_json::to_vec(&refreshed).unwrap(),
+            serde_json::to_vec(&expected).unwrap(),
+        );
+        assert!(blocked_cache.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0062_i2_an_interrupted_refresh_preserves_the_index() {
+        let temp = crate::tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let first = root.join("a.ttf");
+        let second = root.join("b.ttf");
+        let cache = root.join("cache.json");
+        fs::write(&first, font_bytes(&[(1, "First")])).unwrap();
+        fs::write(&second, font_bytes(&[(1, "Second")])).unwrap();
+        let filter = SearchQuery::new(None, Some(Origin::System));
+        let scan = |index, visit: &mut dyn FnMut(FontInfo, EmbeddedLicense) -> Result<()>| {
+            visit_fonts(
+                vec![first.clone(), second.clone()],
+                index,
+                &filter,
+                true,
+                0..2,
+                visit,
+            )
+        };
+        scan(IndexUse::Reuse(&cache), &mut |_, _| Ok(())).unwrap();
+        let mut entries = index::read(&cache);
+        entries.get_mut(&index::path_key(&first)).unwrap().faces[0].labels[0] =
+            Some("Old First".into());
+        index::write(&cache, entries).unwrap();
+        let before = fs::read(&cache).unwrap();
+        let mut seen = Vec::new();
+        let result = scan(IndexUse::Refresh(&cache), &mut |font, _| {
+            seen.push(font.family);
+            if seen.len() == 2 {
+                return Err(Error::new("test_stop", "Stop refreshing"));
+            }
+            Ok(())
+        });
+        assert_eq!(seen, ["First", "Second"]);
+        assert_eq!(result.unwrap_err().code, "test_stop");
+        assert_eq!(fs::read(&cache).unwrap(), before);
     }
 }

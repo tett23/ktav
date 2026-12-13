@@ -44,6 +44,9 @@ The CLI keeps a system font index at `~/Library/Caches/ktav/system-fonts.json` o
 On Linux it uses `$XDG_CACHE_HOME/ktav/system-fonts.json` if `XDG_CACHE_HOME` is absolute, or `~/.cache/ktav/system-fonts.json` otherwise.
 The index stays on this machine even when multiple installations share a state directory. Use `ktav cache clear` to remove it.
 
+Search reuses system font entries when the file metadata matches, so a change that leaves the metadata unchanged can keep a stale result.
+Use `ktav search --refresh-system-index` to read the current system font files and refresh the local index after a successful search.
+
 Search results report whether each font is available and whether ktav can verify permission for the selected use.
 Use `ktav search --for pdf-embed` to check a PDF candidate, or choose `project`, `print`, `html-bundle`, `epub-bundle`, or `compose`.
 Add `--whole-font` for a PDF export that embeds the entire font.
@@ -265,8 +268,16 @@ See [emoji coverage](docs/adr/0043-report-emoji-coverage-in-font-inspect.md).
 
 `validate` accepts WOFF, WOFF2, and other wrapped formats. It prints every finding and exits with code 3 when any finding is an error.
 `shape` reports glyph IDs, clusters, advances, offsets, and pen positions in font units. It rejects an unknown direction, script, or language instead of guessing. Separate features with commas or spaces; a feature that cannot be read stops the command.
-`render` writes a PNG: grayscale with black ink by default, or RGBA with color glyphs and bitmap strikes when you add `--color`. Choose a font palette with `--palette N`.
-The commands do not change fonts or the library, and they also work in the WASI build.
+`render` uses `--backend sofel` by default. It writes a grayscale PNG with black ink, or an RGBA PNG with color glyphs and bitmap strikes when you add `--color`. Choose a font palette with `--palette N`.
+
+On macOS, `inspect` reports `emoji.local_preview_backend: "core-text"` for face 0 of the system copy of Apple Color Emoji. It reports `null` for other faces when the emoji summary is present. Use the system font ID or file path with `--backend core-text` to render a color PNG from text. A run that needs a fallback font causes the preview to fail. The composition check is reported separately in `emoji.composable.accepted`. See [Apple Color Emoji previews](docs/adr/0057-preview-apple-color-emoji-on-macos.md).
+
+```sh
+ktav font render --file '/System/Library/Fonts/Apple Color Emoji.ttc' --face 0 \
+  --backend core-text --ppem 64 --text '👩🏽‍💻' --output emoji.png
+```
+
+The four commands also work in the WASI build with the default backend.
 Rust clients can call the same operations in `ktav_fonts::probe`.
 
 ## Contributing

@@ -259,6 +259,7 @@ pub(crate) fn inspect_emoji(bytes: &[u8], index: u32) -> Option<crate::probe::Em
             reason,
             message,
         },
+        local_preview_backend: None,
     })
 }
 

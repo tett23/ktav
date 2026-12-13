@@ -45,6 +45,9 @@ enum Command {
         query: Option<String>,
         #[arg(long, value_enum)]
         source: Option<Source>,
+        /// Read system fonts again and refresh the local index
+        #[arg(long)]
+        refresh_system_index: bool,
         /// Include the available license body in each result.
         #[arg(long)]
         license_text: bool,
@@ -168,6 +171,9 @@ enum FontCommand {
         /// Pixels per em.
         #[arg(long, value_name = "P", value_parser = clap::value_parser!(u16).range(1..))]
         ppem: u16,
+        /// Choose the rendering backend
+        #[arg(long, value_enum, value_name = "BACKEND", default_value = "sofel")]
+        backend: RenderBackend,
         #[arg(
             long,
             value_name = "TEXT",
@@ -219,6 +225,12 @@ enum FontBatchCommand {
         #[arg(long, value_name = "DIR")]
         to: PathBuf,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RenderBackend {
+    Sofel,
+    CoreText,
 }
 
 /// A font ID or a font file, with an optional face of the file.
@@ -671,6 +683,7 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
         Command::Search {
             query,
             source,
+            refresh_system_index,
             license_text,
             purpose,
             whole_font,
@@ -681,6 +694,7 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
             let mut rows = Vec::new();
             let mut wrote_row = false;
             let mut stdout = io::stdout().lock();
+            let library = library.with_system_font_index_refresh(refresh_system_index);
             let diagnostics = library.visit_search_for(
                 query.as_deref(),
                 source.map(Origin::from),
@@ -917,8 +931,8 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
         None => open_cli_library(&default_state_dir()?),
     };
     let load = |target: FaceTarget| match (target.font, target.file) {
-        (_, Some(path)) => Target::from_file(&path, target.face),
-        (Some(id), None) => open_library()?.probe_target(&id),
+        (_, Some(path)) => Target::from_file(&path, target.face).map(|font| (font, Some(path))),
+        (Some(id), None) => open_library()?.probe_target_with_path(&id),
         (None, None) => unreachable!("clap requires FONT_ID or --file"),
     };
     match command {
@@ -957,10 +971,15 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
             })?;
         }
         FontCommand::Inspect { target } => {
-            emit(json, &probe::inspect(&load(target)?)?, display_inspection)?;
+            let (target, path) = load(target)?;
+            emit(
+                json,
+                &probe::inspect_at(&target, path.as_deref())?,
+                display_inspection,
+            )?;
         }
         FontCommand::Validate { target } => {
-            let target = load(FaceTarget {
+            let (target, _) = load(FaceTarget {
                 font: target.font,
                 file: target.file,
                 face: None,
@@ -980,13 +999,14 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
             request.check()?;
             emit(
                 json,
-                &probe::shape(&load(target)?, &request)?,
+                &probe::shape(&load(target)?.0, &request)?,
                 display_shaping,
             )?;
         }
         FontCommand::Render {
             target,
             ppem,
+            backend,
             text,
             glyph,
             character,
@@ -1007,8 +1027,13 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
                 color: color.then(|| palette.unwrap_or(0)),
             };
             request.check()?;
-            let target = load(target)?;
-            let image = probe::render(&target, &request)?;
+            let (target, path) = load(target)?;
+            let image = match backend {
+                RenderBackend::Sofel => probe::render(&target, &request)?,
+                RenderBackend::CoreText => {
+                    probe::render_core_text(&target, path.as_deref(), &request)?
+                }
+            };
             write_output(&output, &image.png())?;
             let result = RenderResult {
                 source: target.source,
@@ -1117,12 +1142,17 @@ fn display_inspection(inspection: &Inspection) -> String {
                                 |reason| format!("not composable ({reason})"),
                             );
                             format!(
-                                "{} of {} (Unicode {}), outline {}, color {}, {composable}",
+                                "{} of {} (Unicode {}), outline {}, color {}, {composable}{}",
                                 emoji.mapped,
                                 emoji.class_size,
                                 emoji.unicode_version,
                                 or_none(&emoji.outline),
                                 or_none(&emoji.color),
+                                match emoji.local_preview_backend {
+                                    Some(probe::LocalPreviewBackend::CoreText) =>
+                                        ", preview core-text",
+                                    None => "",
+                                },
                             )
                         },
                     )

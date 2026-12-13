@@ -2530,3 +2530,33 @@ fn adr0041_i3_i8_a_failed_cache_write_keeps_the_same_system_rows() {
     assert_eq!(entries(&state.join("local")), ["fonts"]);
     assert!(entries(&state.join("local/fonts")).is_empty());
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0062_i3_catalog_only_search_leaves_the_system_index_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let cache_home = temp.path().join("home");
+    let index = adr0041_index_path(&cache_home);
+    let font = fs::read(write_font(temp.path(), "catalog.ttf", "Catalog Fixture")).unwrap();
+    install_fixture(&state, &font, b"test license");
+    fs::create_dir_all(index.parent().unwrap()).unwrap();
+    let sentinel = b"untouched cache";
+    fs::write(&index, sentinel).unwrap();
+    let args = ["--json", "search", "--source", "catalog"];
+    let expected = adr0041_cache_command(&state, &cache_home, &args);
+    let actual = adr0041_cache_command(
+        &state,
+        &cache_home,
+        &[args.as_slice(), &["--refresh-system-index"]].concat(),
+    );
+    assert!(expected.status.success());
+    assert!(
+        actual.status.success(),
+        "{}",
+        String::from_utf8_lossy(&actual.stderr)
+    );
+    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(actual.stderr, expected.stderr);
+    assert_eq!(fs::read(&index).unwrap(), sentinel);
+}
