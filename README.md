@@ -228,6 +228,11 @@ ktav font render --file Emoji.ttf --ppem 64 --char U+1F600 --color --output smil
 ```
 
 `inspect` lists names, metrics, the character count, outline and color tables, variation axes, the table directory, and the scripts and features of `GSUB` and `GPOS`.
+On macOS and Linux, the emoji summary counts mapped characters, outlines, and color glyphs.
+It also reports whether the face passes the per-face checks for composition.
+WASI reports `emoji: none` in text and `"emoji": null` in JSON.
+See [emoji coverage](docs/adr/0043-report-emoji-coverage-in-font-inspect.md).
+
 `validate` accepts WOFF, WOFF2, and other wrapped formats. It prints every finding and exits with code 3 when any finding is an error.
 `shape` reports glyph IDs, clusters, advances, offsets, and pen positions in font units. It rejects an unknown direction, script, or language instead of guessing. Separate features with commas or spaces; a feature that cannot be read stops the command.
 `render` writes a PNG: grayscale with black ink by default, or RGBA with color glyphs and bitmap strikes when you add `--color`. Choose a font palette with `--palette N`.

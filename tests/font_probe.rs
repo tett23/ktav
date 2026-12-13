@@ -1648,3 +1648,169 @@ fn adr0037_i5_human_inspect_writes_none_and_no_trailing_spaces() {
     assert_eq!(tags(&result["faces"][0]["outlines"]), ["glyf", "CFF "]);
     assert_eq!(result["faces"][0]["color"], Value::Array(Vec::new()));
 }
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[test]
+fn adr0043_i1_i2_i5_i7_i10_inspect_emoji_coverage() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let plain = write(temp.path(), "plain.ttf", &glyph_font("Probe Sans"));
+    let result = json(&state, &["font", "inspect", "--file", text(&plain)]);
+    let face = &result["faces"][0];
+    assert_eq!(face["character_count"], 4);
+    assert_eq!(face["emoji"]["class_size"], 1521);
+    assert_eq!(face["emoji"]["mapped"], 0);
+    assert_eq!(face["emoji"]["outline"], 0);
+    assert_eq!(face["emoji"]["color"], 0);
+    let lines = inspect_lines(&state, &plain);
+    let color = lines
+        .iter()
+        .position(|line| line == "  color: none")
+        .unwrap();
+    assert_eq!(
+        lines[color + 1],
+        "  emoji: 0 of 1521 (Unicode 18.0.0), outline 0, color 0, composable"
+    );
+
+    let without_cmap =
+        probe::inspect(&file_target(&sfnt(&name_only(&[(1, "Name Only")])), None)).unwrap();
+    let face = api_json(&without_cmap.faces[0]);
+    assert!(face.get("emoji").unwrap().is_null());
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn emoji_probe(tables: &Tables) -> Value {
+    let inspected = probe::inspect(&file_target(&sfnt(tables), None)).unwrap();
+    api_json(&inspected.faces[0])["emoji"].clone()
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn emoji_format12(scalar: u32, glyph: u16) -> Vec<u8> {
+    let mut cmap = words(&[0, 1, 3, 10, 0, 12, 12, 0]);
+    for word in [28, 0, 1, scalar, scalar, u32::from(glyph)] {
+        cmap.extend(word.to_be_bytes());
+    }
+    cmap
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn test_table<'a>(tables: &'a mut Tables, tag: &[u8; 4]) -> &'a mut Vec<u8> {
+    &mut tables.iter_mut().find(|entry| &entry.0 == tag).unwrap().1
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[test]
+fn adr0043_i1_i2_emoji_counts_match_cmap_and_glyph_representations() {
+    let mut mono = glyph_tables("Emoji coverage", false);
+    for (scalar, glyph, mapped, outline) in [
+        (0x1F600, 1, 1, 1),
+        (0x1F600, 0, 0, 0),
+        (0x1F600, 9, 0, 0),
+        (0x1F600, 4, 1, 0),
+        (0x00A9, 1, 0, 0),
+    ] {
+        *test_table(&mut mono, b"cmap") = emoji_format12(scalar, glyph);
+        let emoji = emoji_probe(&mono);
+        assert_eq!(emoji["mapped"], mapped, "U+{scalar:04X} glyph {glyph}");
+        assert_eq!(emoji["outline"], outline);
+        assert_eq!(emoji["color"], 0);
+    }
+
+    *test_table(&mut mono, b"cmap") = words(&[
+        0,
+        1,
+        3,
+        1,
+        0,
+        12,
+        4,
+        32,
+        0,
+        4,
+        4,
+        1,
+        0,
+        0x2195,
+        0xFFFF,
+        0,
+        0x2195,
+        0xFFFF,
+        9u16.wrapping_sub(0x2195),
+        1,
+        0,
+        0,
+    ]);
+    let emoji = emoji_probe(&mono);
+    assert_eq!(emoji["mapped"], 1);
+    assert_eq!(emoji["outline"], 0);
+    assert_eq!(emoji["color"], 0);
+
+    let mut color = glyph_tables("Emoji color", true);
+    *test_table(&mut color, b"cmap") = emoji_format12(0x1F600, 1);
+    let emoji = emoji_probe(&color);
+    assert_eq!(emoji["mapped"], 1);
+    assert_eq!(emoji["outline"], 1);
+    assert_eq!(emoji["color"], 1);
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[test]
+fn adr0043_i3_i8_emoji_composability_reports_first_failure() {
+    let mut color = glyph_tables("Emoji errors", true);
+    *test_table(&mut color, b"cmap") = emoji_format12(0x1F600, 1);
+    *test_table(&mut color, b"COLR") = vec![0];
+    let emoji = emoji_probe(&color);
+    assert_eq!(emoji["composable"]["reason"], "unsupported_color");
+    assert!(emoji["color"].is_null());
+    assert_eq!(emoji["mapped"], 1);
+    assert_eq!(emoji["outline"], 1);
+
+    color.push((*b"EBDT", vec![0]));
+    let emoji = emoji_probe(&color);
+    assert_eq!(emoji["composable"]["reason"], "monochrome_bitmap");
+    assert_eq!(
+        emoji["composable"]["message"],
+        "The face has the monochrome bitmap table EBDT, which composite fonts do not carry."
+    );
+    assert!(emoji["color"].is_null());
+
+    color.retain(|(tag, _)| !matches!(tag, b"EBDT" | b"CPAL"));
+    assert_eq!(
+        emoji_probe(&color)["composable"]["reason"],
+        "missing_companion_table"
+    );
+
+    let mut unreadable = glyph_tables("Emoji unreadable", false);
+    *test_table(&mut unreadable, b"cmap") = emoji_format12(0x1F600, 1);
+    *test_table(&mut unreadable, b"head") = vec![0];
+    let emoji = emoji_probe(&unreadable);
+    assert_eq!(emoji["composable"]["reason"], "unreadable");
+    assert!(emoji["outline"].is_null());
+
+    unreadable = glyph_tables("Emoji bad CFF", false);
+    *test_table(&mut unreadable, b"cmap") = emoji_format12(0x1F600, 1);
+    unreadable.push((*b"CFF ", vec![0]));
+    assert!(emoji_probe(&unreadable)["outline"].is_null());
+
+    color.retain(|(tag, _)| !matches!(tag, b"COLR" | b"loca"));
+    let emoji = emoji_probe(&color);
+    assert_eq!(emoji["composable"]["reason"], "incomplete_tables");
+    assert!(emoji["outline"].is_null());
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[test]
+fn adr0043_i5_i7_non_composition_cmaps_leave_emoji_absent() {
+    let mut tables = glyph_tables("Emoji cmap", false);
+    let mut cmap = emoji_format12(0x1F600, 1);
+    cmap[4..8].copy_from_slice(&words(&[3, 0]));
+    *test_table(&mut tables, b"cmap") = cmap.clone();
+    assert!(emoji_probe(&tables).is_null());
+
+    cmap[4..8].copy_from_slice(&words(&[0, 1]));
+    *test_table(&mut tables, b"cmap") = cmap;
+    let inspected = probe::inspect(&file_target(&sfnt(&tables), None)).unwrap();
+    let face = api_json(&inspected.faces[0]);
+    assert!(face["emoji"].is_null());
+    assert_eq!(face["character_count"], 1);
+}

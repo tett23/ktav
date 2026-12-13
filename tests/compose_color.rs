@@ -1136,3 +1136,62 @@ fn adr0032_a1_api_writes_each_color_format() {
         assert_references_exist(&font);
     }
 }
+
+#[test]
+fn adr0043_i1_i3_i4_i8_color_composition_and_inspection_agree() {
+    use ktav_fonts::probe::{self, Target};
+    let inspect = |bytes: &[u8]| {
+        probe::inspect(&Target {
+            bytes: bytes.to_vec(),
+            face: Some(0),
+            source: "color".to_owned(),
+        })
+        .unwrap()
+        .faces
+        .remove(0)
+        .emoji
+        .unwrap()
+    };
+    let cmap = [(0x1F600, 1)];
+    let cbdt = inspect(&cbdt_face(&cmap));
+    assert!(cbdt.composable.accepted);
+    assert_eq!(
+        (cbdt.mapped, cbdt.outline, cbdt.color),
+        (1, Some(0), Some(1))
+    );
+
+    let mut bitmaps = ColorFace::new(1000, &[0, 0, 0, 0], &cmap);
+    bitmaps = bitmaps.table(b"sbix", sbix(4, &[(1, png((0, 0), 1))]));
+    let sbix = inspect(&bitmaps.bytes());
+    assert_eq!(
+        (sbix.mapped, sbix.outline, sbix.color),
+        (1, Some(0), Some(1))
+    );
+
+    let base = || ColorFace::new(1000, &[0, 500, 500], &cmap);
+    for (font, reason) in [
+        (base().table(b"EBDT", vec![0, 2, 0, 0]), "monochrome_bitmap"),
+        (base().table(b"COLR", vec![0]), "missing_companion_table"),
+        (
+            base().table(b"COLR", vec![0]).table(b"CPAL", cpal(1)),
+            "unsupported_color",
+        ),
+        (
+            ColorFace::new(8, &[0, 500, 500], &cmap),
+            "invalid_units_per_em",
+        ),
+    ] {
+        let bytes = font.bytes();
+        let inspected = inspect(&bytes);
+        assert_eq!(inspected.composable.reason, Some(reason));
+        let message = inspected.composable.message.unwrap();
+        let expected = if matches!(reason, "monochrome_bitmap" | "missing_companion_table") {
+            message.replacen("The face", "Face color", 1)
+        } else {
+            message
+        };
+        let error = compose_error(&emoji(""), &faces(bytes));
+        assert_eq!(error.code, "unsupported_composite_font");
+        assert_eq!(error.message, expected);
+    }
+}
