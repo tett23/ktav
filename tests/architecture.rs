@@ -13,6 +13,7 @@ fn fixture(id: &str, family: &str, origin: Origin) -> FontInfo {
         style: "Regular".into(),
         version: Some("1.0".into()),
         source: Some("Fixture".into()),
+        source_url: None,
         path: PathBuf::from("Fixture.ttf"),
         face: 0,
         sha256: sha256(b"font bytes"),

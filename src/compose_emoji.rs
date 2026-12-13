@@ -19,19 +19,34 @@ const VS16: u32 = 0xFE0F;
 
 /// Refuses format 14 records that the output cannot carry: non-default
 /// records, and records of selectors other than U+FE0E and U+FE0F.
+#[cfg(test)]
 pub(crate) fn check_variation_sequences(font: &FontRef<'_>) -> Result<()> {
-    let cmap = font.cmap().map_err(read_error)?;
+    validate_variation_sequences(font).map_err(|issue| match issue {
+        VariationIssue::Read(error) => read_error(error),
+        VariationIssue::Unsupported(message) => unsupported(message),
+    })
+}
+
+pub(crate) enum VariationIssue {
+    Read(FontError),
+    Unsupported(String),
+}
+
+pub(crate) fn validate_variation_sequences(
+    font: &FontRef<'_>,
+) -> std::result::Result<(), VariationIssue> {
+    let cmap = font.cmap().map_err(VariationIssue::Read)?;
     for record in cmap.records() {
-        let table = record.subtable().map_err(read_error)?;
+        let table = record.subtable().map_err(VariationIssue::Read)?;
         if table.format() != 14 {
             continue;
         }
-        for selector in table.variation_selectors().map_err(read_error)? {
+        for selector in table.variation_selectors().map_err(VariationIssue::Read)? {
             let value = selector.selector;
             if let Some((character, _)) =
                 selector.mappings.as_ref().and_then(|mapped| mapped.first())
             {
-                return Err(unsupported(format!(
+                return Err(VariationIssue::Unsupported(format!(
                     "Cannot carry the non-default variation sequence U+{character:04X} U+{value:04X} of the emoji face."
                 )));
             }
@@ -40,7 +55,7 @@ pub(crate) fn check_variation_sequences(font: &FontRef<'_>) -> Result<()> {
                     .defaults
                     .as_ref()
                     .and_then(|defaults| defaults.first().copied());
-                return Err(unsupported(match first {
+                return Err(VariationIssue::Unsupported(match first {
                     Some(character) => format!(
                         "Cannot carry the variation sequence U+{character:04X} U+{value:04X} of the emoji face."
                     ),
@@ -998,6 +1013,7 @@ fn short(value: usize) -> Result<u16> {
         .map_err(|_| unsupported("The output GSUB exceeds its 16-bit offset limits."))
 }
 
+#[cfg(test)]
 fn read_error(error: FontError) -> Error {
     unsupported(error.to_string())
 }

@@ -424,6 +424,15 @@ impl<'a> ColorFace<'a> {
         Ok(())
     }
 
+    pub(crate) fn has_glyph(&self, glyph: u16) -> bool {
+        self.layers0
+            .get(&glyph)
+            .is_some_and(|layers| !layers.is_empty())
+            || self.roots.contains_key(&glyph)
+            || self.has_bitmap(glyph)
+            || self.svg.contains_key(&glyph)
+    }
+
     fn has_bitmap(&self, glyph: u16) -> bool {
         self.strikes
             .iter()

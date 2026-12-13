@@ -7,29 +7,58 @@ use sofel_font::{
         sfnt::{FontFile, Sfnt},
     },
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+mod index;
+
 pub(crate) fn visit_fonts(
     paths: Vec<PathBuf>,
+    index_path: Option<&Path>,
     query: &SearchQuery,
     include_text: bool,
     range: Range<usize>,
     visit: impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
 ) -> Result<()> {
-    visit_selected(paths, query, include_text, None, range, visit)
+    visit_selected(
+        paths,
+        index_path,
+        Selection {
+            query,
+            id: None,
+            range,
+        },
+        include_text,
+        visit,
+    )
 }
 
-pub(crate) fn font(id: &str, include_text: bool) -> Result<Option<(FontInfo, EmbeddedLicense)>> {
+pub(crate) fn font(
+    id: &str,
+    include_text: bool,
+    index_path: Option<&Path>,
+) -> Result<Option<(FontInfo, EmbeddedLicense)>> {
+    find_font(platform_paths()?, index_path, id, include_text)
+}
+
+fn find_font(
+    paths: Vec<PathBuf>,
+    index_path: Option<&Path>,
+    id: &str,
+    include_text: bool,
+) -> Result<Option<(FontInfo, EmbeddedLicense)>> {
     let mut found = None;
     visit_selected(
-        platform_paths()?,
-        &SearchQuery::new(None, Some(Origin::System)),
+        paths,
+        index_path,
+        Selection {
+            query: &SearchQuery::new(None, Some(Origin::System)),
+            id: Some(id),
+            range: 0..1,
+        },
         include_text,
-        Some(id),
-        0..1,
         |font, license| {
             found = Some((font, license));
             Ok(())
@@ -38,88 +67,274 @@ pub(crate) fn font(id: &str, include_text: bool) -> Result<Option<(FontInfo, Emb
     Ok(found)
 }
 
+pub(crate) fn clear_index(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(())
+        }
+        result => Ok(result?),
+    }
+}
+
+struct Selection<'a> {
+    query: &'a SearchQuery,
+    id: Option<&'a str>,
+    range: Range<usize>,
+}
+
+impl Selection<'_> {
+    fn take(&mut self, font: &FontInfo) -> bool {
+        self.query.matches(font)
+            && self.id.is_none_or(|id| id == font.id)
+            && take_search_match(&mut self.range)
+    }
+}
+
 fn visit_selected(
     paths: Vec<PathBuf>,
-    query: &SearchQuery,
+    index_path: Option<&Path>,
+    mut selection: Selection<'_>,
     include_text: bool,
-    id: Option<&str>,
-    mut range: Range<usize>,
     mut visit: impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
 ) -> Result<()> {
-    if range.is_empty() {
+    if selection.range.is_empty() {
         return Ok(());
     }
-    let paths: BTreeSet<_> = paths
+    let paths: BTreeMap<_, _> = paths
         .into_iter()
-        .map(|path| fs::canonicalize(&path).unwrap_or(path))
+        .map(|path| match fs::canonicalize(&path) {
+            Ok(path) => (path, true),
+            Err(_) => (path, false),
+        })
         .collect();
+    let original = index_path.map(index::read);
+    let mut updated = original.clone();
+    if let Some(updated) = &mut updated {
+        let listed: BTreeSet<_> = paths.keys().map(|path| index::path_key(path)).collect();
+        updated.retain(|key, _| listed.contains(key));
+    }
     #[cfg(unix)]
     let mut files = BTreeSet::new();
-    for path in paths {
-        let bytes = match fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    if !files.insert((metadata.dev(), metadata.ino())) {
-                        continue;
-                    }
+    for (path, normalized) in paths {
+        let metadata = fs::metadata(&path).ok().filter(fs::Metadata::is_file);
+        let key = index_path.map(|_| index::path_key(&path));
+        #[cfg(unix)]
+        if let Some(metadata) = &metadata {
+            use std::os::unix::fs::MetadataExt;
+            if !files.insert((metadata.dev(), metadata.ino())) {
+                if let (Some(updated), Some(key)) = (&mut updated, &key) {
+                    updated.remove(key);
                 }
-                fs::read(&path).ok()
-            }
-            _ => None,
-        };
-        let parsed = bytes.as_deref().and_then(|bytes| {
-            Some((
-                bytes,
-                FontInspection::new(bytes).ok()?,
-                FontFile::new(bytes).ok()?,
-            ))
-        });
-        let Some((bytes, inspection, file)) = parsed else {
-            let mut font = row(&path, 0, [None, None, None], false);
-            font.id = identity(&path, "", 0);
-            if query.matches(&font)
-                && id.is_none_or(|id| id == font.id)
-                && take_search_match(&mut range)
-            {
-                visit(font, EmbeddedLicense::unreadable())?;
-                if range.end == 0 {
-                    return Ok(());
-                }
-            }
-            continue;
-        };
-        let mut digest = None;
-        for face in 0..inspection.face_count() {
-            if let Some(expected) = id {
-                let hash = digest.get_or_insert_with(|| sha256(bytes));
-                if identity(&path, hash, face) != expected {
-                    continue;
-                }
-            }
-            let sfnt = match file {
-                FontFile::Sfnt(sfnt) => Some(sfnt),
-                FontFile::Collection(collection) => collection.font(face).ok(),
-                FontFile::Dfont(_) => None,
-            };
-            let label = names(sfnt);
-            let mut font = row(&path, face, label, sfnt.is_some());
-            if !query.matches(&font) || !take_search_match(&mut range) {
                 continue;
             }
-            font.sha256 = digest.get_or_insert_with(|| sha256(bytes)).clone();
-            font.id = identity(&path, &font.sha256, face);
-            let license = EmbeddedLicense::inspect(&inspection, bytes, face, include_text);
-            font.license_kind = license.kind;
-            font.license_unconfirmed = license.kind.is_none();
-            visit(font, license)?;
-            if range.end == 0 {
-                return Ok(());
+        }
+
+        if let (Some(updated), Some(key)) = (&mut updated, key) {
+            let stamp = metadata
+                .as_ref()
+                .filter(|_| normalized)
+                .and_then(index::Stamp::of);
+            if let Some(entry) = updated
+                .get(&key)
+                .filter(|entry| stamp.as_ref().is_some_and(|stamp| entry.matches(stamp)))
+            {
+                visit_indexed(&path, entry, None, &mut selection, include_text, &mut visit)?;
+            } else {
+                let bytes = metadata.and_then(|_| fs::read(&path).ok());
+                let replacement =
+                    stamp.and_then(|stamp| inspect_for_index(stamp, bytes.as_deref()?));
+                if let Some(entry) = replacement {
+                    visit_indexed(
+                        &path,
+                        &entry,
+                        bytes.as_deref(),
+                        &mut selection,
+                        include_text,
+                        &mut visit,
+                    )?;
+                    // Recheck before publishing a stamp for the bytes that were read.
+                    if fs::metadata(&path)
+                        .ok()
+                        .and_then(|metadata| index::Stamp::of(&metadata))
+                        .is_some_and(|stamp| entry.matches(&stamp))
+                    {
+                        updated.insert(key, entry);
+                    } else {
+                        updated.remove(&key);
+                    }
+                } else {
+                    updated.remove(&key);
+                    visit_unindexed(
+                        &path,
+                        bytes.as_deref(),
+                        &mut selection,
+                        include_text,
+                        &mut visit,
+                    )?;
+                }
             }
+        } else {
+            let bytes = metadata.and_then(|_| fs::read(&path).ok());
+            visit_unindexed(
+                &path,
+                bytes.as_deref(),
+                &mut selection,
+                include_text,
+                &mut visit,
+            )?;
+        }
+        if selection.range.end == 0 {
+            break;
+        }
+    }
+    if let (Some(path), Some(original), Some(updated)) = (index_path, original, updated)
+        && updated != original
+    {
+        // A read-only cache must not change the result.
+        let _ = index::write(path, updated);
+    }
+    Ok(())
+}
+
+fn sfnt(file: FontFile<'_>, face: u32) -> Option<Sfnt<'_>> {
+    match file {
+        FontFile::Sfnt(sfnt) => Some(sfnt),
+        FontFile::Collection(collection) => collection.font(face).ok(),
+        FontFile::Dfont(_) => None,
+    }
+}
+
+fn inspect_for_index(stamp: index::Stamp, bytes: &[u8]) -> Option<index::Entry> {
+    let inspection = FontInspection::new(bytes).ok()?;
+    let file = FontFile::new(bytes).ok()?;
+    let faces: Vec<_> = (0..inspection.face_count())
+        .map(|face| {
+            let sfnt = sfnt(file, face);
+            index::Face {
+                labels: names(sfnt),
+                available: sfnt.is_some(),
+                license: EmbeddedLicense::inspect(&inspection, bytes, face, false).into(),
+            }
+        })
+        .collect();
+    if !faces.iter().any(|face| face.available) {
+        return None;
+    }
+    Some(index::Entry {
+        stamp,
+        sha256: sha256(bytes),
+        faces,
+    })
+}
+
+fn visit_indexed(
+    path: &Path,
+    entry: &index::Entry,
+    read_bytes: Option<&[u8]>,
+    selection: &mut Selection<'_>,
+    include_text: bool,
+    visit: &mut impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
+) -> Result<()> {
+    let mut loaded_bytes = None;
+    for (face, metadata) in entry.faces.iter().enumerate() {
+        let face = face as u32;
+        let mut font = row(path, face, metadata.labels.clone(), metadata.available);
+        font.id = identity(path, &entry.sha256, face);
+        if !selection.take(&font) {
+            continue;
+        }
+        font.sha256.clone_from(&entry.sha256);
+        let mut license = EmbeddedLicense::from(&metadata.license);
+        if include_text {
+            let bytes = read_bytes.or_else(|| {
+                loaded_bytes
+                    .get_or_insert_with(|| {
+                        fs::read(path)
+                            .ok()
+                            .filter(|bytes| sha256(bytes) == entry.sha256)
+                    })
+                    .as_deref()
+            });
+            if let Some(bytes) = bytes {
+                let with_text = EmbeddedLicense::from_bytes(bytes, face, true);
+                license.description = with_text.description;
+                license.copyright = with_text.copyright;
+            }
+        }
+        visit_with_license(font, license, visit)?;
+        if selection.range.end == 0 {
+            break;
         }
     }
     Ok(())
+}
+
+fn visit_unindexed(
+    path: &Path,
+    bytes: Option<&[u8]>,
+    selection: &mut Selection<'_>,
+    include_text: bool,
+    visit: &mut impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
+) -> Result<()> {
+    let parsed = bytes.and_then(|bytes| {
+        Some((
+            bytes,
+            FontInspection::new(bytes).ok()?,
+            FontFile::new(bytes).ok()?,
+        ))
+    });
+    let Some((bytes, inspection, file)) = parsed else {
+        let mut font = row(path, 0, [None, None, None], false);
+        font.id = identity(path, "", 0);
+        if selection.take(&font) {
+            visit(font, EmbeddedLicense::unreadable())?;
+        }
+        return Ok(());
+    };
+    let mut digest = None;
+    for face in 0..inspection.face_count() {
+        let mut id = String::new();
+        if let Some(expected) = selection.id {
+            id = identity(path, digest.get_or_insert_with(|| sha256(bytes)), face);
+            if id != expected {
+                continue;
+            }
+        }
+        let sfnt = sfnt(file, face);
+        let mut font = row(path, face, names(sfnt), sfnt.is_some());
+        font.id = id;
+        if !selection.take(&font) {
+            continue;
+        }
+        font.sha256 = digest.get_or_insert_with(|| sha256(bytes)).clone();
+        if font.id.is_empty() {
+            font.id = identity(path, &font.sha256, face);
+        }
+        visit_with_license(
+            font,
+            EmbeddedLicense::inspect(&inspection, bytes, face, include_text),
+            visit,
+        )?;
+        if selection.range.end == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn visit_with_license(
+    mut font: FontInfo,
+    license: EmbeddedLicense,
+    visit: &mut impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
+) -> Result<()> {
+    font.license_kind = license.kind;
+    font.license_unconfirmed = license.kind.is_none();
+    visit(font, license)
 }
 
 fn identity(path: &Path, file_digest: &str, face: u32) -> String {
@@ -168,6 +383,7 @@ fn row(path: &Path, face: u32, labels: [Option<String>; 3], available: bool) -> 
         style: style.unwrap_or_default(),
         version,
         source: Some("system".into()),
+        source_url: None,
         path: path.into(),
         face,
         sha256: String::new(),
@@ -285,10 +501,13 @@ mod tests {
         let mut result = Vec::new();
         visit_selected(
             paths,
-            &SearchQuery::new(query, Some(Origin::System)),
+            None,
+            Selection {
+                query: &SearchQuery::new(query, Some(Origin::System)),
+                id,
+                range: 0..usize::MAX,
+            },
             include_text,
-            id,
-            0..usize::MAX,
             |font, license| {
                 result.push((font, license));
                 Ok(())
@@ -355,6 +574,7 @@ mod tests {
         let mut families = Vec::new();
         visit_fonts(
             vec![second.clone(), first],
+            None,
             &SearchQuery::new(None, Some(Origin::System)),
             false,
             0..2,
@@ -499,5 +719,336 @@ mod tests {
         let with_url = scan(vec![urls], None, false).remove(0).1;
         assert_eq!(with_url.status, LicenseStatus::Incomplete);
         assert_eq!(with_url.url.len(), 1);
+    }
+    #[cfg(unix)]
+    fn indexed_rows(
+        paths: &[PathBuf],
+        index_path: Option<&Path>,
+        filter: &SearchQuery,
+        include_text: bool,
+        purpose: crate::FontPurpose,
+        range: Range<usize>,
+    ) -> Vec<crate::FontSearchEntry> {
+        let mut rows = Vec::new();
+        crate::library::visit_system_search(
+            paths.to_vec(),
+            index_path,
+            filter,
+            include_text,
+            purpose,
+            range,
+            |row| {
+                rows.push(row);
+                Ok(())
+            },
+        )
+        .unwrap();
+        rows
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0041_i1_cached_and_uncached_rows_are_byte_identical() {
+        use crate::FontPurpose;
+
+        let temp = crate::tempfile::tempdir().unwrap();
+        let path = temp.path().join("licensed.ttf");
+        let other = temp.path().join("other.ttf");
+        let absent = temp.path().join("absent.ttf");
+        let cache = temp.path().join("cache/system-fonts.json");
+        fs::write(
+            &path,
+            font_bytes(&[
+                (1, "Licensed Example"),
+                (0, "Copyright Fixture Author"),
+                (13, include_str!("catalog/ofl-1.1.txt")),
+                (14, "https://example.invalid/license"),
+            ]),
+        )
+        .unwrap();
+        fs::write(&other, font_bytes(&[(1, "Other")])).unwrap();
+        for (word, origin, purpose, range, include_text) in [
+            (
+                None,
+                Some(Origin::System),
+                FontPurpose::Project,
+                0..usize::MAX,
+                false,
+            ),
+            (Some("Licensed"), None, FontPurpose::Print, 0..1, true),
+            (
+                None,
+                None,
+                FontPurpose::PdfEmbed { whole_font: true },
+                1..3,
+                true,
+            ),
+            (
+                Some("absent"),
+                Some(Origin::Local),
+                FontPurpose::Project,
+                0..1,
+                false,
+            ),
+        ] {
+            let filter = SearchQuery::new(word, origin);
+            let paths = vec![path.clone(), other.clone(), absent.clone()];
+            let expected =
+                indexed_rows(&paths, None, &filter, include_text, purpose, range.clone());
+            for _ in 0..2 {
+                let actual = indexed_rows(
+                    &paths,
+                    Some(&cache),
+                    &filter,
+                    include_text,
+                    purpose,
+                    range.clone(),
+                );
+                assert_eq!(
+                    serde_json::to_vec(&actual).unwrap(),
+                    serde_json::to_vec(&expected).unwrap()
+                );
+            }
+        }
+        assert!(
+            !String::from_utf8(fs::read(&cache).unwrap())
+                .unwrap()
+                .contains("Copyright Fixture Author")
+        );
+        let font_id = scan(vec![path.clone()], None, false).remove(0).0.id;
+        let lookup = |index_path| {
+            find_font(
+                vec![path.clone(), other.clone()],
+                index_path,
+                &font_id,
+                true,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let (uncached, before) = lookup(None);
+        let (cached, after) = lookup(Some(cache.as_path()));
+        assert_eq!(
+            serde_json::to_vec(&uncached).unwrap(),
+            serde_json::to_vec(&cached).unwrap()
+        );
+        assert_eq!(before, after);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0041_i2_file_replacements_and_metadata_changes_invalidate_the_stamp() {
+        use std::fs::FileTimes;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, SystemTime};
+
+        let temp = crate::tempfile::tempdir().unwrap();
+        let path = temp.path().join("sample.ttf");
+        let replacement = temp.path().join("replace.ttf");
+        fs::write(&path, font_bytes(&[(1, "First")])).unwrap();
+        let entry = || {
+            let metadata = fs::metadata(&path).unwrap();
+            inspect_for_index(
+                index::Stamp::of(&metadata).unwrap(),
+                &fs::read(&path).unwrap(),
+            )
+            .unwrap()
+        };
+        let first = entry();
+        assert!(first.matches(&entry().stamp));
+        fs::write(&path, font_bytes(&[(1, "After")])).unwrap();
+        assert!(!first.matches(&entry().stamp));
+
+        let second = entry();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(
+                FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1000)),
+            )
+            .unwrap();
+        assert!(!second.matches(&entry().stamp));
+
+        let third = entry();
+        std::thread::sleep(Duration::from_millis(2));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!third.matches(&entry().stamp));
+
+        let fourth = entry();
+        fs::copy(&path, &replacement).unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        assert!(!fourth.matches(&entry().stamp));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0041_i3_unreadable_or_mismatched_indexes_are_rebuilt() {
+        let temp = crate::tempfile::tempdir().unwrap();
+        let cache = temp.path().join("cache.json");
+        let path = temp.path().join("font.ttf");
+        fs::write(&path, font_bytes(&[(1, "Cache Recovery")])).unwrap();
+        let filter = SearchQuery::new(None, Some(Origin::System));
+        let run = || {
+            indexed_rows(
+                std::slice::from_ref(&path),
+                Some(&cache),
+                &filter,
+                false,
+                crate::FontPurpose::Project,
+                0..1,
+            )
+        };
+        let expected = serde_json::to_vec(&run()).unwrap();
+        let original = fs::read(&cache).unwrap();
+        let mut wrong_format: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        wrong_format["format_version"] = 999.into();
+        let mut wrong_version: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        wrong_version["ktav_version"] = "unrelated".into();
+        for corrupt in [
+            Vec::new(),
+            b"{\"files\":{".to_vec(),
+            serde_json::to_vec(&wrong_format).unwrap(),
+            serde_json::to_vec(&wrong_version).unwrap(),
+        ] {
+            fs::write(&cache, corrupt).unwrap();
+            assert_eq!(serde_json::to_vec(&run()).unwrap(), expected);
+            assert_eq!(fs::read(&cache).unwrap(), original);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0041_i4_partial_scans_retain_unprocessed_entries_and_prune_removed_paths() {
+        let temp = crate::tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let first = root.join("a.ttf");
+        let second = root.join("b.ttf");
+        let removed = root.join("c.ttf");
+        let added = root.join("d.ttf");
+        let invalid = root.join("e.ttf");
+        let hardlink = root.join("f.ttf");
+        let directory = root.join("g.ttf");
+        let absent = root.join("h.ttf");
+        let cache = root.join("cache.json");
+        let filter = SearchQuery::new(None, Some(Origin::System));
+        let font = |path: &Path, family: &str| fs::write(path, font_bytes(&[(1, family)])).unwrap();
+        let run = |paths: &[PathBuf], range| {
+            indexed_rows(
+                paths,
+                Some(&cache),
+                &filter,
+                false,
+                crate::FontPurpose::Project,
+                range,
+            )
+        };
+        let contents = || index::read(&cache);
+        let has = |path| contents().contains_key(&index::path_key(path));
+        font(&first, "First");
+        font(&second, "Second");
+        font(&removed, "Removed");
+        run(&[first.clone(), second.clone(), removed.clone()], 0..1);
+        assert_eq!(contents().len(), 1);
+        assert!(has(&first));
+        let id = scan(vec![second.clone()], None, false).remove(0).0.id;
+        let found = find_font(
+            vec![first.clone(), second.clone(), removed.clone()],
+            Some(&cache),
+            &id,
+            false,
+        )
+        .unwrap();
+        assert_eq!(found.unwrap().0.id, id);
+        assert!(has(&second));
+        assert!(!has(&removed));
+        run(
+            &[first.clone(), second.clone(), removed.clone()],
+            0..usize::MAX,
+        );
+        assert!(has(&removed));
+
+        let second_key = index::path_key(&second);
+        let old_second = contents()[&second_key].clone();
+        font(&first, "New First");
+        font(&second, "New Second");
+        font(&added, "Added");
+        fs::write(&invalid, b"not a font").unwrap();
+        fs::hard_link(&added, &hardlink).unwrap();
+        fs::create_dir(&directory).unwrap();
+        let paths = [
+            first.clone(),
+            second.clone(),
+            added.clone(),
+            invalid.clone(),
+            hardlink.clone(),
+            directory.clone(),
+            absent.clone(),
+        ];
+        assert_eq!(run(&paths, 0..1)[0].font.family, "New First");
+        assert_eq!(contents()[&second_key], old_second);
+        assert!(!has(&removed));
+        assert_eq!(run(&paths, 0..usize::MAX)[1].font.family, "New Second");
+        assert!(has(&added));
+        for excluded in [&invalid, &hardlink, &directory, &absent] {
+            assert!(!has(excluded));
+        }
+
+        fs::write(&first, b"invalid").unwrap();
+        fs::remove_file(&second).unwrap();
+        fs::create_dir(&second).unwrap();
+        let rows = run(&paths, 0..usize::MAX);
+        assert!(rows[..2].iter().all(|row| !row.font.available));
+        assert!(!has(&first));
+        assert!(!has(&second));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0041_i5_i6_i11_rows_stream_and_only_successful_changes_replace_the_index() {
+        use std::os::unix::fs::MetadataExt;
+
+        let temp = crate::tempfile::tempdir().unwrap();
+        let first = temp.path().join("a.ttf");
+        let second = temp.path().join("b.ttf");
+        let cache = temp.path().join("cache.json");
+        fs::write(&first, font_bytes(&[(1, "First")])).unwrap();
+        fs::write(&second, font_bytes(&[(1, "Before")])).unwrap();
+        let filter = SearchQuery::new(None, Some(Origin::System));
+        let run = |visit: &mut dyn FnMut(FontInfo, EmbeddedLicense) -> Result<()>| {
+            visit_fonts(
+                vec![first.clone(), second.clone()],
+                Some(&cache),
+                &filter,
+                false,
+                0..usize::MAX,
+                visit,
+            )
+        };
+        let mut families = Vec::new();
+        run(&mut |font, _| {
+            if families.is_empty() {
+                fs::write(&second, font_bytes(&[(1, "After")]))?;
+            }
+            families.push(font.family);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(families, ["First", "After"]);
+
+        let meta = || {
+            let info = fs::metadata(&cache).unwrap();
+            (info.ino(), info.modified().unwrap())
+        };
+        let original = fs::read(&cache).unwrap();
+        let before = meta();
+        run(&mut |_, _| Ok(())).unwrap();
+        assert_eq!(meta(), before);
+
+        fs::write(&first, font_bytes(&[(1, "New First")])).unwrap();
+        let error = run(&mut |_, _| Err(Error::new("test_stop", "Stop search"))).unwrap_err();
+        assert_eq!(error.code, "test_stop");
+        assert_eq!(fs::read(&cache).unwrap(), original);
+        assert_eq!(meta(), before);
     }
 }

@@ -3,6 +3,18 @@
 
 pub(crate) const UNICODE_VERSION: &str = "18.0.0";
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+pub(crate) const CLASS_SIZE: usize = {
+    let mut count = 0;
+    let mut index = 0;
+    while index < TARGETS.len() {
+        let (first, last) = TARGETS[index];
+        count += (last - first + 1) as usize;
+        index += 1;
+    }
+    count
+};
+
 /// Scalars with `Emoji` or `Emoji_Component` that are absent from the six-class table.
 pub(crate) fn in_emoji_class(character: char) -> bool {
     contains(TARGETS, character)

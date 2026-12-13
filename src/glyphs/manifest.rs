@@ -23,6 +23,8 @@ pub struct Manifest {
     /// The kern pairs (ADR 0050).
     #[serde(rename = "kerning", skip_serializing_if = "Vec::is_empty")]
     pub kerning: Vec<Kerning>,
+    #[serde(rename = "contextual", skip_serializing_if = "Vec::is_empty")]
+    pub contextual: Vec<Contextual>,
     /// The folder that relative SVG paths are read from.
     #[serde(skip)]
     pub base: PathBuf,
@@ -45,6 +47,33 @@ pub struct Font {
     /// The characters that separate words (ADR 0049).
     #[serde(serialize_with = "codepoints_text")]
     pub word_separators: Vec<u32>,
+    #[serde(skip_serializing_if = "Outline::is_cff")]
+    pub outline: Outline,
+}
+
+/// The outline format of the generated font.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outline {
+    #[default]
+    Cff,
+    Glyf,
+}
+
+impl Outline {
+    fn is_cff(&self) -> bool {
+        *self == Self::Cff
+    }
+}
+
+/// One `[[contextual]]` substitution in reading order.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contextual {
+    pub before: Vec<String>,
+    pub input: String,
+    pub after: Vec<String>,
+    pub replacement: String,
 }
 
 /// One `[[glyph]]`.
@@ -141,6 +170,8 @@ struct RawManifest {
     alternate: Vec<RawAlternate>,
     #[serde(default)]
     kerning: Vec<RawKerning>,
+    #[serde(default)]
+    contextual: Vec<Contextual>,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +186,8 @@ struct RawFont {
     license: Option<String>,
     license_url: Option<String>,
     word_separators: Option<Vec<String>>,
+    #[serde(default)]
+    outline: Outline,
 }
 
 #[derive(Deserialize)]
@@ -308,6 +341,7 @@ impl Manifest {
                 ));
             }
         }
+        check_contextual(&raw.contextual, &names)?;
         Ok(Manifest {
             font,
             glyphs,
@@ -315,9 +349,45 @@ impl Manifest {
             variation_sequences,
             alternates,
             kerning,
+            contextual: raw.contextual,
             base: base.to_owned(),
         })
     }
+}
+
+fn check_contextual(rules: &[Contextual], names: &BTreeSet<&str>) -> Result<()> {
+    let mut conditions = BTreeSet::new();
+    for rule in rules {
+        if rule.before.is_empty() && rule.after.is_empty() {
+            return Err(invalid_manifest(
+                "A contextual substitution requires a glyph before or after its input.",
+            ));
+        }
+        for name in rule
+            .before
+            .iter()
+            .chain(&rule.after)
+            .chain([&rule.input, &rule.replacement])
+        {
+            if !names.contains(name.as_str()) {
+                return Err(unknown_contextual_glyph(name));
+            }
+        }
+        if !conditions.insert((&rule.before, &rule.input, &rule.after)) {
+            return Err(invalid_manifest(format!(
+                "Two contextual substitutions have the same condition for {:?}.",
+                rule.input
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn unknown_contextual_glyph(name: &str) -> Error {
+    Error::new(
+        "unknown_glyph",
+        format!("A contextual substitution refers to the missing glyph {name:?}."),
+    )
 }
 
 fn with_path(mut error: Error, path: &Path) -> Error {
@@ -405,6 +475,7 @@ fn font(raw: RawFont) -> Result<Font> {
         license: utf16_text("license", raw.license, 8191)?,
         license_url,
         word_separators,
+        outline: raw.outline,
     })
 }
 

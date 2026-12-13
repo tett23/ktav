@@ -13,7 +13,7 @@ use crate::compose_layout::{
 use crate::font_data::{
     Face as FontRef, FontError, GlyphId, LocaGlyph, coverage_glyphs, non_null,
     sofel::{
-        ReadError, glyf as glyf_flags,
+        self, ReadError, glyf as glyf_flags,
         gsub::{self, SubstSubtable},
     },
     tag_text,
@@ -43,34 +43,27 @@ pub fn allocate(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocatio
     let mut characters = BTreeSet::new();
     let mut emoji_characters = BTreeSet::new();
     for source in sources {
-        let read_error = |error: FontError| {
-            crate::library::edition_error(
-                source.font,
-                Error::new("invalid_composition_font", error.to_string()),
-            )
+        let is_emoji = Some(source.font.id.as_str()) == emoji_font;
+        let mapped = if is_emoji {
+            let face = check_emoji_face(source.bytes, source.font.face)
+                .map_err(|issue| issue.for_source(source))?;
+            face.composable.map_err(|issue| issue.for_source(source))?;
+            face.mapped
+        } else {
+            open_mapped_face(source.bytes, source.font.face)
+                .map_err(|issue| issue.for_source(source))?
+                .1
         };
-        let font = FontRef::from_index(source.bytes, source.font.face).map_err(read_error)?;
-        let mapped = best_unicode_characters(&font)
-            .map_err(read_error)?
-            .ok_or_else(|| {
-                crate::library::edition_error(
-                    source.font,
-                    Error::new(
-                        "unsupported_composition_cmap",
-                        "The selected face has no supported Unicode cmap.",
-                    ),
-                )
-            })?;
-        if Some(source.font.id.as_str()) == emoji_font {
+        if is_emoji {
             characters.extend(
                 mapped
-                    .iter()
+                    .keys()
                     .copied()
                     .filter(|&character| !dedicated || CharacterClass::in_emoji_class(character)),
             );
-            emoji_characters = mapped;
+            emoji_characters = mapped.into_keys().collect();
         } else {
-            characters.extend(mapped);
+            characters.extend(mapped.into_keys());
         }
     }
     let uniform = [
@@ -127,7 +120,7 @@ pub fn allocate(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocatio
 /// Macintosh Roman subtable.
 fn best_unicode_characters(
     font: &FontRef<'_>,
-) -> std::result::Result<Option<BTreeSet<char>>, FontError> {
+) -> std::result::Result<Option<BTreeMap<char, GlyphId>>, FontError> {
     let cmap = font.cmap()?;
     let glyph_count = font.num_glyphs().unwrap_or(u32::from(u16::MAX));
     Ok(cmap
@@ -137,9 +130,179 @@ fn best_unicode_characters(
             table
                 .pairs(u32::from(char::MAX), glyph_count)
                 .filter(|&(_, id)| id != GlyphId::NOTDEF)
-                .filter_map(|(point, _)| char::from_u32(point))
+                .filter_map(|(point, id)| Some((char::from_u32(point)?, id)))
                 .collect()
         }))
+}
+
+struct FaceIssue {
+    reason: &'static str,
+    error: Error,
+}
+
+impl FaceIssue {
+    fn new(reason: &'static str, error: Error) -> Self {
+        Self { reason, error }
+    }
+
+    fn unsupported(reason: &'static str, message: impl Into<String>) -> Self {
+        Self::new(reason, unsupported(message))
+    }
+
+    fn for_source(mut self, source: &Source<'_>) -> Error {
+        if self.error.code != "unsupported_composite_font" {
+            return crate::library::edition_error(source.font, self.error);
+        }
+        if matches!(
+            self.reason,
+            "monochrome_bitmap"
+                | "unsupported_table"
+                | "missing_companion_table"
+                | "incomplete_tables"
+        ) {
+            self.error.message =
+                self.error
+                    .message
+                    .replacen("The face", &format!("Face {}", source.font.id), 1);
+        }
+        attributed_error(self.error, &source.font.id, None)
+    }
+}
+
+fn open_mapped_face(
+    bytes: &[u8],
+    index: u32,
+) -> std::result::Result<(FontRef<'_>, BTreeMap<char, GlyphId>), FaceIssue> {
+    let unreadable = |error: FontError| {
+        FaceIssue::new(
+            "unreadable",
+            Error::new("invalid_composition_font", error.to_string()),
+        )
+    };
+    let font = FontRef::from_index(bytes, index).map_err(unreadable)?;
+    let mapped = best_unicode_characters(&font)
+        .map_err(unreadable)?
+        .ok_or_else(|| {
+            FaceIssue::new(
+                "unsupported_cmap",
+                Error::new(
+                    "unsupported_composition_cmap",
+                    "The selected face has no supported Unicode cmap.",
+                ),
+            )
+        })?;
+    Ok((font, mapped))
+}
+
+struct EmojiFace<'a> {
+    font: FontRef<'a>,
+    mapped: BTreeMap<char, GlyphId>,
+    composable: std::result::Result<Option<ColorFace<'a>>, FaceIssue>,
+}
+
+fn check_emoji_face(bytes: &[u8], index: u32) -> std::result::Result<EmojiFace<'_>, FaceIssue> {
+    let (font, mapped) = open_mapped_face(bytes, index)?;
+    let composable = check_static_face(&font, true).and_then(|()| {
+        read_color(&font).map_err(|error| FaceIssue::new("unsupported_color", error))
+    });
+    Ok(EmojiFace {
+        font,
+        mapped,
+        composable,
+    })
+}
+
+fn read_color<'a>(font: &FontRef<'a>) -> Result<Option<ColorFace<'a>>> {
+    compose_color::has_color_tables(font)
+        .then(|| ColorFace::read(font))
+        .transpose()
+}
+
+pub(crate) fn inspect_emoji(bytes: &[u8], index: u32) -> Option<crate::probe::EmojiInspection> {
+    use crate::probe::{EmojiComposability, EmojiInspection};
+    let face = check_emoji_face(bytes, index).ok()?;
+    let mapped: Vec<_> = face
+        .mapped
+        .into_iter()
+        .filter(|&(character, _)| CharacterClass::in_emoji_class(character))
+        .map(|(_, id)| id)
+        .collect();
+    let count = face.font.num_glyphs().unwrap_or(0);
+    let valid = mapped.iter().copied().filter(|id| id.to_u32() < count);
+    let outline = outline_count(&face.font, valid.clone());
+    let count_color = |color: Option<ColorFace<'_>>| {
+        color.map_or(0, |color| {
+            valid
+                .filter(|&id| color.has_glyph(id.to_u32() as u16))
+                .count()
+        })
+    };
+    let (color, reason, message) = match face.composable {
+        Ok(color) => (Some(count_color(color)), None, None),
+        Err(issue) => {
+            let color = if issue.reason == "unsupported_color" {
+                None
+            } else {
+                read_color(&face.font).ok().map(count_color)
+            };
+            (color, Some(issue.reason), Some(issue.error.message))
+        }
+    };
+    Some(EmojiInspection {
+        unicode_version: emoji_18::UNICODE_VERSION,
+        class_size: emoji_18::CLASS_SIZE,
+        mapped: mapped.len(),
+        outline,
+        color,
+        composable: EmojiComposability {
+            accepted: reason.is_none(),
+            reason,
+            message,
+        },
+    })
+}
+
+fn outline_count(font: &FontRef<'_>, glyphs: impl Iterator<Item = GlyphId>) -> Option<usize> {
+    let glyf = font.has(b"glyf").then(|| font.glyf()).transpose().ok()?;
+    let axes = font.fvar().ok().map(|fvar| fvar.axis_count() as u16);
+    let cff = [
+        (b"CFF ", sofel::cff::Version::Cff),
+        (b"CFF2", sofel::cff::Version::Cff2),
+    ]
+    .into_iter()
+    .filter(|(tag, _)| font.has(tag))
+    .map(|(tag, version)| {
+        let em = font.head().map_or(1000, |head| head.units_per_em());
+        sofel_font::Cff::from_table(font.table_data(tag)?, version, em, axes).ok()
+    })
+    .collect::<Option<Vec<_>>>()?;
+    let mut scratch = sofel_outline::Scratch::default();
+    let mut count = 0;
+    for id in glyphs {
+        let mut outlined = match glyf.map(|glyf| glyf.get(id)) {
+            Some(Some(LocaGlyph::Glyph(glyph))) => glyph.number_of_contours() != 0,
+            Some(Some(LocaGlyph::Empty)) | None => false,
+            Some(None) => return None,
+        };
+        for table in &cff {
+            let glyph = sofel::GlyphId(id.to_u32());
+            let glyph = if table.is_cid_keyed() {
+                sofel::GlyphId(table.cid(glyph).ok()?)
+            } else {
+                glyph
+            };
+            sofel_outline::load_bare_cff(
+                table,
+                glyph,
+                sofel_outline::Scale::Unscaled,
+                &mut scratch,
+            )
+            .ok()?;
+            outlined |= !scratch.contour_ends().is_empty();
+        }
+        count += usize::from(outlined);
+    }
+    Some(count)
 }
 
 /// The glyph that the cmap gives `codepoint`, `.notdef` included.
@@ -1200,15 +1363,31 @@ fn order_allocations(allocations: &[Allocation]) -> Result<Vec<Allocation>> {
 /// subtable, with default records of U+FE0E and U+FE0F (ADR 0031).
 fn open_face<'a>(source: &Source<'a>, emoji: bool) -> Result<FontRef<'a>> {
     let font = FontRef::from_index(source.bytes, source.font.face).map_err(read_error)?;
+    check_static_face(&font, emoji).map_err(|issue| issue.for_source(source))?;
+    Ok(font)
+}
+
+pub(crate) fn validate_fftm(data: Option<&[u8]>) -> Result<()> {
+    if data.is_some_and(|data| data.len() == 28 && data.starts_with(&1u32.to_be_bytes())) {
+        Ok(())
+    } else {
+        Err(unsupported("The face has an invalid FFTM table."))
+    }
+}
+
+fn check_static_face(font: &FontRef<'_>, emoji: bool) -> std::result::Result<(), FaceIssue> {
+    let unreadable = |error: FontError| FaceIssue::new("unreadable", read_error(error));
     let mut seen = BTreeSet::new();
     for table in font.records() {
         let raw_tag = table.tag.0;
         let tag = tag_text(&raw_tag);
         if compose_color::MONOCHROME_TABLES.contains(&raw_tag) {
-            return Err(unsupported(format!(
-                "Face {} has the monochrome bitmap table {tag}, which composite fonts do not carry.",
-                source.font.id
-            )));
+            return Err(FaceIssue::unsupported(
+                "monochrome_bitmap",
+                format!(
+                    "The face has the monochrome bitmap table {tag}, which composite fonts do not carry."
+                ),
+            ));
         }
         let supported = REQUIRED.contains(&raw_tag)
             || compose_color::COLOR_TABLES.contains(&raw_tag)
@@ -1229,13 +1408,18 @@ fn open_face<'a>(source: &Source<'a>, emoji: bool) -> Result<FontRef<'a>> {
                     | b"prep"
                     | b"gasp"
                     | b"DSIG"
+                    | b"FFTM"
                     | b"meta"
             );
         if !supported || !seen.insert(raw_tag) {
-            return Err(unsupported(format!(
-                "Face {} has an unsupported or duplicate {tag} table.",
-                source.font.id
-            )));
+            return Err(FaceIssue::unsupported(
+                "unsupported_table",
+                format!("The face has an unsupported or duplicate {tag} table."),
+            ));
+        }
+        if &raw_tag == b"FFTM" {
+            validate_fftm(font.table_data(b"FFTM"))
+                .map_err(|error| FaceIssue::new("unsupported_table", error))?;
         }
     }
     let true_type = seen.contains(b"glyf") && seen.contains(b"loca");
@@ -1245,37 +1429,46 @@ fn open_face<'a>(source: &Source<'a>, emoji: bool) -> Result<FontRef<'a>> {
         !true_type && !seen.contains(b"glyf") && !seen.contains(b"loca") && !seen.contains(b"CFF ");
     for (present, missing) in [(b"COLR", b"CPAL"), (b"CBDT", b"CBLC"), (b"CBLC", b"CBDT")] {
         if seen.contains(present) && !seen.contains(missing) {
-            return Err(unsupported(format!(
-                "Face {} has a {} table without a {} table.",
-                source.font.id,
-                tag_text(present),
-                tag_text(missing)
-            )));
+            return Err(FaceIssue::unsupported(
+                "missing_companion_table",
+                format!(
+                    "The face has a {} table without a {} table.",
+                    tag_text(present),
+                    tag_text(missing)
+                ),
+            ));
         }
     }
     if !REQUIRED.iter().all(|tag| seen.contains(tag))
         || (true_type == seen.contains(b"CFF ") && !(bitmaps && no_outlines))
         || (seen.contains(b"vhea") != seen.contains(b"vmtx"))
     {
-        return Err(unsupported(format!(
-            "Face {} has incomplete outline or metric tables.",
-            source.font.id
-        )));
+        return Err(FaceIssue::unsupported(
+            "incomplete_tables",
+            "The face has incomplete outline or metric tables.",
+        ));
     }
-    let cmap = font.cmap().map_err(read_error)?;
+    let cmap = font.cmap().map_err(unreadable)?;
     for encoding in cmap.records() {
-        let subtable = encoding.subtable().map_err(read_error)?;
+        let subtable = encoding.subtable().map_err(unreadable)?;
         if !emoji && subtable.format() == 14 {
-            return Err(unsupported(
+            return Err(FaceIssue::unsupported(
+                "variation_sequence",
                 "Unicode variation sequence mappings require a different backend.",
             ));
         }
     }
     if emoji {
-        compose_emoji::check_variation_sequences(&font)?;
+        compose_emoji::validate_variation_sequences(font).map_err(|issue| match issue {
+            compose_emoji::VariationIssue::Read(error) => unreadable(error),
+            compose_emoji::VariationIssue::Unsupported(message) => {
+                FaceIssue::unsupported("variation_sequence", message)
+            }
+        })?;
     }
-    head_units(&font)?;
-    Ok(font)
+    let units = font.head().map_err(unreadable)?.units_per_em();
+    check_head_units(units).map_err(|error| FaceIssue::new("invalid_units_per_em", error))?;
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -1716,6 +1909,10 @@ fn encode_outline(outline: RawOutline, transform: Transform) -> Result<(Vec<u8>,
 
 fn head_units(font: &FontRef<'_>) -> Result<u16> {
     let units = font.head().map_err(read_error)?.units_per_em();
+    check_head_units(units)
+}
+
+fn check_head_units(units: u16) -> Result<u16> {
     if !(16..=16384).contains(&units) {
         return Err(unsupported("The face has invalid units per em."));
     }

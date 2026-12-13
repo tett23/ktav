@@ -361,6 +361,7 @@ fn add_faces(
             style: face.style,
             version: Some(font.release.to_owned()),
             source: Some(font.source.to_owned()),
+            source_url: None,
             path: font.path.to_path_buf(),
             face: face.face,
             sha256: font.sha256.to_owned(),

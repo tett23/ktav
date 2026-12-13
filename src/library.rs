@@ -30,8 +30,14 @@ pub fn default_state_dir() -> Result<PathBuf> {
         .ok_or_else(|| Error::new("state_dir_unavailable", "Choose a ktav state directory"))
 }
 
+/// The machine-local system font index used by the CLI.
+pub fn default_system_font_index() -> Option<PathBuf> {
+    crate::platform::dirs::cache_dir().map(|directory| directory.join("ktav/system-fonts.json"))
+}
+
 pub struct Library {
     state_dir: PathBuf,
+    system_font_index: Option<PathBuf>,
     local: LocalStore,
     imports: Imports,
 }
@@ -106,9 +112,16 @@ impl Library {
     pub fn open(state_dir: &Path) -> Result<Self> {
         Ok(Self {
             state_dir: state_dir.to_path_buf(),
+            system_font_index: None,
             local: LocalStore::open(state_dir)?,
             imports: Imports::open(state_dir)?,
         })
+    }
+
+    /// Opts into a system font index for searches and ID lookups.
+    pub fn with_system_font_index(mut self, path: Option<PathBuf>) -> Self {
+        self.system_font_index = path;
+        self
     }
 
     pub fn local(&self) -> &LocalStore {
@@ -125,6 +138,28 @@ impl Library {
         } else {
             self.local.set_license(id, path)
         }
+    }
+
+    /// Adds pasted license text to an imported font package.
+    pub fn set_license_text(&self, id: &str, text: &[u8]) -> Result<FontInfo> {
+        if !id.starts_with("import-") {
+            return Err(Error::new(
+                "stdin_requires_import",
+                "License text requires an imported font",
+            ));
+        }
+        self.imports.set_license_text(id, text)
+    }
+
+    /// Sets or clears an imported package's source URL without changing its ID.
+    pub fn set_source_url(&self, id: &str, url: Option<&str>) -> Result<FontInfo> {
+        if !id.starts_with("import-") {
+            return Err(Error::new(
+                "not_imported",
+                "Source URLs require an imported font",
+            ));
+        }
+        self.imports.set_source_url(id, url)
     }
 
     pub fn search(&self, query: Option<&str>, origin: Option<Origin>) -> Result<Vec<FontInfo>> {
@@ -272,9 +307,15 @@ impl Library {
                 Err(error) if origin.is_none() => return Ok(vec![error]),
                 Err(error) => return Err(error),
             };
-            crate::system::visit_fonts(paths, &filter, license_text, range, |font, license| {
-                emit(system_search_entry(font, license, purpose))
-            })?;
+            visit_system_search(
+                paths,
+                self.system_font_index.as_deref(),
+                &filter,
+                license_text,
+                purpose,
+                range,
+                emit,
+            )?;
         }
         Ok(Vec::new())
     }
@@ -282,7 +323,7 @@ impl Library {
     /// Inspect the precise font edition and include the embedded text on system and imported fonts.
     pub fn font_details(&self, id: &str) -> Result<FontSearchEntry> {
         if id.starts_with("system-") {
-            return system_font(id, true);
+            return system_font(id, true, self.system_font_index.as_deref());
         }
         let font = self.font(id)?;
         let embedded =
@@ -304,7 +345,7 @@ impl Library {
 
     pub fn font(&self, id: &str) -> Result<FontInfo> {
         if id.starts_with("system-") {
-            return Ok(system_font(id, false)?.font);
+            return Ok(system_font(id, false, self.system_font_index.as_deref())?.font);
         }
         if id.starts_with("import-") {
             return self.imports.font(id);
@@ -348,11 +389,13 @@ impl Library {
         Cache::open(&self.state_dir)?.fetch(&catalog, font)
     }
 
-    /// Clears extracted bundles and cached published catalog indexes, and returns
-    /// the number of bundles removed.
+    /// Clears extracted bundles and indexes and returns the number of bundles removed.
     pub fn clear_cache(&self) -> Result<usize> {
         let removed = Cache::open(&self.state_dir)?.clear()?;
         crate::catalog::clear_index_cache(&self.state_dir)?;
+        if let Some(path) = &self.system_font_index {
+            crate::system::clear_index(path)?;
+        }
         Ok(removed)
     }
 
@@ -884,8 +927,8 @@ impl Library {
     }
 }
 
-fn system_font(id: &str, license_text: bool) -> Result<FontSearchEntry> {
-    crate::system::font(id, license_text)?
+fn system_font(id: &str, license_text: bool, index_path: Option<&Path>) -> Result<FontSearchEntry> {
+    crate::system::font(id, license_text, index_path)?
         .map(|(font, license)| FontSearchEntry::new(font, Some(license), Vec::new()))
         .ok_or_else(|| Error::new("unknown_system_font", format!("Unknown system font: {id}")))
 }
@@ -949,6 +992,7 @@ fn project_font(font: &ProjectFont, id: Option<&str>) -> FontInfo {
         style: String::new(),
         version: None,
         source: None,
+        source_url: None,
         path: font.path.clone(),
         face: font.face,
         sha256: font.sha256.clone(),
@@ -1023,6 +1067,25 @@ fn import_search_entry(
         Err(error) => FontSelection::Disabled(error.code),
     };
     entry
+}
+
+pub(crate) fn visit_system_search(
+    paths: Vec<PathBuf>,
+    index_path: Option<&Path>,
+    filter: &SearchQuery,
+    license_text: bool,
+    purpose: FontPurpose,
+    range: Range<usize>,
+    mut visit: impl FnMut(FontSearchEntry) -> Result<()>,
+) -> Result<()> {
+    crate::system::visit_fonts(
+        paths,
+        index_path,
+        filter,
+        license_text,
+        range,
+        |font, license| visit(system_search_entry(font, license, purpose)),
+    )
 }
 
 fn system_search_entry(
