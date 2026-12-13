@@ -334,13 +334,25 @@ impl Library {
     /// Reads the verified bytes and face of a library font for [`crate::probe`].
     /// Catalog fonts are read from the catalog archive without extracting them into the cache.
     pub fn probe_target(&self, id: &str) -> Result<crate::probe::Target> {
+        self.probe_target_with_path(id).map(|(target, _)| target)
+    }
+
+    /// Also returns the local path when the verified bytes are stored in a file.
+    pub fn probe_target_with_path(
+        &self,
+        id: &str,
+    ) -> Result<(crate::probe::Target, Option<PathBuf>)> {
         let font = self.font(id)?;
         let catalog = Catalog::open(&self.state_dir)?;
-        Ok(crate::probe::Target {
+        let target = crate::probe::Target {
             source: id.to_owned(),
             bytes: edition_bytes(&catalog, &font)?,
             face: Some(font.face),
-        })
+        };
+        Ok((
+            target,
+            (font.origin != Origin::Catalog).then_some(font.path),
+        ))
     }
 
     pub fn font(&self, id: &str) -> Result<FontInfo> {

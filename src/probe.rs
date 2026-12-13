@@ -22,6 +22,9 @@ use std::fs;
 use std::num::NonZeroU16;
 use std::path::Path;
 
+#[cfg(target_os = "macos")]
+mod core_text;
+
 /// The bytes of one font file and the optional face to examine.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Target {
@@ -87,6 +90,13 @@ pub struct EmojiInspection {
     pub outline: Option<usize>,
     pub color: Option<usize>,
     pub composable: EmojiComposability,
+    pub local_preview_backend: Option<LocalPreviewBackend>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LocalPreviewBackend {
+    CoreText,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -480,6 +490,11 @@ fn render_failed(message: impl std::fmt::Display) -> Error {
 }
 
 pub fn inspect(target: &Target) -> Result<Inspection> {
+    inspect_at(target, Some(Path::new(&target.source)))
+}
+
+/// Inspects a target with its local file path, if one exists.
+pub fn inspect_at(target: &Target, path: Option<&Path>) -> Result<Inspection> {
     let inspection = sofel_file(target)?;
     let faces = match target.face {
         Some(face) => vec![checked_face(&inspection, face)?],
@@ -489,9 +504,33 @@ pub fn inspect(target: &Target) -> Result<Inspection> {
         source: target.source.clone(),
         faces: faces
             .into_iter()
-            .map(|face| inspect_face(&target.bytes, &inspection, face))
+            .map(|face| {
+                let mut info = inspect_face(&target.bytes, &inspection, face);
+                if let Some(backend) = local_preview_backend(path, &info)
+                    && let Some(emoji) = &mut info.emoji
+                {
+                    emoji.local_preview_backend = Some(backend);
+                }
+                info
+            })
             .collect(),
     })
+}
+
+fn local_preview_backend(
+    path: Option<&Path>,
+    face: &FaceInspection,
+) -> Option<LocalPreviewBackend> {
+    #[cfg(target_os = "macos")]
+    if face.emoji.is_some()
+        && face.face == 0
+        && face.postscript_name.as_deref() == Some(core_text::POSTSCRIPT_NAME)
+        && path.is_some_and(core_text::available)
+    {
+        return Some(LocalPreviewBackend::CoreText);
+    }
+    let _ = (path, face);
+    None
 }
 
 fn sofel_file(target: &Target) -> Result<FontInspection<'_>> {
@@ -827,6 +866,38 @@ pub fn shape(target: &Target, request: &ShapeRequest) -> Result<Shaping> {
         units_per_em,
         glyphs,
     })
+}
+
+/// Renders the installed Apple Color Emoji face with the macOS preview backend.
+pub fn render_core_text(
+    target: &Target,
+    path: Option<&Path>,
+    request: &RenderRequest,
+) -> Result<Image> {
+    let Subject::Text(shaping) = &request.subject else {
+        return Err(render_failed("Core Text requires --text"));
+    };
+    if shaping.features.is_some()
+        || shaping.direction.is_some()
+        || shaping.script.is_some()
+        || shaping.language.is_some()
+    {
+        return Err(render_failed("Core Text does not support shaping options"));
+    }
+    if request.color.is_some_and(|palette| palette != 0) {
+        return Err(render_failed(
+            "Core Text does not support palette selection",
+        ));
+    }
+    request.check()?;
+    #[cfg(target_os = "macos")]
+    return core_text::render(target, path, &shaping.text, request.ppem.get());
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (target, path);
+        Err(render_failed("Core Text is available only on macOS"))
+    }
 }
 
 pub fn render(target: &Target, request: &RenderRequest) -> Result<Image> {

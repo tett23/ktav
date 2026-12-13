@@ -1029,7 +1029,7 @@ CFF の輪郭は移動、直線、三次曲線の制御点と閉じる操作を�
 
 `ktav font` の四つのコマンドは、一つのフォントファイルの中身を調べる。
 `inspect` はフェイスのメタデータを、`validate` は検証の指摘を、`shape` はシェーピングの結果を出し、`render` はグリフか文字列を PNG に描く。
-四つの操作は sofel のライブラリで行い、どれもネットワークを使わないので、WASI 版の CLI でも使える。
+四つの操作は既定で sofel のライブラリを使い、WASI 版の CLI でも使える。
 [ADR 0033](adr/0033-inspect-validate-shape-and-render-font-files.md)
 
 調べる対象は、`FONT_ID` か `--file PATH [--face N]` のどちらか一つで指定する。
@@ -1065,6 +1065,12 @@ WASI、フェイスや `cmap` を読めない場合、または `compose` が使
 人が読める出力では、`color` の行の直後に `emoji` の行を表示する。
 [ADR 0043](adr/0043-report-emoji-coverage-in-font-inspect.md) を参照。
 
+`emoji.local_preview_backend` は、macOS で Core Text が PostScript 名 `AppleColorEmoji` から解決したシステムフォントの正規化済みパスが、対象のフェイス 0 のパスと等しいときに `"core-text"` を返す。
+ほかのフェイスや OS では `null` を返す。
+人が読める出力では、利用できる場合に `emoji` の行へ `preview core-text` を添える。
+合成への適合は `emoji.composable.accepted` で確認する。
+[ADR 0057](adr/0057-preview-apple-color-emoji-on-macos.md) を参照。
+
 `inspect` の人が読める出力は、`--json` の出力と違い、タグの終わりの空白を書かず、値が無いことを `none` で表す。
 テーブル、スクリプト、言語、機能のタグは、終わりの空白を除いて書く (`CFF ` は `CFF` と書く)。
 値が `null` か空の配列のキーの行は `  <キー>: none` と書くので、人が読める出力では `null` と空の配列を区別しない。
@@ -1093,16 +1099,24 @@ ktav はタグの中身の文字を確かめないので、`!!!` のようにど
 CLI の `--features` は、`-liga` のように `-` で始まる値も値として受けつける。
 [ADR 0037](adr/0037-settle-font-probe-details.md)
 
-`render` は、`--ppem` の大きさで、`--text`、`--glyph`、`--char` のどれか一つを `--output` の PNG に描く。
+`render` の既定値は `--backend sofel` である。
+このバックエンドでは、`--ppem` の大きさで、`--text`、`--glyph`、`--char` のどれか一つを `--output` の PNG に描く。
 `--color` を付けないとアウトラインをグレースケールで描き、インクを黒、地を白にする。
 `--color` を付けると、カラーのグリフとビットマップのストライクを描き、パレットを `--palette` で選べる。
 `--color` を付けた `--text` の画像は、必ず RGBA になる。
 描いた画像がすべて地のときは `render_failed` で止まる。
 PNG は同じディレクトリの一時ファイルに書いてから名前を変えるので、失敗したときの `--output` は前のままである。
 
+`--backend core-text` は、macOS に付属する Apple Color Emoji のフェイス 0 に対して、空でない `--text` をカラーの PNG に描く。
+`--ppem` はポイントサイズで、1 ポイントを 1 ピクセルとして扱う。
+シェーピングのオプションと既定以外のパレット指定はエラーになる。
+入力を一行としてシェーピングした結果にフォールバックしたランや `.notdef` が含まれれば、出力先を作る前にエラーを返す。
+[ADR 0057](adr/0057-preview-apple-color-emoji-on-macos.md) を参照。
+
 公開 API の `ktav_fonts::probe` は、CLI と同じ四つの操作を持つ。
 `Target::from_file` と `Library::probe_target` が調べる対象を作り、`inspect`、`validate`、`shape`、`render` がそれを受け取る。
-`inspect`、`validate`、`shape` の結果を JSON にすると、CLI の `--json` の出力と同じになる。
+ローカルのプレビューにもフォント ID を使う場合は、`Library::probe_target_with_path` が返すパスを `inspect_at` と `render_core_text` に渡す。
+`inspect` と `inspect_at`、`validate`、`shape` の結果は、CLI の `--json` と同じ形式で JSON にできる。
 `render` はファイルを書かず、`Image` を返し、`Image::png` が PNG のバイト列を返す。
 `Image::pixels` は、`is_color` が `false` なら行の順の被覆率 (0 が地、255 がインク) を、`true` なら行の順の乗算していない RGBA を返す。
 その長さは、グレースケールで `width × height`、RGBA で `width × height × 4` である。

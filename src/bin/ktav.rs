@@ -164,6 +164,9 @@ enum FontCommand {
         /// Pixels per em.
         #[arg(long, value_name = "P", value_parser = clap::value_parser!(u16).range(1..))]
         ppem: u16,
+        /// Choose the rendering backend
+        #[arg(long, value_enum, value_name = "BACKEND", default_value = "sofel")]
+        backend: RenderBackend,
         #[arg(
             long,
             value_name = "TEXT",
@@ -196,6 +199,12 @@ enum FontCommand {
         #[arg(long, value_name = "FILE")]
         output: PathBuf,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RenderBackend {
+    Sofel,
+    CoreText,
 }
 
 /// A font ID or a font file, with an optional face of the file.
@@ -894,10 +903,10 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
             Some(directory) => directory.clone(),
             None => default_state_dir()?,
         };
-        open_cli_library(&state_dir)?.probe_target(id)
+        open_cli_library(&state_dir)?.probe_target_with_path(id)
     };
     let load = |target: FaceTarget| match (target.font, target.file) {
-        (_, Some(path)) => Target::from_file(&path, target.face),
+        (_, Some(path)) => Target::from_file(&path, target.face).map(|font| (font, Some(path))),
         (Some(id), None) => library_target(&id),
         (None, None) => unreachable!("clap requires FONT_ID or --file"),
     };
@@ -922,10 +931,15 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
             })?;
         }
         FontCommand::Inspect { target } => {
-            emit(json, &probe::inspect(&load(target)?)?, display_inspection)?;
+            let (target, path) = load(target)?;
+            emit(
+                json,
+                &probe::inspect_at(&target, path.as_deref())?,
+                display_inspection,
+            )?;
         }
         FontCommand::Validate { target } => {
-            let target = load(FaceTarget {
+            let (target, _) = load(FaceTarget {
                 font: target.font,
                 file: target.file,
                 face: None,
@@ -945,13 +959,14 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
             request.check()?;
             emit(
                 json,
-                &probe::shape(&load(target)?, &request)?,
+                &probe::shape(&load(target)?.0, &request)?,
                 display_shaping,
             )?;
         }
         FontCommand::Render {
             target,
             ppem,
+            backend,
             text,
             glyph,
             character,
@@ -972,8 +987,13 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
                 color: color.then(|| palette.unwrap_or(0)),
             };
             request.check()?;
-            let target = load(target)?;
-            let image = probe::render(&target, &request)?;
+            let (target, path) = load(target)?;
+            let image = match backend {
+                RenderBackend::Sofel => probe::render(&target, &request)?,
+                RenderBackend::CoreText => {
+                    probe::render_core_text(&target, path.as_deref(), &request)?
+                }
+            };
             write_output(&output, &image.png())?;
             let result = RenderResult {
                 source: target.source,
@@ -1082,12 +1102,17 @@ fn display_inspection(inspection: &Inspection) -> String {
                                 |reason| format!("not composable ({reason})"),
                             );
                             format!(
-                                "{} of {} (Unicode {}), outline {}, color {}, {composable}",
+                                "{} of {} (Unicode {}), outline {}, color {}, {composable}{}",
                                 emoji.mapped,
                                 emoji.class_size,
                                 emoji.unicode_version,
                                 or_none(&emoji.outline),
                                 or_none(&emoji.color),
+                                match emoji.local_preview_backend {
+                                    Some(probe::LocalPreviewBackend::CoreText) =>
+                                        ", preview core-text",
+                                    None => "",
+                                },
                             )
                         },
                     )
