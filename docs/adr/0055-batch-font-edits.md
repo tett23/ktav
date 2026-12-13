@@ -1,6 +1,6 @@
 # ADR 0055: 手動と Emet の変更列で字形とカーニングを一括編集する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

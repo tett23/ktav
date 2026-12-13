@@ -1,6 +1,6 @@
 # ADR 0056: 配布 CI の予算を480秒に上げる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

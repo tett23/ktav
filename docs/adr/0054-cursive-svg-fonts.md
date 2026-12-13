@@ -1,6 +1,6 @@
 # ADR 0054: SVG から作るフォントに TrueType の輪郭と筆記体の文脈置換を加える
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
