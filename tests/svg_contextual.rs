@@ -205,8 +205,10 @@ fn adr0054_i1_rebuild_is_deterministic_and_has_long_loca() {
     assert_eq!(&maxp[..4], &[0, 1, 0, 0]);
     let loca = table(&bytes, b"loca").unwrap();
     assert_eq!(loca.len(), 12);
-    for offset in loca.chunks_exact(4) {
-        assert_eq!(u32::from_be_bytes(offset.try_into().unwrap()) % 4, 0);
+    let (offsets, remainder) = loca.as_chunks::<4>();
+    assert!(remainder.is_empty());
+    for &offset in offsets {
+        assert_eq!(u32::from_be_bytes(offset) % 4, 0);
     }
     assert!(table(&bytes, b"CFF ").is_none());
     assert!(table(&bytes, b"VORG").is_none());
