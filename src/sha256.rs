@@ -1,5 +1,13 @@
 //! SHA-256 as defined by FIPS 180-4.
 
+#[cfg(any(
+    all(target_arch = "aarch64", target_endian = "little"),
+    target_arch = "x86_64"
+))]
+#[cfg_attr(target_arch = "aarch64", path = "sha256/aarch64.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "sha256/x86_64.rs")]
+mod accelerated;
+
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -41,7 +49,14 @@ impl Sha256 {
     }
 
     pub fn update(&mut self, bytes: impl AsRef<[u8]>) {
-        let mut bytes = bytes.as_ref();
+        self.update_with(bytes.as_ref(), compress_blocks);
+    }
+
+    fn update_with(
+        &mut self,
+        mut bytes: &[u8],
+        compress: impl Fn([u32; 8], &[[u8; 64]]) -> [u32; 8],
+    ) {
         self.length = self.length.wrapping_add(bytes.len() as u64);
         if self.filled > 0 {
             let take = bytes.len().min(64 - self.filled);
@@ -51,22 +66,26 @@ impl Sha256 {
             if self.filled < 64 {
                 return;
             }
-            self.state = compress(self.state, &self.block);
+            self.state = compress(self.state, std::slice::from_ref(&self.block));
             self.filled = 0;
         }
         let (blocks, rest) = bytes.as_chunks::<64>();
-        self.state = blocks.iter().fold(self.state, compress);
+        self.state = compress(self.state, blocks);
         self.block[..rest.len()].copy_from_slice(rest);
         self.filled = rest.len();
     }
 
-    pub fn finalize(mut self) -> [u8; 32] {
+    pub fn finalize(self) -> [u8; 32] {
+        self.finalize_with(compress_blocks)
+    }
+
+    fn finalize_with(mut self, compress: impl Fn([u32; 8], &[[u8; 64]]) -> [u32; 8]) -> [u8; 32] {
         let bits = self.length.wrapping_mul(8);
-        let zeros = (119 - self.filled) % 64;
-        let mut padding = vec![0x80];
-        padding.resize(1 + zeros, 0);
-        padding.extend(bits.to_be_bytes());
-        self.update(padding);
+        let length_offset = 1 + (119 - self.filled) % 64;
+        let mut padding = [0; 72];
+        padding[0] = 0x80;
+        padding[length_offset..length_offset + 8].copy_from_slice(&bits.to_be_bytes());
+        self.update_with(&padding[..length_offset + 8], compress);
         debug_assert_eq!(self.filled, 0);
         let mut digest = [0; 32];
         digest
@@ -89,6 +108,64 @@ pub fn digest(bytes: impl AsRef<[u8]>) -> [u8; 32] {
 /// Returns `digest` as lowercase hexadecimal.
 pub fn hex(digest: [u8; 32]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Backend {
+    Scalar,
+    #[cfg(any(
+        all(target_arch = "aarch64", target_endian = "little"),
+        target_arch = "x86_64"
+    ))]
+    Accelerated,
+}
+
+impl Backend {
+    fn detect() -> Self {
+        #[cfg(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        ))]
+        let available = accelerated::available();
+        #[cfg(not(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        )))]
+        let available = false;
+        Self::select(available)
+    }
+
+    fn select(available: bool) -> Self {
+        match available {
+            #[cfg(any(
+                all(target_arch = "aarch64", target_endian = "little"),
+                target_arch = "x86_64"
+            ))]
+            true => Self::Accelerated,
+            _ => Self::Scalar,
+        }
+    }
+}
+
+fn compress_blocks(state: [u32; 8], blocks: &[[u8; 64]]) -> [u32; 8] {
+    if blocks.is_empty() {
+        return state;
+    }
+    match Backend::detect() {
+        Backend::Scalar => compress_scalar(state, blocks),
+        #[cfg(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        ))]
+        Backend::Accelerated => {
+            // SAFETY: Backend::detect checked every target feature used by accelerated::compress.
+            unsafe { accelerated::compress(state, blocks) }
+        }
+    }
+}
+
+fn compress_scalar(state: [u32; 8], blocks: &[[u8; 64]]) -> [u32; 8] {
+    blocks.iter().fold(state, compress)
 }
 
 fn compress(state: [u32; 8], block: &[u8; 64]) -> [u32; 8] {
@@ -122,4 +199,97 @@ fn compress(state: [u32; 8], block: &[u8; 64]) -> [u32; 8] {
     });
     let mixed = [a, b, c, d, e, f, g, h];
     std::array::from_fn(|i| state[i].wrapping_add(mixed[i]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scalar_digest(input: &[u8], chunk_size: usize) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        for chunk in input.chunks(chunk_size) {
+            hash.update_with(chunk, compress_scalar);
+        }
+        hash.finalize_with(compress_scalar)
+    }
+
+    #[test]
+    fn adr0064_i1_all_paths_match_known_answers() {
+        for (input, expected) in [
+            (
+                &b""[..],
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                &b"abc"[..],
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                &b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"[..],
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            ),
+        ] {
+            assert_eq!(hex(digest(input)), expected);
+            assert_eq!(hex(scalar_digest(input, 3)), expected);
+        }
+
+        let million_a = vec![b'a'; 1_000_000];
+        let expected = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
+        assert_eq!(hex(digest(&million_a)), expected);
+        assert_eq!(hex(scalar_digest(&million_a, 97)), expected);
+    }
+
+    #[test]
+    fn adr0064_i1_padding_alignment_and_update_boundaries_match_scalar() {
+        let mut seed = 0x6ac1_e273u32;
+        let bytes: Vec<_> = (0..1025)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            })
+            .collect();
+
+        for start in 0..16 {
+            for length in [0, 1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 1000] {
+                let input = &bytes[start..start + length];
+                let expected = scalar_digest(input, 256);
+                assert_eq!(digest(input), expected, "start {start}, length {length}");
+                for chunk_size in [1, 7, 55, 63, 64, 65, 201] {
+                    let mut hash = Sha256::new();
+                    for chunk in input.chunks(chunk_size) {
+                        hash.update(chunk);
+                        hash.update([]);
+                    }
+                    assert_eq!(
+                        hash.finalize(),
+                        expected,
+                        "start {start}, length {length}, chunk size {chunk_size}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adr0064_i2_backend_requires_cpu_features() {
+        assert_eq!(Backend::select(false), Backend::Scalar);
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        assert_eq!(
+            Backend::detect() == Backend::Accelerated,
+            std::arch::is_aarch64_feature_detected!("sha2")
+        );
+        #[cfg(target_arch = "x86_64")]
+        assert_eq!(
+            Backend::detect() == Backend::Accelerated,
+            std::arch::is_x86_feature_detected!("sha")
+                && std::arch::is_x86_feature_detected!("ssse3")
+        );
+        #[cfg(not(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        )))]
+        assert_eq!(Backend::detect(), Backend::Scalar);
+    }
 }
