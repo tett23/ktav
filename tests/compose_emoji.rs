@@ -1754,8 +1754,19 @@ fn adr0043_i4_i6_emoji_inspection_uses_composition_version_and_rejection() {
     };
     let emoji = inspect_emoji(&faces.iter().find(|(id, _)| *id == "emoji").unwrap().1);
     assert!(emoji.composable.accepted);
-    let (_, json) = compose(&recipe(DIGITS6, SEQUENCE_TAIL), &faces);
-    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let value: serde_json::Value = with_faces(&faces, |sources| {
+        let recipe = recipe(DIGITS6, SEQUENCE_TAIL);
+        let allocations = allocate(&recipe, sources).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let written = ktav_fonts::compose_ttf::export(
+            &recipe,
+            sources,
+            &allocations,
+            &temp.path().join("out"),
+        )
+        .unwrap();
+        serde_json::from_slice(&std::fs::read(written.composition).unwrap()).unwrap()
+    });
     assert_eq!(value["emoji_unicode_version"], emoji.unicode_version);
 
     let bytes = Face::new(vec![0, 100, 101], &[(0x1F600, 1)])

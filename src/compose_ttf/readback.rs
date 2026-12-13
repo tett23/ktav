@@ -268,7 +268,7 @@ fn readback_cmap(font: &FontRef<'_>) -> Vec<(&'static str, String)> {
     out.push((
         "cmap_best",
         shown(read(best_unicode_characters(font)).map(|characters| {
-            characters.map(|characters| characters.into_iter().map(u32::from).collect::<Vec<_>>())
+            characters.map(|characters| characters.into_keys().map(u32::from).collect::<Vec<_>>())
         })),
     ));
     out.push((
