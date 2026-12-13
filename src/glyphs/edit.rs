@@ -8,7 +8,7 @@
 //! the composite font writer `cff_table`.
 
 mod cu2qu;
-mod glyf;
+pub(super) mod glyf;
 mod manifest;
 mod names;
 mod tables;
@@ -18,11 +18,11 @@ mod tests;
 pub use manifest::{AddedGlyph, EditFont, EditManifest, MetricsEdit, Replacement};
 
 use super::color::{self, ColorGlyphs, Fill};
-use super::outline::{self, Contour};
+use super::outline::{self, Contour, Segment};
 use super::variants;
 use super::{coordinate_out_of_range, invalid_manifest, invalid_output, svg_unreadable};
 use crate::compose::{self, PreflightReport, Source};
-use crate::compose_cff::{self, CffGlyph, Segment};
+use crate::compose_cff::{self, CffGlyph};
 use crate::compose_emoji::Lookup;
 use crate::compose_layout::{self, BuiltLayout, BuiltRules};
 use crate::compose_ttf::{self, Sequence, Transform};
@@ -1362,7 +1362,11 @@ impl<'e, 'a> Edited<'e, 'a> {
                     };
                     contours
                         .iter()
-                        .map(|contour| contour.iter().map(|segment| shift(*segment, dx)).collect())
+                        .map(|contour| {
+                            outline::cff_segments(contour)
+                                .map(|segment| shift(segment, dx))
+                                .collect()
+                        })
                         .collect()
                 }
             };
@@ -1712,12 +1716,12 @@ fn box16(bounds: [f64; 4]) -> Result<[i16; 4]> {
     Ok(out)
 }
 
-fn shift(segment: Segment, dx: f64) -> Segment {
+fn shift(segment: compose_cff::Segment, dx: f64) -> Segment {
     let p = |[x, y]: [f64; 2]| [x + dx, y];
     match segment {
-        Segment::Move(point) => Segment::Move(p(point)),
-        Segment::Line(point) => Segment::Line(p(point)),
-        Segment::Cubic(points) => Segment::Cubic(points.map(p)),
+        compose_cff::Segment::Move(point) => Segment::Move(p(point)),
+        compose_cff::Segment::Line(point) => Segment::Line(p(point)),
+        compose_cff::Segment::Cubic(points) => Segment::Cubic(points.map(p)),
     }
 }
 
@@ -1739,13 +1743,13 @@ fn quadratic(contours: &[Contour], tolerance: f64) -> Result<Vec<Vec<(i16, i16, 
         .map(|contour| {
             let mut out = Vec::new();
             let mut current = [0.0; 2];
-            for segment in contour {
-                match *segment {
-                    Segment::Move(p) | Segment::Line(p) => {
+            for segment in outline::cff_segments(contour) {
+                match segment {
+                    compose_cff::Segment::Move(p) | compose_cff::Segment::Line(p) => {
                         out.push(point(p, true)?);
                         current = p;
                     }
-                    Segment::Cubic([c1, c2, p]) => {
+                    compose_cff::Segment::Cubic([c1, c2, p]) => {
                         let controls = cu2qu::quadratic([current, c1, c2, p], tolerance)
                             .ok_or_else(|| {
                                 Error::new(

@@ -122,7 +122,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum FontCommand {
-    /// Build a CFF OpenType font from SVG glyphs and a TOML manifest.
+    /// Build an OpenType font from SVG glyphs and a TOML manifest.
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     Build {
         #[arg(value_name = "MANIFEST")]
