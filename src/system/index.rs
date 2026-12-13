@@ -177,7 +177,7 @@ mod tests {
         };
         let path = Path::new("/fonts/a");
         let entries = Entries::from([(path_key(path), file)]);
-        let matches = |path: &Path, stamp| {
+        let matches = |path: &Path, stamp: &Stamp| {
             entries
                 .get(&path_key(path))
                 .is_some_and(|file| file.matches(stamp))
