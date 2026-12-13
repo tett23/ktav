@@ -438,22 +438,6 @@ fn valid_timestamp(value: &str) -> bool {
         })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn adr0017_reads_the_release_date_as_a_snapshot_timestamp() {
-        assert_eq!(
-            timestamp("Sat, 21 Nov 2026 09:15:44 UTC").as_deref(),
-            Some("20261121T091544Z")
-        );
-        assert_eq!(timestamp("Sat, 21 Nov 2026 09:15:44 +0900"), None);
-        assert!(valid_timestamp("20261121T091544Z"));
-        assert!(!valid_timestamp("2026-11-21"));
-    }
-}
-
 pub(crate) fn fuzz_member(mut data: &[u8]) {
     if let Ok(member) = data_member(&mut data) {
         crate::tar::Archive::new(member).files().for_each(drop);
@@ -469,5 +453,21 @@ pub(crate) fn fuzz_text(data: &[u8]) {
         if let Some(date) = field(&paragraph, "Date") {
             let _ = timestamp(date);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0017_reads_the_release_date_as_a_snapshot_timestamp() {
+        assert_eq!(
+            timestamp("Sat, 21 Nov 2026 09:15:44 UTC").as_deref(),
+            Some("20261121T091544Z")
+        );
+        assert_eq!(timestamp("Sat, 21 Nov 2026 09:15:44 +0900"), None);
+        assert!(valid_timestamp("20261121T091544Z"));
+        assert!(!valid_timestamp("2026-11-21"));
     }
 }
