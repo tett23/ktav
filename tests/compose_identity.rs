@@ -127,6 +127,10 @@ fn fixture(extra: Option<[u8; 4]>) -> Vec<u8> {
                 ],
             ),
         ]);
+    } else if extra == Some(*b"FFTM") {
+        let mut table = vec![0; 28];
+        table[3] = 1;
+        tables.push((*b"FFTM", table));
     } else {
         tables.extend(extra.map(|tag| (tag, Vec::new())));
     }
@@ -248,6 +252,57 @@ fn adr0011_i4_preserves_full_layout_and_names_referenced_in_the_font() {
             fs::read(to.join("notices").join(format!("{}.txt", sha256(LICENSE)))).unwrap(),
             LICENSE
         );
+    });
+}
+
+#[test]
+fn adr0058_i2_identity_export_omits_fftm_and_records_the_original_digest() {
+    let compose = |extra| {
+        let temp = tempfile::tempdir().unwrap();
+        let recipe = Recipe::parse(RECIPE).unwrap();
+        let mut output = Vec::new();
+        with_source(extra, |source| {
+            let export = ktav_fonts::compose_ttf::export(
+                &recipe,
+                &[source],
+                &ALLOCATIONS,
+                &temp.path().join("out"),
+            )
+            .unwrap();
+            let record: serde_json::Value =
+                serde_json::from_slice(&fs::read(export.composition).unwrap()).unwrap();
+            assert_eq!(
+                record["preflight"]["fonts"][0]["sha256"],
+                sha256(source.bytes)
+            );
+            output = fs::read(export.font).unwrap();
+        });
+        output
+    };
+    let timestamped = compose(Some(*b"FFTM"));
+    let plain = compose(None);
+    let timestamped = FontRef::new(&timestamped).unwrap();
+    let plain = FontRef::new(&plain).unwrap();
+    assert!(timestamped.table_offset(b"FFTM").is_none());
+    for tag in [b"cmap", b"glyf", b"hmtx", b"GSUB", b"GPOS", b"GDEF"] {
+        assert_eq!(timestamped.table_data(tag), plain.table_data(tag));
+    }
+}
+
+#[test]
+fn adr0058_i3_identity_export_checks_the_fftm_version() {
+    let mut bytes = fixture(Some(*b"FFTM"));
+    let offset = FontRef::new(&bytes).unwrap().table_offset(b"FFTM").unwrap();
+    bytes[offset + 3] = 2;
+    with_bytes(bytes, |source| {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        let recipe = Recipe::parse(RECIPE).unwrap();
+        let error =
+            ktav_fonts::compose_ttf::export(&recipe, &[source], &ALLOCATIONS, &output).unwrap_err();
+        assert_eq!(error.code, "unsupported_composite_font");
+        assert!(error.message.contains("FFTM"));
+        assert!(!output.exists());
     });
 }
 

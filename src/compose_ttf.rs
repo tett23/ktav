@@ -1367,6 +1367,14 @@ fn open_face<'a>(source: &Source<'a>, emoji: bool) -> Result<FontRef<'a>> {
     Ok(font)
 }
 
+pub(crate) fn validate_fftm(data: Option<&[u8]>) -> Result<()> {
+    if data.is_some_and(|data| data.len() == 28 && data.starts_with(&1u32.to_be_bytes())) {
+        Ok(())
+    } else {
+        Err(unsupported("The face has an invalid FFTM table."))
+    }
+}
+
 fn check_static_face(font: &FontRef<'_>, emoji: bool) -> std::result::Result<(), FaceIssue> {
     let unreadable = |error: FontError| FaceIssue::new("unreadable", read_error(error));
     let mut seen = BTreeSet::new();
@@ -1400,6 +1408,7 @@ fn check_static_face(font: &FontRef<'_>, emoji: bool) -> std::result::Result<(),
                     | b"prep"
                     | b"gasp"
                     | b"DSIG"
+                    | b"FFTM"
                     | b"meta"
             );
         if !supported || !seen.insert(raw_tag) {
@@ -1407,6 +1416,10 @@ fn check_static_face(font: &FontRef<'_>, emoji: bool) -> std::result::Result<(),
                 "unsupported_table",
                 format!("The face has an unsupported or duplicate {tag} table."),
             ));
+        }
+        if &raw_tag == b"FFTM" {
+            validate_fftm(font.table_data(b"FFTM"))
+                .map_err(|error| FaceIssue::new("unsupported_table", error))?;
         }
     }
     let true_type = seen.contains(b"glyf") && seen.contains(b"loca");

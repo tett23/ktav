@@ -1,7 +1,7 @@
 //! Keeps the glyph graph of a complete, unadjusted static face.
 
 use crate::compose::{Recipe, Source};
-use crate::compose_ttf::{Allocation, sfnt};
+use crate::compose_ttf::{Allocation, sfnt, validate_fftm};
 use crate::font_data::{
     Face as FontRef, FontError, GlyphId, NameEncoding, Names, Subtable, tag_text,
 };
@@ -109,6 +109,9 @@ pub(crate) fn try_build(
     let names = rename(&font.name().map_err(read_error)?, recipe, source)?;
     let adjustment = 8..12;
     tables.remove(b"DSIG");
+    if let Some(data) = tables.remove(b"FFTM") {
+        validate_fftm(Some(data))?;
+    }
     let mut output = Vec::with_capacity(tables.len());
     for (tag, data) in tables {
         let data = match &tag {

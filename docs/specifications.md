@@ -367,6 +367,13 @@ macOS と Linux の `ktav compose RECIPE --to DIR` は `Library::compose` を呼
 出力ディレクトリには `font.ttf` または `font.otf`、構成と入力のハッシュを記録する `composition.json`、ライセンス文書を置く `notices/` が入る。
 すべての検証が終わった時点で新しいディレクトリを公開する。出力先がすでにある場合はエラーを返す。
 
+合成フォントでは、入力にある FontForge のタイムスタンプテーブル `FFTM` を取り除く。
+入力が `FFTM` を含む場合は、一つのレコードがファイル内の28バイトを指し、先頭のビッグエンディアン32ビット整数が版番号 1 であることを検査する。
+条件を満たさなければ `unsupported_composite_font` を返す。
+絵文字の技術判定にも同じ条件を適用する。
+`composition.json` の入力ハッシュは、`FFTM` を含む原本の SHA-256 である。
+[ADR 0058](adr/0058-accept-fontforge-timestamps-in-composition.md)
+
 合成は、構成フォントの表と CFF の輪郭を sofel で読む。
 面は `sofel_read::sfnt::Sfnt` で開き、受けるファイルの形は、版が `0x00010000`、`OTTO`、`true` の sfnt と、コレクションである。
 CFF の輪郭は `sofel_read::cff::charstring::decode` で 16.16 の固定小数点の精度のまま得るので、小数の制御点を保つ。

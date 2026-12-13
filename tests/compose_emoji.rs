@@ -5,6 +5,8 @@ use ktav_fonts::tempfile;
 #[path = "support/adr0040_export.rs"]
 mod adr0040_export;
 use adr0040_export::export;
+#[path = "support/color_faces.rs"]
+mod color_faces;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{CharacterClass, Recipe, Source, SourceDocument},
@@ -1082,6 +1084,188 @@ fn sequence_output() -> Vec<u8> {
         &sequence_faces(sequence_face(&[])),
     )
     .0
+}
+
+fn fftm() -> Vec<u8> {
+    [
+        1u32.to_be_bytes().as_slice(),
+        &i64::MIN.to_be_bytes(),
+        &0i64.to_be_bytes(),
+        &i64::MAX.to_be_bytes(),
+    ]
+    .concat()
+}
+
+fn inspect_emoji(bytes: &[u8]) -> ktav_fonts::probe::EmojiInspection {
+    use ktav_fonts::probe::{self, Target};
+    probe::inspect(&Target {
+        bytes: bytes.to_vec(),
+        face: Some(0),
+        source: "emoji".into(),
+    })
+    .unwrap()
+    .faces
+    .remove(0)
+    .emoji
+    .unwrap()
+}
+
+#[test]
+fn adr0058_i1_i2_a2_fftm_preserves_color_and_emoji_sequences() {
+    use ktav_fonts::probe::{self, ShapeRequest, Target};
+    let mut faces = sequence_faces(sequence_face(&[]));
+    let emoji = &mut faces[2].1;
+    *emoji = color_faces::with_tables(
+        emoji,
+        &[
+            (
+                *b"COLR",
+                color_faces::colr_v0(&[(1, &[(1, 0)]), (20, &[(20, 0)])]),
+            ),
+            (*b"CPAL", color_faces::cpal(1)),
+        ],
+    );
+    let mut timestamped = faces.clone();
+    timestamped[2].1 = color_faces::with_tables(&faces[2].1, &[(*b"FFTM", fftm())]);
+    let inspection = inspect_emoji(&faces[2].1);
+    assert!(inspection.composable.accepted);
+    assert_eq!(inspection.color, Some(1));
+    assert_eq!(inspect_emoji(&timestamped[2].1), inspection);
+
+    let recipe = recipe(DIGITS6, SEQUENCE_TAIL);
+    let compile = |faces: &[(&str, Vec<u8>)]| {
+        with_faces(faces, |sources| {
+            let allocations = allocate(&recipe, sources).unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let out = ktav_fonts::compose_ttf::export(
+                &recipe,
+                sources,
+                &allocations,
+                &temp.path().join("out"),
+            )
+            .unwrap();
+            let record: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(out.composition).unwrap()).unwrap();
+            let emoji = record["preflight"]["fonts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|source| source["id"] == "emoji")
+                .unwrap();
+            assert_eq!(emoji["sha256"], sha256(&faces[2].1));
+            (allocations, std::fs::read(out.font).unwrap())
+        })
+    };
+    let (allocations, font) = compile(&timestamped);
+    assert_eq!(compile(&faces), (allocations, font.clone()));
+    let font_ref = FontRef::new(&font).unwrap();
+    assert!(font_ref.table_offset(b"FFTM").is_none());
+
+    let glyphs = probe::shape(
+        &Target {
+            bytes: font.clone(),
+            face: Some(0),
+            source: "composite".into(),
+        },
+        &ShapeRequest {
+            text: "😀\u{200d}🙂".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .glyphs;
+    assert_eq!(glyphs.len(), 1);
+    assert_eq!(glyphs[0].x_advance, 1000);
+    let colr = font_ref.table_data(b"COLR").unwrap();
+    let base_count = u16::from_be_bytes(colr[2..4].try_into().unwrap());
+    let base_offset = u32::from_be_bytes(colr[4..8].try_into().unwrap()) as usize;
+    assert!(
+        colr[base_offset..base_offset + usize::from(base_count) * 6]
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .any(
+                |record| u32::from(u16::from_be_bytes([record[0], record[1]]))
+                    == glyphs[0].glyph_id
+            )
+    );
+}
+
+#[test]
+fn adr0058_i3_rejects_invalid_fftm_and_other_unknown_tables() {
+    let font = sequence_face(&[]).bytes();
+    let with = |tag, bytes| color_faces::with_tables(&font, &[(tag, bytes)]);
+    let mut outside = with(*b"FFTM", fftm());
+    let table_count = u16::from_be_bytes(outside[4..6].try_into().unwrap()) as usize;
+    let file_end = outside.len() as u32;
+    let record = outside[12..12 + 16 * table_count]
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .find(|record| &record[..4] == b"FFTM")
+        .unwrap();
+    record[8..12].copy_from_slice(&file_end.to_be_bytes());
+    let mut tables = color_faces::unpack(&font);
+    tables.extend([(*b"FFTM", fftm()), (*b"FFTM", fftm())]);
+    let mut unknown_version = fftm();
+    unknown_version[3] = 2;
+    let recipe = recipe(DIGITS6, SEQUENCE_TAIL);
+    for (case, tag, bytes) in [
+        ("short", "FFTM", with(*b"FFTM", fftm()[..27].to_vec())),
+        ("long", "FFTM", with(*b"FFTM", [fftm(), vec![0]].concat())),
+        ("version", "FFTM", with(*b"FFTM", unknown_version)),
+        ("out of bounds", "FFTM", outside),
+        ("duplicate", "FFTM", color_faces::pack(tables)),
+        (
+            "unknown tag",
+            "PfEd",
+            color_faces::with_tables(&with(*b"FFTM", fftm()), &[(*b"PfEd", vec![0])]),
+        ),
+    ] {
+        let status = inspect_emoji(&bytes).composable;
+        assert_eq!(status.reason, Some("unsupported_table"), "{case}");
+        assert!(status.message.unwrap().contains(tag), "{case}");
+        let mut faces = sequence_faces(sequence_face(&[]));
+        faces[2].1 = bytes;
+        with_faces(&faces, |sources| {
+            let error = allocate(&recipe, sources).unwrap_err();
+            assert_eq!(error.code, "unsupported_composite_font", "{case}");
+            assert!(error.message.contains(tag), "{case}");
+        });
+    }
+}
+
+#[test]
+fn adr0058_i4_fftm_does_not_change_license_preflight() {
+    let recipe = recipe(TEXT6, "");
+    let plain = text_face(500, &[0x41]);
+    let timestamped = color_faces::with_tables(&plain, &[(*b"FFTM", fftm())]);
+    let preflight = |bytes: &[u8]| {
+        let mut font = metadata("text", bytes);
+        font.license_kind = None;
+        let report = ktav_fonts::compose::preflight(
+            &recipe,
+            &[Source {
+                bytes,
+                font: &font,
+                documents: &[SourceDocument {
+                    path: &font.licenses[0].path,
+                    bytes: NOTICE,
+                }],
+                reserved_font_names: None,
+            }],
+        )
+        .unwrap();
+        assert!(!report.allowed);
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "font_license_unverified")
+        );
+        report.issues
+    };
+    assert_eq!(preflight(&plain), preflight(&timestamped));
 }
 
 // ---------------------------------------------------------------------------
