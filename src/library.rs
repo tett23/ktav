@@ -1128,7 +1128,14 @@ pub(crate) fn visit_system_search(
         filter,
         license_text,
         range,
-        |font, license| visit(system_search_entry(font, license, purpose)),
+        |font, license| {
+            visit(system_search_entry(
+                font,
+                license,
+                purpose,
+                crate::system::is_macos_bundled,
+            ))
+        },
     )
 }
 
@@ -1136,12 +1143,14 @@ fn system_search_entry(
     font: FontInfo,
     license: EmbeddedLicense,
     purpose: FontPurpose,
+    is_macos_bundled: impl FnOnce(&Path) -> bool,
 ) -> FontSearchEntry {
-    let macos_selection = if font.available && crate::system::is_macos_bundled(&font.path) {
-        crate::purpose::macos_search_selection(purpose, license.fs_type)
-    } else {
-        None
-    };
+    let macos_selection =
+        if font.available && purpose != FontPurpose::Compose && is_macos_bundled(&font.path) {
+            crate::purpose::macos_search_selection(purpose, license.fs_type)
+        } else {
+            None
+        };
     let mut entry = FontSearchEntry::new(font, Some(license), Vec::new());
     if let Some(selection) = macos_selection {
         entry.selection = selection;
@@ -1151,6 +1160,59 @@ fn system_search_entry(
             crate::purpose::select(&entry.font, entry.embedded_license.as_ref(), None, purpose);
     }
     entry
+}
+
+#[cfg(test)]
+#[test]
+fn adr0066_i3_only_purposes_that_use_macos_selection_check_bundling() {
+    let font = FontInfo {
+        id: "system-example".into(),
+        origin: Origin::System,
+        family: "Example".into(),
+        style: "Regular".into(),
+        version: None,
+        source: None,
+        source_url: None,
+        path: PathBuf::from("/example/Font.ttf"),
+        face: 0,
+        sha256: String::new(),
+        licenses: Vec::new(),
+        license_kind: None,
+        license_unconfirmed: true,
+        available: true,
+    };
+    let mut license = EmbeddedLicense::from_bytes(&[], 0, false);
+    license.fs_type = crate::EmbeddingFlags::Value(0);
+    let compose = system_search_entry(font.clone(), license.clone(), FontPurpose::Compose, |_| {
+        panic!("compose does not need macOS bundling status")
+    });
+    assert_eq!(compose.selection_basis, None);
+
+    let pdf = system_search_entry(
+        font.clone(),
+        license.clone(),
+        FontPurpose::PdfEmbed { whole_font: false },
+        |path| {
+            assert_eq!(path, font.path);
+            true
+        },
+    );
+    assert_eq!(pdf.selection, FontSelection::Enabled);
+    assert_eq!(pdf.selection_basis, Some(FontSelectionBasis::MacosSla));
+    let whole_pdf = system_search_entry(
+        font,
+        license,
+        FontPurpose::PdfEmbed { whole_font: true },
+        |_| true,
+    );
+    assert_eq!(
+        whole_pdf.selection,
+        FontSelection::Disabled("macos_pdf_subset_required".into())
+    );
+    assert_eq!(
+        whole_pdf.selection_basis,
+        Some(FontSelectionBasis::MacosSla)
+    );
 }
 
 fn reviewed_output_selection(

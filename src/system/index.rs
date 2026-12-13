@@ -63,7 +63,7 @@ impl Stamp {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) struct Entry {
     pub(super) stamp: Stamp,
     pub(super) sha256: String,

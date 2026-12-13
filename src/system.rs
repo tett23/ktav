@@ -137,11 +137,13 @@ fn visit_selected(
         })
         .collect();
     let index_path = index_use.path();
-    let original = index_path.map(index::read);
-    let mut updated = original.clone();
+    let mut updated = index_path.map(index::read);
+    let mut changed = false;
     if let Some(updated) = &mut updated {
         let listed: BTreeSet<_> = paths.keys().map(|path| index::path_key(path)).collect();
+        let previous_len = updated.len();
         updated.retain(|key, _| listed.contains(key));
+        changed = updated.len() != previous_len;
     }
     #[cfg(unix)]
     let mut files = BTreeSet::new();
@@ -153,7 +155,7 @@ fn visit_selected(
             use std::os::unix::fs::MetadataExt;
             if !files.insert((metadata.dev(), metadata.ino())) {
                 if let (Some(updated), Some(key)) = (&mut updated, &key) {
-                    updated.remove(key);
+                    changed |= updated.remove(key).is_some();
                 }
                 continue;
             }
@@ -184,17 +186,18 @@ fn visit_selected(
                         &mut visit,
                     )?;
                     // Recheck before publishing a stamp for the bytes that were read.
-                    if fs::metadata(&path)
+                    let still_matches = fs::metadata(&path)
                         .ok()
                         .and_then(|metadata| index::Stamp::of(&metadata))
-                        .is_some_and(|stamp| entry.matches(&stamp))
-                    {
+                        .is_some_and(|stamp| entry.matches(&stamp));
+                    if !still_matches {
+                        changed |= updated.remove(&key).is_some();
+                    } else if updated.get(&key) != Some(&entry) {
                         updated.insert(key, entry);
-                    } else {
-                        updated.remove(&key);
+                        changed = true;
                     }
                 } else {
-                    updated.remove(&key);
+                    changed |= updated.remove(&key).is_some();
                     visit_unindexed(
                         &path,
                         bytes.as_deref(),
@@ -218,9 +221,7 @@ fn visit_selected(
             break;
         }
     }
-    if let (Some(path), Some(original), Some(updated)) = (index_path, original, updated)
-        && updated != original
-    {
+    if changed && let (Some(path), Some(updated)) = (index_path, updated) {
         // A read-only cache must not change the result.
         let _ = index::write(path, updated);
     }
@@ -774,6 +775,100 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn adr0066_i1_cached_search_preserves_order_selection_and_ranges() {
+        let temp = crate::tempfile::tempdir().unwrap();
+        let cache = temp.path().join("cache.json");
+        let first = temp.path().join("a.ttf");
+        let second = temp.path().join("b.ttf");
+        fs::write(&first, font_bytes(&[(1, "First")])).unwrap();
+        fs::write(&second, font_bytes(&[(1, "Second")])).unwrap();
+        let paths = [second, first];
+        let query = SearchQuery::new(None, Some(Origin::System));
+
+        for purpose in [
+            crate::FontPurpose::Project,
+            crate::FontPurpose::Compose,
+            crate::FontPurpose::PdfEmbed { whole_font: false },
+        ] {
+            let expected = indexed_rows(&paths, None, &query, true, purpose, 0..2);
+            assert_eq!(expected[0].font.family, "First");
+            assert_eq!(expected[1].font.family, "Second");
+            for range in [0..2, 1..2] {
+                let actual =
+                    indexed_rows(&paths, Some(&cache), &query, true, purpose, range.clone());
+                assert_eq!(
+                    serde_json::to_vec(&actual).unwrap(),
+                    serde_json::to_vec(&expected[range]).unwrap()
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0066_i2_publish_only_a_successful_search_with_changed_entries() {
+        use std::os::unix::fs::MetadataExt;
+
+        let temp = crate::tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let cache = root.join("cache.json");
+        let first = root.join("a.ttf");
+        let second = root.join("b.ttf");
+        let third = root.join("c.ttf");
+        let paths = [first.clone(), second.clone()];
+        let query = SearchQuery::new(None, Some(Origin::System));
+        let run =
+            |paths: &[PathBuf],
+             choice,
+             range,
+             visit: &mut dyn FnMut(FontInfo, EmbeddedLicense) -> Result<()>| {
+                visit_fonts(paths.to_vec(), choice, &query, false, range, visit)
+            };
+        fs::write(&first, font_bytes(&[(1, "First")])).unwrap();
+        fs::write(&second, font_bytes(&[(1, "Second")])).unwrap();
+        run(&paths, IndexUse::Reuse(&cache), 0..2, &mut |_, _| Ok(())).unwrap();
+        let snapshot = || {
+            let metadata = fs::metadata(&cache).unwrap();
+            (
+                fs::read(&cache).unwrap(),
+                metadata.ino(),
+                metadata.modified().unwrap(),
+            )
+        };
+        let before = snapshot();
+        run(&paths, IndexUse::Refresh(&cache), 0..1, &mut |_, _| Ok(())).unwrap();
+        assert_eq!(snapshot(), before);
+
+        fs::write(&first, font_bytes(&[(1, "Updated First")])).unwrap();
+        let error = run(&paths, IndexUse::Refresh(&cache), 0..2, &mut |font, _| {
+            if font.family == "Second" {
+                return Err(Error::new(
+                    "test_stop",
+                    "Stop after changing the previous entry",
+                ));
+            }
+            assert_eq!(font.family, "Updated First");
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.code, "test_stop");
+        assert_eq!(snapshot(), before);
+
+        fs::write(&third, font_bytes(&[(1, "Third")])).unwrap();
+        let paths = [first.clone(), third.clone()];
+        run(&paths, IndexUse::Refresh(&cache), 0..2, &mut |_, _| Ok(())).unwrap();
+        let entries = index::read(&cache);
+        assert_eq!(entries.len(), 2);
+        assert!(!entries.contains_key(&index::path_key(&second)));
+        assert_eq!(
+            entries[&index::path_key(&first)].faces[0].labels[0].as_deref(),
+            Some("Updated First")
+        );
+        assert!(entries.contains_key(&index::path_key(&third)));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn adr0041_i1_cached_and_uncached_rows_are_byte_identical() {
         use crate::FontPurpose;
 
@@ -1010,7 +1105,8 @@ mod tests {
         assert!(has(&removed));
 
         let second_key = index::path_key(&second);
-        let old_second = contents()[&second_key].clone();
+        let old_entries = contents();
+        let old_second = &old_entries[&second_key];
         font(&first, "New First");
         font(&second, "New Second");
         font(&added, "Added");
@@ -1027,7 +1123,7 @@ mod tests {
             absent.clone(),
         ];
         assert_eq!(run(&paths, 0..1)[0].font.family, "New First");
-        assert_eq!(contents()[&second_key], old_second);
+        assert_eq!(&contents()[&second_key], old_second);
         assert!(!has(&removed));
         assert_eq!(run(&paths, 0..usize::MAX)[1].font.family, "New Second");
         assert!(has(&added));
@@ -1147,7 +1243,7 @@ mod tests {
         let second_key = index::path_key(&second);
         entries.get_mut(&first_key).unwrap().faces[0].labels[0] = Some("Stale First".into());
         entries.get_mut(&second_key).unwrap().faces[0].labels[0] = Some("Stale Second".into());
-        let second_before = entries[&second_key].clone();
+        let second_before = serde_json::to_vec(&entries[&second_key]).unwrap();
         index::write(&cache, entries).unwrap();
         assert!(run(IndexUse::Reuse(&cache), &find_current, 0..1).is_empty());
 
@@ -1161,7 +1257,10 @@ mod tests {
             entries[&first_key].faces[0].labels[0].as_deref(),
             Some("Current Family")
         );
-        assert_eq!(entries[&second_key], second_before);
+        assert_eq!(
+            serde_json::to_vec(&entries[&second_key]).unwrap(),
+            second_before
+        );
         assert_eq!(
             run(IndexUse::Reuse(&cache), &find_current, 0..1)[0]
                 .font
