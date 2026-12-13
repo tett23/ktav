@@ -153,14 +153,14 @@ pub(super) fn recheck<F: FnMut(&Request<'_>) -> AssetResponse>(
 }
 
 /// An entry whose list record names a redistributable, versioned SIL ZIP.
-struct Candidate<'a> {
+pub(super) struct Candidate<'a> {
     url: &'a str,
     version: &'a str,
     root: Option<&'a str>,
     fonts: Vec<&'a str>,
 }
 
-fn candidate(entry: &Value) -> std::result::Result<Candidate<'_>, String> {
+pub(super) fn candidate(entry: &Value) -> std::result::Result<Candidate<'_>, String> {
     if entry["distributable"].as_bool() != Some(true) || entry["license"].as_str() != Some("OFL") {
         return Err("Not marked redistributable under the OFL".into());
     }
@@ -373,7 +373,7 @@ fn other_license<'a>(names: &'a [String], license: &str, font: &str) -> Option<&
 }
 
 /// Checks that an `OFL.txt` has a copyright notice before the full OFL 1.1 text.
-fn check_ofl(bytes: &[u8]) -> std::result::Result<(), &'static str> {
+pub(super) fn check_ofl(bytes: &[u8]) -> std::result::Result<(), &'static str> {
     const HEADER: &str = "SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007";
     let text = std::str::from_utf8(bytes).map_err(|_| "Not UTF-8 text")?;
     let lines: Vec<&str> = text.trim_start_matches('\u{feff}').lines().collect();

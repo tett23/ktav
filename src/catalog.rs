@@ -20,7 +20,7 @@ use std::{
 #[cfg(not(target_os = "wasi"))]
 mod multipart;
 #[cfg(not(target_os = "wasi"))]
-mod sync;
+pub(crate) mod sync;
 #[cfg(not(target_os = "wasi"))]
 pub use sync::{Publisher, sync, sync_all, sync_inventory};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -106,7 +106,7 @@ struct Asset {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-struct Index {
+pub(crate) struct Index {
     schema: u32,
     version: String,
     fonts: Vec<FontInfo>,
@@ -948,7 +948,7 @@ fn load_archive_index(archive: &mut ZipArchive<impl Read + Seek>) -> Result<(Vec
 
 #[cfg(not(target_os = "wasi"))]
 /// Checks an index without its archive for the expected version (ADR 0014).
-fn parse_index(bytes: &[u8], version: &str) -> Result<Index> {
+pub(crate) fn parse_index(bytes: &[u8], version: &str) -> Result<Index> {
     let index = check_index(bytes)?;
     check_index_version(&index, version)?;
     Ok(index)

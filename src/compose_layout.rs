@@ -7,7 +7,7 @@
 //! `GSUB` lookups of its face in the same way.
 
 mod edit;
-mod gsub;
+pub(crate) mod gsub;
 mod marks;
 #[cfg(test)]
 mod tests;

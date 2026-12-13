@@ -263,6 +263,18 @@ Run `cargo build --workspace --locked --all-targets` to build the CLI and librar
 Run `cargo +stable clippy --workspace --locked --all-targets -- -D warnings` before opening a pull request; CI fails on any clippy warning.
 GitHub Actions runs `adr` for every pull request. Changes limited to documentation need only that job. Changes to Rust code, CI configuration, and test inputs such as `LICENSE` also run `rust`.
 
+The regular Rust tests pass the seeds from `fuzz/seeds/` and any fixtures in `fuzz/regressions/` through the local parsers.
+To run a parser with libFuzzer, install the pinned nightly Rust and cargo-fuzz, then pass a target name and a duration in seconds.
+
+```sh
+nightly=$(cat fuzz/nightly.txt)
+rustup toolchain install "$nightly" --profile minimal
+cargo +"$nightly" install cargo-fuzz --version 0.13.2 --locked
+sh fuzz/run.sh roundtrip 60
+```
+
+The target names match the files in `fuzz/fuzz_targets/`.
+
 Install [adr-guard v0.14.0](https://github.com/tett23/adr-guard/releases/tag/v0.14.0) and enable the repository's Git hooks after cloning.
 
 ```sh

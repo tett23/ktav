@@ -1,0 +1,92 @@
+[package]
+name = "ktav-fonts-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+ktav-fonts = { path = ".." }
+libfuzzer-sys = "0.4.13"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "zip"
+path = "fuzz_targets/zip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tar"
+path = "fuzz_targets/tar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deb"
+path = "fuzz_targets/deb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "catalog_index"
+path = "fuzz_targets/catalog_index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "debian_text"
+path = "fuzz_targets/debian_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "upstream_record"
+path = "fuzz_targets/upstream_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "license"
+path = "fuzz_targets/license.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest"
+path = "fuzz_targets/manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "edit_tables"
+path = "fuzz_targets/edit_tables.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compose_tables"
+path = "fuzz_targets/compose_tables.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "roundtrip"
+path = "fuzz_targets/roundtrip.rs"
+test = false
+doc = false
+bench = false

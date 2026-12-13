@@ -525,7 +525,7 @@ fn read_lookup(lookup: &LayoutLookup<'_>, index: u16) -> Result<SourceLookup> {
 /// Rejects a null or unreadable Coverage or ClassDef offset in a
 /// context (format 1 and 2) or chained context (format 1 and 2) subtable.
 /// sofel reads those as empty tables; ktav keeps them errors (ADR 0040 I3).
-fn check_context_offsets(kind: u16, data: &[u8]) -> std::result::Result<(), ReadError> {
+pub(crate) fn check_context_offsets(kind: u16, data: &[u8]) -> std::result::Result<(), ReadError> {
     let fields: &[(usize, bool)] = match (kind, format_of(data)) {
         (gsub::CONTEXT | gsub::CHAIN_CONTEXT, 1) => &[(2, true)],
         (gsub::CONTEXT, 2) => &[(2, true), (4, false)],

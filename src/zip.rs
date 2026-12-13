@@ -162,6 +162,13 @@ fn u64_at(bytes: &[u8], offset: usize) -> u64 {
 }
 
 fn read_at(reader: &mut (impl Read + Seek), position: u64, length: usize) -> ZipResult<Vec<u8>> {
+    let end = reader.seek(SeekFrom::End(0))?;
+    if end
+        .checked_sub(position)
+        .is_none_or(|available| (length as u64) > available)
+    {
+        return Err(ZipError::InvalidArchive("read exceeds archive length"));
+    }
     reader.seek(SeekFrom::Start(position))?;
     let mut bytes = vec![0; length];
     reader.read_exact(&mut bytes)?;
@@ -697,5 +704,20 @@ impl<W: Write + Seek> Write for ZipWriter<W> {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod adr0052 {
+    use super::*;
+
+    #[test]
+    fn adr0052_i6_read_at_rejects_a_length_one_past_the_available_bytes() {
+        let mut input = Cursor::new(b"abc");
+        assert_eq!(read_at(&mut input, 1, 2).unwrap(), b"bc");
+        assert!(matches!(
+            read_at(&mut input, 1, 3),
+            Err(ZipError::InvalidArchive(_))
+        ));
     }
 }

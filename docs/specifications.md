@@ -1146,3 +1146,8 @@ Rust の検査が必要な場合は、`adr` が成功した後に `rust` で整�
 
 通常 CI の `main` への push と、配布 CI の配布条件を満たすタグの push または `main` での手動実行で、合計が予算を超えたら GitHub Issue に記録する。通常 CI と配布 CI は別の Issue で追跡する。超過の悪化、回復、回復後の再超過は、開いている Issue にコメントする。
 [ADR 0030](adr/0030-report-ci-budget-violations-in-github-issues.md)
+
+通常 CI の Rust テストは、`fuzz/seeds/` と `fuzz/regressions/` にある入力を対象ごとの ktav のパーサーに通す。
+定期ワークフローは、月曜と木曜のスケジュールと手動実行で、固定した nightly の libFuzzer を使って各対象を 600 秒テストする。
+各対象のジョブは 30 分で打ち切り、正常に終えた実行のコーパスを次の実行に引き継ぐ。
+[ADR 0052](adr/0052-fuzz-ktav-input-parsers.md)

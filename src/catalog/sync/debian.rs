@@ -258,9 +258,7 @@ fn package(deb: &Deb, blob: &Blob) -> std::result::Result<Package, String> {
 }
 
 /// The `data.tar` member of an `ar` archive, decompressed as a stream.
-fn data_member<'a>(
-    input: &'a mut &std::fs::File,
-) -> std::result::Result<Box<dyn Read + 'a>, String> {
+fn data_member<'a>(input: &'a mut impl Read) -> std::result::Result<Box<dyn Read + 'a>, String> {
     let mut magic = [0; 8];
     input
         .read_exact(&mut magic)
@@ -438,6 +436,24 @@ fn valid_timestamp(value: &str) -> bool {
             15 => byte == b'Z',
             _ => byte.is_ascii_digit(),
         })
+}
+
+pub(crate) fn fuzz_member(mut data: &[u8]) {
+    if let Ok(member) = data_member(&mut data) {
+        crate::tar::Archive::new(member).files().for_each(drop);
+    }
+}
+
+pub(crate) fn fuzz_text(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    let _ = copyright_kind(&text);
+    let _ = timestamp(&text);
+    for paragraph in paragraphs(&text) {
+        let _ = field(&paragraph, "License");
+        if let Some(date) = field(&paragraph, "Date") {
+            let _ = timestamp(date);
+        }
+    }
 }
 
 #[cfg(test)]
