@@ -495,7 +495,7 @@ fn value_size(format: u16) -> usize {
 
 type Point = (i16, i16);
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 struct Value {
     /// The bits of XPlacement, YPlacement, XAdvance and YAdvance.
     format: u16,
@@ -503,6 +503,20 @@ struct Value {
     values: [i16; 4],
     /// Outer and inner VariationIndex of each field, when requested by a reader.
     variations: [Option<(u16, u16)>; 4],
+}
+
+impl std::fmt::Debug for Value {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = formatter.debug_struct("Value");
+        debug
+            .field("format", &self.format)
+            .field("values", &self.values);
+        // The legacy layout readback compares the fields of a static value.
+        if self.variations.iter().any(Option::is_some) {
+            debug.field("variations", &self.variations);
+        }
+        debug.finish()
+    }
 }
 
 /// Glyphs of one position of a contextual rule.

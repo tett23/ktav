@@ -52,12 +52,14 @@ pub(crate) fn cff_path(
         .head()
         .map_err(|error| draw_error(id, error))?
         .units_per_em();
-    let cff = if let Some(data) = font.table_data(b"CFF2") {
+    let cff = if font.has(b"CFF ") {
+        font.cff(em).map_err(|error| draw_error(id, error))?.0
+    } else if let Some(data) = font.table_data(b"CFF2") {
         let axes = font.fvar().ok().map(|fvar| fvar.axes().count() as u16);
         sofel_font::Cff::from_table(data, sofel::cff::Version::Cff2, em, axes)
             .map_err(|error| draw_error(id, format!("{error:?}")))?
     } else {
-        font.cff(em).map_err(|error| draw_error(id, error))?.0
+        return Err(draw_error(id, "missing CFF outlines"));
     };
     let glyph = sofel::GlyphId(id.to_u32());
     let subfont = cff
