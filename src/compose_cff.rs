@@ -27,77 +27,7 @@ pub(crate) enum Segment {
 /// TrueType components and implied on-curve points before this conversion.
 pub(crate) fn outline(font: &FontRef<'_>, id: GlyphId, transform: Transform) -> Result<CffGlyph> {
     if font.has(b"CFF ") {
-        let em = font
-            .head()
-            .map_err(|error| draw_error(id, error))?
-            .units_per_em();
-        let cff = font.cff(em).map_err(|error| draw_error(id, error))?.0;
-        let glyph = sofel::GlyphId(id.to_u32());
-        let subfont = cff
-            .subfont(glyph)
-            .ok_or_else(|| draw_error(id, "missing CFF FDSelect entry"))?;
-        let [xx, yx, xy, yy, dx, dy, scale] = font_matrix(
-            &cff,
-            subfont.fd,
-            (
-                subfont.matrix.m,
-                subfont.matrix.offset,
-                subfont.matrix.units_per_em,
-            ),
-            em,
-        );
-        let data = cff
-            .char_strings()
-            .ft_element(id.to_u32())
-            .ok_or_else(|| draw_error(id, "missing CFF charstring"))?;
-        let (global_subrs, global_subrs_sorted) = cff.global_subrs();
-        let top = cff.top_dict();
-        let private = &subfont.private;
-        let blend = cff.default_blend();
-        // The fields of sofel-outline's `cff.rs`, with `scale` 0x10000 so that
-        // the points are 16.16 font units (ADR 0040).
-        let context = Context {
-            version: cff.version(),
-            char_strings: cff.char_strings(),
-            charset: cff.charset(),
-            global_subrs,
-            global_subrs_sorted,
-            local_subrs: subfont.local_subrs,
-            local_subrs_sorted: cff.local_subrs_sorted(subfont.fd),
-            charstring_type: top.charstring_type,
-            default_width_x: private.default_width_x,
-            nominal_width_x: private.nominal_width_x,
-            max_stack: top.maxstack,
-            has_variations: cff
-                .variation_store()
-                .is_some_and(|store| store.data_count() != 0),
-            vsindex: private.vsindex,
-            blend: &blend,
-            random_seed: sofel::cff::ft::low32(private.initial_random_seed.cast_unsigned()),
-            scale: 0x10000,
-        };
-        let mut path = CffPath::default();
-        decode(data, &context, &mut Work::default(), &mut path)
-            .map_err(|error| draw_error(id, format!("{error:?}")))?;
-        let point = |(x, y): (i32, i32)| -> [f64; 2] {
-            let (x, y) = (f64::from(x) / 65536.0, f64::from(y) / 65536.0);
-            transform
-                .point(
-                    (xx * x + xy * y + dx) * scale,
-                    (yx * x + yy * y + dy) * scale,
-                )
-                .into()
-        };
-        return cff_glyph(
-            path.finish()
-                .into_iter()
-                .map(|segment| match segment {
-                    RawSegment::Move(to) => Segment::Move(point(to)),
-                    RawSegment::Line(to) => Segment::Line(point(to)),
-                    RawSegment::Cubic(points) => Segment::Cubic(points.map(point)),
-                })
-                .collect(),
-        );
+        return cff_glyph(cff_path(font, id, transform)?);
     }
     let mut outline = TrueTypeOutline::default();
     // FreeType moves the outline by the first phantom point, so that the
@@ -110,6 +40,90 @@ pub(crate) fn outline(font: &FontRef<'_>, id: GlyphId, transform: Transform) -> 
     }
     let path = truetype_path(&outline).ok_or_else(|| draw_error(id, "malformed outline"))?;
     to_cubic_path(path, |x, y| transform.point(x, y).into())
+}
+
+/// Reads the original cubic control points without writing a charstring.
+pub(crate) fn cff_path(
+    font: &FontRef<'_>,
+    id: GlyphId,
+    transform: Transform,
+) -> Result<Vec<Segment>> {
+    let em = font
+        .head()
+        .map_err(|error| draw_error(id, error))?
+        .units_per_em();
+    let cff = if let Some(data) = font.table_data(b"CFF2") {
+        let axes = font.fvar().ok().map(|fvar| fvar.axes().count() as u16);
+        sofel_font::Cff::from_table(data, sofel::cff::Version::Cff2, em, axes)
+            .map_err(|error| draw_error(id, format!("{error:?}")))?
+    } else {
+        font.cff(em).map_err(|error| draw_error(id, error))?.0
+    };
+    let glyph = sofel::GlyphId(id.to_u32());
+    let subfont = cff
+        .subfont(glyph)
+        .ok_or_else(|| draw_error(id, "missing CFF FDSelect entry"))?;
+    let [xx, yx, xy, yy, dx, dy, scale] = font_matrix(
+        &cff,
+        subfont.fd,
+        (
+            subfont.matrix.m,
+            subfont.matrix.offset,
+            subfont.matrix.units_per_em,
+        ),
+        em,
+    );
+    let data = cff
+        .char_strings()
+        .ft_element(id.to_u32())
+        .ok_or_else(|| draw_error(id, "missing CFF charstring"))?;
+    let (global_subrs, global_subrs_sorted) = cff.global_subrs();
+    let top = cff.top_dict();
+    let private = &subfont.private;
+    let blend = cff.default_blend();
+    // The fields of sofel-outline's `cff.rs`, with `scale` 0x10000 so that
+    // the points are 16.16 font units (ADR 0040).
+    let context = Context {
+        version: cff.version(),
+        char_strings: cff.char_strings(),
+        charset: cff.charset(),
+        global_subrs,
+        global_subrs_sorted,
+        local_subrs: subfont.local_subrs,
+        local_subrs_sorted: cff.local_subrs_sorted(subfont.fd),
+        charstring_type: top.charstring_type,
+        default_width_x: private.default_width_x,
+        nominal_width_x: private.nominal_width_x,
+        max_stack: top.maxstack,
+        has_variations: cff
+            .variation_store()
+            .is_some_and(|store| store.data_count() != 0),
+        vsindex: private.vsindex,
+        blend: &blend,
+        random_seed: sofel::cff::ft::low32(private.initial_random_seed.cast_unsigned()),
+        scale: 0x10000,
+    };
+    let mut path = CffPath::default();
+    decode(data, &context, &mut Work::default(), &mut path)
+        .map_err(|error| draw_error(id, format!("{error:?}")))?;
+    let point = |(x, y): (i32, i32)| -> [f64; 2] {
+        let (x, y) = (f64::from(x) / 65536.0, f64::from(y) / 65536.0);
+        transform
+            .point(
+                (xx * x + xy * y + dx) * scale,
+                (yx * x + yy * y + dy) * scale,
+            )
+            .into()
+    };
+    Ok(path
+        .finish()
+        .into_iter()
+        .map(|segment| match segment {
+            RawSegment::Move(to) => Segment::Move(point(to)),
+            RawSegment::Line(to) => Segment::Line(point(to)),
+            RawSegment::Cubic(points) => Segment::Cubic(points.map(point)),
+        })
+        .collect())
 }
 
 /// The FontMatrix of the glyph's subfont as factors on 16.16 font units:

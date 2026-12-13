@@ -217,6 +217,8 @@ ktav checks the license as it does for a composite font, refuses a family that u
 The command creates a new directory containing `font.ttf` or `font.otf`, `edit.json` with the manifest and the SHA-256 of every input and of the font, and `notices/` with the source's license.
 Rust clients can call `glyphs::edit::EditManifest::from_path` and `Library::edit_font`. See the [edit rules](docs/adr/0047-edit-glyphs-of-existing-fonts.md).
 
+Editing clients can call `Library::inspect_font_for_batch` to read the original glyphs, metrics, and kerning. Pass a version-one `glyphs::batch::Batch` to `Library::edit_font_batch` to apply an ordered edit list to that exact font and face. ktav validates the full list and writes the result and provenance together. [ADR 0055](docs/adr/0055-batch-font-edits.md)
+
 ## Inspect font files
 
 The `ktav font` commands examine one font file: its metadata, its validation findings, how it shapes text, and how it renders.

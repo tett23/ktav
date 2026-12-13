@@ -389,14 +389,36 @@ impl Library {
     /// family before export (ADR 0047).
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn edit_preflight(&self, edit: &EditManifest) -> Result<PreflightReport> {
-        self.with_edit_source(edit, |source| crate::glyphs::edit::preflight(edit, source))
+        self.with_edit_source(&edit.source, |source| {
+            crate::glyphs::edit::preflight(edit, source)
+        })
     }
 
     /// Edits the glyphs of a managed font into a newly published directory
     /// (ADR 0047).
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn edit_font(&self, edit: &EditManifest, to: &Path) -> Result<Edit> {
-        self.with_edit_source(edit, |source| crate::glyphs::edit::edit(edit, source, to))
+        self.with_edit_source(&edit.source, |source| {
+            crate::glyphs::edit::edit(edit, source, to)
+        })
+    }
+
+    /// Reads a font edition for the batch editing API (ADR 0055).
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    pub fn inspect_font_for_batch(&self, id: &str) -> Result<crate::glyphs::batch::FontView> {
+        let target = self.probe_target(id)?;
+        crate::glyphs::batch::inspect(&target.bytes, target.face.unwrap_or(0))
+    }
+
+    /// Applies a batch to a managed font edition (ADR 0055).
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    pub fn edit_font_batch(
+        &self,
+        id: &str,
+        batch: &crate::glyphs::batch::Batch,
+        to: &Path,
+    ) -> Result<Edit> {
+        self.with_edit_source(id, |source| crate::glyphs::batch::edit(batch, source, to))
     }
 
     /// The managed edition of the source of an edit. An ID that the
@@ -405,10 +427,9 @@ impl Library {
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn with_edit_source<T>(
         &self,
-        edit: &EditManifest,
+        id: &str,
         apply: impl FnOnce(&Source<'_>) -> Result<T>,
     ) -> Result<T> {
-        let id = edit.source.as_str();
         let catalog = Catalog::open(&self.state_dir)?;
         let owned = self.composition_source(&catalog, id).map_err(|error| {
             if matches!(

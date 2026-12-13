@@ -3,6 +3,7 @@
 //!
 //! Builds CFF or TrueType outlines and records the inputs in build.json.
 
+pub mod batch;
 mod color;
 mod dyadic;
 pub mod edit;

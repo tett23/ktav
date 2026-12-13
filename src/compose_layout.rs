@@ -6,6 +6,7 @@
 //! When the faces carry `GSUB` features (ADR 0035), each region gets the
 //! `GSUB` lookups of its face in the same way.
 
+pub(crate) mod batch;
 mod edit;
 mod gsub;
 mod marks;
@@ -296,11 +297,16 @@ fn unsupported(message: impl Into<String>) -> Error {
 struct Reader<'a> {
     data: &'a [u8],
     name: &'static str,
+    allow_variations: bool,
 }
 
 impl<'a> Reader<'a> {
     fn of(font: &FontRef<'a>, tag: &'static [u8; 4], name: &'static str) -> Option<Self> {
-        font.table_data(tag).map(|data| Self { data, name })
+        font.table_data(tag).map(|data| Self {
+            data,
+            name,
+            allow_variations: false,
+        })
     }
 
     fn malformed(&self) -> Error {
@@ -416,10 +422,12 @@ impl<'a> Reader<'a> {
     /// Refuses a VariationIndex in place of a Device table.
     fn device(&self, at: Option<usize>) -> Result<()> {
         match at {
-            Some(at) if self.u16(at + 4)? == 0x8000 => Err(unsupported(format!(
-                "The {} table has a VariationIndex; variable fonts are out of scope.",
-                self.name
-            ))),
+            Some(at) if !self.allow_variations && self.u16(at + 4)? == 0x8000 => {
+                Err(unsupported(format!(
+                    "The {} table has a VariationIndex; variable fonts are out of scope.",
+                    self.name
+                )))
+            }
             _ => Ok(()),
         }
     }
@@ -456,9 +464,17 @@ impl<'a> Reader<'a> {
                 cursor += 2;
             }
         }
-        for bit in [0x10u16, 0x20, 0x40, 0x80] {
+        let mut variations = [None; 4];
+        for (index, bit) in [0x10u16, 0x20, 0x40, 0x80].into_iter().enumerate() {
             if format & bit != 0 {
-                self.device(self.offset(parent, cursor)?)?;
+                let device = self.offset(parent, cursor)?;
+                self.device(device)?;
+                if let Some(at) = device
+                    && self.allow_variations
+                    && self.u16(at + 4)? == 0x8000
+                {
+                    variations[index] = Some((self.u16(at)?, self.u16(at + 2)?));
+                }
                 cursor += 2;
             }
         }
@@ -466,6 +482,7 @@ impl<'a> Reader<'a> {
             Value {
                 format: format & 0x0F,
                 values,
+                variations,
             },
             cursor - at,
         ))
@@ -484,6 +501,8 @@ struct Value {
     format: u16,
     /// XPlacement, YPlacement, XAdvance, YAdvance.
     values: [i16; 4],
+    /// Outer and inner VariationIndex of each field, when requested by a reader.
+    variations: [Option<(u16, u16)>; 4],
 }
 
 /// Glyphs of one position of a contextual rule.
@@ -619,17 +638,26 @@ fn read_gpos(font: &FontRef<'_>) -> Result<Option<SourceLayout>> {
 }
 
 fn read_layout(font: &FontRef<'_>, table: Table) -> Result<Option<SourceLayout>> {
+    read_layout_mode(font, table, false)
+}
+
+fn read_layout_mode(
+    font: &FontRef<'_>,
+    table: Table,
+    allow_variations: bool,
+) -> Result<Option<SourceLayout>> {
     let name = table.name();
-    let Some(r) = Reader::of(font, table.tag(), name) else {
+    let Some(mut r) = Reader::of(font, table.tag(), name) else {
         return Ok(None);
     };
+    r.allow_variations = allow_variations;
     let (major, minor) = (r.u16(0)?, r.u16(2)?);
     if major != 1 || minor > 1 {
         return Err(unsupported(format!(
             "{name} version {major}.{minor} is not supported."
         )));
     }
-    if minor == 1 && r.u32(10)? != 0 {
+    if minor == 1 && r.u32(10)? != 0 && !allow_variations {
         return Err(unsupported(format!(
             "{name} has FeatureVariations; variable fonts are out of scope."
         )));
