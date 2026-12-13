@@ -389,6 +389,10 @@ macOS 同梱フォントの PDF 埋め込みでは、`check_licenses_for` と同
 OS フォントと取り込んだフォントでは、埋め込みライセンスを元のフェイスから確かめる。私用契約が付いた取り込みには確認事項を返す。元ファイルが選んだ版と一致するか、書き出し前に照合する。[ADR 0018](adr/0018-read-embedded-licenses-for-system-and-imported-fonts.md)
 [ADR 0011](adr/0011-compose-font-files.md)
 
+管理下のフォントの合成は、取得時に検証したフォントと文書のバイト列を合成前検査と書き出しに使う。
+公開 API に `Source` を直接渡した場合は、渡されたフォントと文書を照合する。
+[ADR 0065](adr/0065-reuse-verified-composition-inputs.md)
+
 macOS と Linux の `ktav compose RECIPE --to DIR` は `Library::compose` を呼び、CFF を含む場合は OTF、含まない場合は TTF を生成する。
 字形、送り幅、サイドベアリングは漢字書体の units per em に換算する。中央基準の指定では換算後の元の送り幅を保つ。
 一つの書体を既定値で丸ごと使う構成では、字形番号とレイアウトを保持する。

@@ -132,6 +132,8 @@ The command creates a new directory containing `font.ttf` or `font.otf`, `compos
 It reports the affected source or character if a license, character assignment, or layout feature cannot be preserved.
 Rust clients can call `Library::compose_preflight` for the license report and `Library::compose` for the same export as the CLI.
 
+Managed composition reuses the verified source bytes through export. Each new composition opens and verifies its inputs. [Composition verification](docs/adr/0065-reuse-verified-composition-inputs.md)
+
 The composer accepts fonts with a valid FontForge `FFTM` timestamp table.
 It drops the table from the composite font and records the digest of the original source in `composition.json`.
 The source still needs verified composition rights. See [FontForge timestamps](docs/adr/0058-accept-fontforge-timestamps-in-composition.md).

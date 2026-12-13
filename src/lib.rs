@@ -61,8 +61,36 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(test)]
+pub(crate) mod sha256_test_observer {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static INPUTS: RefCell<Vec<(Vec<u8>, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn observe(bytes: &[u8]) {
+        INPUTS.with_borrow_mut(|inputs| {
+            for (input, count) in inputs {
+                *count += usize::from(input == bytes);
+            }
+        });
+    }
+
+    pub(crate) fn count<T>(inputs: &[&[u8]], run: impl FnOnce() -> T) -> (T, Vec<usize>) {
+        INPUTS.with_borrow_mut(|tracked| {
+            *tracked = inputs.iter().map(|input| (input.to_vec(), 0)).collect();
+        });
+        let output = run();
+        let counts = INPUTS.with_borrow_mut(|tracked| tracked.drain(..).map(|(_, n)| n).collect());
+        (output, counts)
+    }
+}
+
 /// Returns a lowercase hexadecimal SHA-256 digest.
 pub fn sha256(bytes: &[u8]) -> String {
+    #[cfg(test)]
+    sha256_test_observer::observe(bytes);
     sha256::hex(sha256::digest(bytes))
 }
 

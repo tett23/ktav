@@ -424,15 +424,24 @@ impl Library {
 
     /// Checks the exact managed editions and their public documents before export.
     pub fn compose_preflight(&self, recipe: &Recipe) -> Result<PreflightReport> {
-        self.with_composition_sources(recipe, |sources| managed_preflight(recipe, sources))
+        self.with_composition_sources(recipe, |input| {
+            let (_, sources, mut report) = compose::prepare_managed(input).into_parts();
+            for issue in &mut report.issues {
+                describe_managed_issue(issue, sources);
+            }
+            Ok(report)
+        })
     }
 
     /// Composes the fixed editions in a recipe into a newly published directory.
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn compose(&self, recipe: &Recipe, to: &Path) -> Result<Export> {
-        self.with_composition_sources(recipe, |sources| {
-            let report = managed_preflight(recipe, sources)?;
-            if let Some(issue) = report.issues.first() {
+        self.with_composition_sources(recipe, |input| {
+            let sources = input.sources();
+            let checked = compose::prepare_managed(input);
+            if let Some(issue) = checked.report().issues.first() {
+                let mut issue = issue.clone();
+                describe_managed_issue(&mut issue, sources);
                 let error = Error::new(issue.code, &issue.message);
                 return Err(
                     if let Some(source) = issue
@@ -447,7 +456,7 @@ impl Library {
                 );
             }
             let assignments = compose_ttf::allocate(recipe, sources)?;
-            compose_ttf::export(recipe, sources, &assignments, to)
+            compose_ttf::export_managed(checked, &assignments, to)
         })
     }
 
@@ -529,7 +538,7 @@ impl Library {
     fn with_composition_sources<T>(
         &self,
         recipe: &Recipe,
-        apply: impl FnOnce(&[Source<'_>]) -> Result<T>,
+        apply: impl FnOnce(ManagedComposition<'_>) -> Result<T>,
     ) -> Result<T> {
         recipe.validate()?;
         let catalog = Catalog::open(&self.state_dir)?;
@@ -558,7 +567,10 @@ impl Library {
                 reserved_font_names: source.reserved_font_names.as_deref(),
             })
             .collect();
-        apply(&sources)
+        apply(ManagedComposition {
+            recipe,
+            sources: &sources,
+        })
     }
 
     fn composition_source(&self, catalog: &Catalog, id: &str) -> Result<PreparedFont> {
@@ -1381,6 +1393,8 @@ fn embedded_source(mut font: FontInfo, bytes: Vec<u8>, embedded: &EmbeddedLicens
 }
 
 fn catalog_source(catalog: &Catalog, font: &FontInfo) -> Result<PreparedFont> {
+    // The index ties the edition and document digests to their assets.
+    // Catalog::bytes verifies each extracted member against that asset.
     let bytes = catalog
         .bytes(&font.path)
         .map_err(|error| edition_error(font, error))?;
@@ -1413,31 +1427,43 @@ fn catalog_source(catalog: &Catalog, font: &FontInfo) -> Result<PreparedFont> {
     })
 }
 
-fn managed_preflight(recipe: &Recipe, sources: &[Source<'_>]) -> Result<PreflightReport> {
-    let mut report = compose::preflight(recipe, sources)?;
-    for issue in &mut report.issues {
-        if issue.code == "font_license_unverified"
-            && let Some(source) = sources
-                .iter()
-                .find(|source| issue.font_id.as_deref() == Some(&source.font.id))
+/// Validated recipe and verified edition bytes from one management operation.
+pub(crate) struct ManagedComposition<'a> {
+    recipe: &'a Recipe,
+    sources: &'a [Source<'a>],
+}
+
+impl<'a> ManagedComposition<'a> {
+    pub(crate) fn recipe(&self) -> &'a Recipe {
+        self.recipe
+    }
+
+    pub(crate) fn sources(&self) -> &'a [Source<'a>] {
+        self.sources
+    }
+}
+
+fn describe_managed_issue(issue: &mut compose::Issue, sources: &[Source<'_>]) {
+    if issue.code == "font_license_unverified"
+        && let Some(source) = sources
+            .iter()
+            .find(|source| issue.font_id.as_deref() == Some(&source.font.id))
+    {
+        if source
+            .font
+            .licenses
+            .iter()
+            .any(|doc| doc.role == DocumentRole::Private)
         {
-            if source
-                .font
-                .licenses
-                .iter()
-                .any(|doc| doc.role == DocumentRole::Private)
-            {
-                issue.message =
-                    "The edition has private license terms that require review before export."
-                        .to_owned();
-            } else if source.font.origin == Origin::Import {
-                issue.message =
-                    "The imported font does not have verified embedded terms for composition."
-                        .to_owned();
-            }
+            issue.message =
+                "The edition has private license terms that require review before export."
+                    .to_owned();
+        } else if source.font.origin == Origin::Import {
+            issue.message =
+                "The imported font does not have verified embedded terms for composition."
+                    .to_owned();
         }
     }
-    Ok(report)
 }
 
 fn verified_reserved_names(font: &FontInfo) -> Option<Vec<String>> {
@@ -1477,3 +1503,7 @@ pub(crate) fn edition_error(font: &FontInfo, mut error: Error) -> Error {
     error.message = format!("{} (edition {edition}): {}", font.id, error.message);
     error
 }
+
+#[cfg(all(test, any(target_vendor = "apple", target_os = "linux")))]
+#[path = "library/compose_tests.rs"]
+mod compose_tests;

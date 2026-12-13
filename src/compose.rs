@@ -267,6 +267,48 @@ pub struct Issue {
 /// Checks the release conditions for the requested composition without writing files.
 pub fn preflight(recipe: &Recipe, sources: &[Source<'_>]) -> Result<PreflightReport> {
     recipe.validate()?;
+    Ok(preflight_sources(
+        recipe,
+        sources,
+        SourceIntegrity::Unchecked,
+    ))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceIntegrity {
+    Unchecked,
+    Verified,
+}
+
+/// The preflight result for precisely these inputs and this recipe.
+pub(crate) struct ManagedPreflight<'a> {
+    input: crate::library::ManagedComposition<'a>,
+    report: PreflightReport,
+}
+
+impl<'a> ManagedPreflight<'a> {
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    pub(crate) fn report(&self) -> &PreflightReport {
+        &self.report
+    }
+
+    pub(crate) fn into_parts(self) -> (&'a Recipe, &'a [Source<'a>], PreflightReport) {
+        (self.input.recipe(), self.input.sources(), self.report)
+    }
+}
+
+pub(crate) fn prepare_managed(
+    input: crate::library::ManagedComposition<'_>,
+) -> ManagedPreflight<'_> {
+    let report = preflight_sources(input.recipe(), input.sources(), SourceIntegrity::Verified);
+    ManagedPreflight { input, report }
+}
+
+fn preflight_sources(
+    recipe: &Recipe,
+    sources: &[Source<'_>],
+    integrity: SourceIntegrity,
+) -> PreflightReport {
     let mut report = PreflightReport {
         allowed: false,
         output_license: None,
@@ -290,9 +332,12 @@ pub fn preflight(recipe: &Recipe, sources: &[Source<'_>]) -> Result<PreflightRep
                 "More than one source has this ID.",
             ));
         } else if let Some(source) = by_id.get(id) {
-            report
-                .fonts
-                .push(inspect_source(source, &recipe.family, &mut report.issues));
+            report.fonts.push(inspect_source_with_integrity(
+                source,
+                &recipe.family,
+                &mut report.issues,
+                integrity,
+            ));
         } else {
             report.issues.push(issue(
                 Some(id),
@@ -321,13 +366,23 @@ pub fn preflight(recipe: &Recipe, sources: &[Source<'_>]) -> Result<PreflightRep
             "Only confirmed OFL 1.1 sources together, or confirmed MIT sources together, have a composition rule.",
         ));
     }
-    Ok(report)
+    report
 }
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub(crate) fn inspect_source(
     source: &Source<'_>,
     family: &str,
     issues: &mut Vec<Issue>,
+) -> FontPreflight {
+    inspect_source_with_integrity(source, family, issues, SourceIntegrity::Unchecked)
+}
+
+fn inspect_source_with_integrity(
+    source: &Source<'_>,
+    family: &str,
+    issues: &mut Vec<Issue>,
+    integrity: SourceIntegrity,
 ) -> FontPreflight {
     let font = source.font;
     let id = Some(font.id.as_str());
@@ -365,7 +420,8 @@ pub(crate) fn inspect_source(
             "The source, edition, and composition license must be verified.",
         ));
     }
-    let fs_type = if sha256(source.bytes) != font.sha256 {
+    let fs_type = if integrity == SourceIntegrity::Unchecked && sha256(source.bytes) != font.sha256
+    {
         issues.push(issue(
             id,
             "font_changed",
@@ -376,7 +432,7 @@ pub(crate) fn inspect_source(
         inspect_fs_type(source, issues)
     };
 
-    let documents = inspect_documents(source, issues);
+    let documents = inspect_documents(source, issues, integrity);
     let reserved_font_names = if font.license_kind == Some(LicenseKind::Ofl11) {
         inspect_reserved_names(source, family, issues)
     } else {
@@ -426,7 +482,11 @@ fn inspect_fs_type(source: &Source<'_>, issues: &mut Vec<Issue>) -> Option<u16> 
     }
 }
 
-fn inspect_documents(source: &Source<'_>, issues: &mut Vec<Issue>) -> Vec<PreflightDocument> {
+fn inspect_documents(
+    source: &Source<'_>,
+    issues: &mut Vec<Issue>,
+    integrity: SourceIntegrity,
+) -> Vec<PreflightDocument> {
     let id = Some(source.font.id.as_str());
     if !source
         .font
@@ -459,7 +519,9 @@ fn inspect_documents(source: &Source<'_>, issues: &mut Vec<Issue>) -> Vec<Prefli
             ));
             continue;
         };
-        if input.bytes.is_empty() || sha256(input.bytes) != document.sha256 {
+        if input.bytes.is_empty()
+            || (integrity == SourceIntegrity::Unchecked && sha256(input.bytes) != document.sha256)
+        {
             issues.push(issue(
                 id,
                 "license_document_changed",

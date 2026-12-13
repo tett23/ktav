@@ -1,7 +1,8 @@
 //! Static OpenType writer for compositions with explicitly classified characters.
 
 use crate::compose::{
-    Adjustment, CharacterClass, PreflightReport, Recipe, Source, emoji_18, preflight,
+    Adjustment, CharacterClass, ManagedPreflight, PreflightReport, Recipe, Source, emoji_18,
+    preflight,
 };
 use crate::compose_cff::{self, CffGlyph};
 use crate::compose_color::{self, ColorFace, Placement};
@@ -333,6 +334,25 @@ pub fn export(
     destination: &Path,
 ) -> Result<Export> {
     let report = preflight(recipe, sources)?;
+    export_with_report(recipe, sources, allocations, destination, report)
+}
+
+pub(crate) fn export_managed(
+    checked: ManagedPreflight<'_>,
+    allocations: &[Allocation],
+    destination: &Path,
+) -> Result<Export> {
+    let (recipe, sources, report) = checked.into_parts();
+    export_with_report(recipe, sources, allocations, destination, report)
+}
+
+fn export_with_report(
+    recipe: &Recipe,
+    sources: &[Source<'_>],
+    allocations: &[Allocation],
+    destination: &Path,
+    report: PreflightReport,
+) -> Result<Export> {
     let license = report.output_license.ok_or_else(|| {
         let issue = &report.issues[0];
         Error {
