@@ -40,6 +40,10 @@ Select the `--all` output the same way with the SHA-256 that `catalog sync` prin
 
 Without `--source`, `ktav search` includes catalog, registered, imported, and system fonts. Use `--source system` to list fonts from Core Text on macOS or Fontconfig on Linux, and `--source import` to list only imports. `--source local` includes both registered fonts and imports.
 
+The CLI keeps a system font index at `~/Library/Caches/ktav/system-fonts.json` on macOS.
+On Linux it uses `$XDG_CACHE_HOME/ktav/system-fonts.json` if `XDG_CACHE_HOME` is absolute, or `~/.cache/ktav/system-fonts.json` otherwise.
+The index stays on this machine even when multiple installations share a state directory. Use `ktav cache clear` to remove it.
+
 Search results report whether each font is available and whether ktav can verify permission for the selected use.
 Use `ktav search --for pdf-embed` to check a PDF candidate, or choose `project`, `print`, `html-bundle`, `epub-bundle`, or `compose`.
 Add `--whole-font` for a PDF export that embeds the entire font.

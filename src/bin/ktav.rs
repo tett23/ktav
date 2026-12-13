@@ -555,6 +555,10 @@ impl From<FontUse> for Use {
     }
 }
 
+fn open_cli_library(state_dir: &Path) -> Result<Library> {
+    Ok(Library::open(state_dir)?.with_system_font_index(ktav_fonts::default_system_font_index()))
+}
+
 fn parse_search_range(value: &str) -> std::result::Result<Range<usize>, &'static str> {
     let invalid = "expected START..END with non-negative integer indexes";
     let (start, end) = value.split_once("..").ok_or(invalid)?;
@@ -638,7 +642,7 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
         Some(directory) => directory,
         None => default_state_dir()?,
     };
-    let library = Library::open(&state_dir)?;
+    let library = open_cli_library(&state_dir)?;
 
     match command {
         Command::Search {
@@ -890,7 +894,7 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
             Some(directory) => directory.clone(),
             None => default_state_dir()?,
         };
-        Library::open(&state_dir)?.probe_target(id)
+        open_cli_library(&state_dir)?.probe_target(id)
     };
     let load = |target: FaceTarget| match (target.font, target.file) {
         (_, Some(path)) => Target::from_file(&path, target.face),
@@ -912,7 +916,7 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
                 Some(directory) => directory.clone(),
                 None => default_state_dir()?,
             };
-            let library = Library::open(&state_dir)?;
+            let library = open_cli_library(&state_dir)?;
             emit(json, &library.edit_font(&manifest, &to)?, |edit| {
                 format!("Edited {}", edit.font.display())
             })?;
