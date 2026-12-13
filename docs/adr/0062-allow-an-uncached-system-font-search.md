@@ -1,6 +1,6 @@
 # ADR 0062: システムフォントの検索でキャッシュを使わずに読み直せるようにする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

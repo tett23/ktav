@@ -1,6 +1,6 @@
 # ADR 0060: TrueType の輪郭は丸め前後のトポロジーを確認できたときに書き出す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

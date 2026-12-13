@@ -1,6 +1,6 @@
 # ADR 0054: SVG から作るフォントに TrueType の輪郭と筆記体の文脈置換を加える
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"アルゴリズム（glyf の作り方）のトポロジー検査","by":["docs/adr/0060-require-verified-topology-for-rounded-outlines.md"],"kind":"replace"}]
 
 ## 文脈
 
