@@ -1221,6 +1221,9 @@ xcrun xctrace record --template 'Time Profiler' \
 ## リリース
 
 Release ワークフローは Linux x86-64、Linux AArch64、macOS Apple silicon の CLI をビルドしてテストする。
+ネイティブでは Cargo のテストで通常の CLI をビルドし、版を照合してからパッケージを作る。
+通常 CI では Clippy と Cargo の全ターゲットのテストを実行する。
+[ADR 0067](adr/0067-avoid-redundant-cargo-ci-builds.md)
 WASI 向けには `wasm32-wasip1` をビルドし、Wasmtime で `ktav.wasm` が起動し、ローカルカタログを検索できることを確認する。
 WASI 版の利用時は、Wasmtime にディレクトリを公開し、ハッシュを検証したカタログ ZIP の保管先を `--state-dir` で指定する。
 `ktav font` の四つのコマンドも WASI 版で使える。
