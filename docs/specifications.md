@@ -1200,6 +1200,11 @@ Release ワークフローは、版の確認、各ターゲットのパッケー
 手動実行では、四つの配布物を Actions から取得できる。版を更新したコミットが `main` に入った後に手動実行すると、配布タグの実行で復元する Rust のビルドキャッシュを用意できる。注釈付きタグの push で、四つのビルドとテスト、チェックサム、予算の検査がすべて成功すると、GitHub Releases にアーカイブと SHA-256 ファイルを添付する。
 [ADR 0012](adr/0012-build-and-publish-cli-releases.md)、[ADR 0024](adr/0024-retire-intel-mac-release-artifacts.md)、[ADR 0025](adr/0025-package-the-wasi-cli.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)、[ADR 0056](adr/0056-raise-the-release-ci-budget.md)
 
+メンテナーが公開する次の新規リリースで、配布 CI の受けいれ条件を確かめる。
+480 秒の予算検査を含む `main` のコミットを使い、タグの実行で各ターゲットの Rust ビルドキャッシュの復元、計測時間の合計、予算検査の成功を確かめる。
+同じタグの GitHub Release が公開されたことを `gh release view` で照合し、実行 URL と計測値を配布 CI の予算を変更したプルリクエストに記録する。
+[ADR 0059](adr/0059-verify-release-budget-on-the-next-release.md)、[PR #80](https://github.com/tett23/ktav/pull/80)
+
 ## CI
 
 `adr` ジョブは `main` への push と pull request で、adr-guard v0.14.0 を使って ADR と変更不可の記録、文書のリンクを検査する（[ADR 0053](adr/0053-update-adr-guard-to-v0.14.0.md)）。文書だけの差分では `rust` をスキップする。ルートの `LICENSE` はテストの入力として扱う。
@@ -1214,3 +1219,7 @@ Rust の検査が必要な場合は、`adr` が成功した後に `rust` で整�
 定期ワークフローは、月曜と木曜のスケジュールと手動実行で、固定した nightly の libFuzzer を使って各対象を 600 秒テストする。
 各対象のジョブは 30 分で打ち切り、正常に終えた実行のコーパスを次の実行に引き継ぐ。
 [ADR 0052](adr/0052-fuzz-ktav-input-parsers.md)
+
+パーサーのファズテスト導入時の予算確認では、通常 CI と配布 CI を別々に計測する。
+各実行の合計を、それぞれの実行で使ったコミットの[予算表](budgets.md)にある上限と照合する。
+[ADR 0059](adr/0059-verify-release-budget-on-the-next-release.md)
