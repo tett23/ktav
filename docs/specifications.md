@@ -695,6 +695,15 @@ TrueType の三次曲線は、三次に戻したときに両制御点の各軸�
 輪郭の座標は最近接整数に丸め、ちょうど中間ならゼロから遠い側の整数を選ぶ。
 [ADR 0054](adr/0054-cursive-svg-fonts.md)
 
+TrueType の輪郭は、丸め前後でトポロジーが同じと確認できる場合に書き出す。
+曲線の制御点と端点、および直線の端点の列が等しければ、同じ輪郭と判断する。
+座標が変わる場合は、各輪郭が自己交差せず、どの輪郭対も交差せず、向きと包含関係が前後で一致すると確認できれば書き出す。
+交差がないことは、個々の曲線片の単調性と、制御凸包を外向きに丸めた境界の分離で確認する。
+隣り合う曲線片では共有端点でだけ接することを確かめる。
+分割は各曲線片を最大6段とし、各字形で前後それぞれ最大512片まで調べる。
+変化が確かめられれば `outline_topology_changed`、どちらにも決められなければ `outline_topology_unverified` を返す。
+[ADR 0060](adr/0060-require-verified-topology-for-rounded-outlines.md)
+
 接続形は、輪郭の形式を問わず `[[contextual]]` で指定する。
 前後に必要な字形名を読み順で `before` と `after` に列べ、置換する一字形を `input`、置換先の一字形を `replacement` に書く。
 前後がともに空の場合、字形名がマニフェストに無い場合、または同じ前後と入力の条件が重複した場合は、ビルドを拒む。
@@ -845,6 +854,7 @@ GSUB の lookup は、語の合字の型 6 の lookup (`rlig`、`liga`、`dlig` 
 | `coordinate_out_of_range` | 換算した値が範囲に収まらない |
 | `curve_too_complex` | TrueType の三次曲線を 16 段で分割しても近似の誤差が上限を超える |
 | `outline_topology_changed` | TrueType への変換で輪郭のつぶれ、向き、包含関係、交差順の変化を検出した |
+| `outline_topology_unverified` | TrueType の輪郭のトポロジーを丸め前後で確認できない |
 | `too_many_glyphs` | 層を含めた字形の数が 65535 を超える |
 | `too_many_layers` | 一つのカラーグリフの層が 255 個を超える |
 | `layout_overflow` | `GSUB` か `GPOS` が `write_layout` のオフセットと大きさに収まらないか、lookup の部分表が 16 ビットのオフセットに収まらない |
@@ -1015,6 +1025,10 @@ CFF の輪郭は移動、直線、三次曲線の制御点と閉じる操作を�
 字形の参照は `existing` に元の字形番号、または `added` に先行する操作で追加した字形の名前を入れたオブジェクトとする。
 輪郭の点はフォント単位で Y が上に増える座標とし、輪郭ごとに `move` で始め、`line`、`quad`、`cubic` をつなぎ、`close` で閉じる。
 新しい字形の送り幅は既定で UPM とし、`setAdvance` で指定できる。
+
+一括編集で新たに変換する TrueType の輪郭は、SVG から作る場合と同じトポロジー検査を通す。
+診断には字形番号と原本のファイルパスを含める。
+[ADR 0060](adr/0060-require-verified-topology-for-rounded-outlines.md)
 
 元の著作権、製造元、ライセンスの名前レコードを残す。
 ファミリー名を保持する場合にも、予約フォント名とライセンスの検査を行う。

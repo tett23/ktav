@@ -153,7 +153,7 @@ pub(super) fn checked_points(contours: &[Contour]) -> Result<Vec<Vec<GlyfPoint>>
         .iter()
         .map(|contour| rounded_contour(contour))
         .collect();
-    super::topology::check(&before, &after)?;
+    super::topology::check(&before, &after).require_same()?;
     Ok(contours)
 }
 
