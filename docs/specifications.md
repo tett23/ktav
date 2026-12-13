@@ -1020,6 +1020,8 @@ CFF の輪郭は移動、直線、三次曲線の制御点と閉じる操作を�
 ファミリー名を保持する場合にも、予約フォント名とライセンスの検査を行う。
 操作が空なら、原本と同じバイト列を書き出す。
 `setPair` は横組みの `kern` の個別ペアの第一字の `xAdvance` を変える。
+固定の `xAdvance` が無い個別ペアは固定の欄を足し、同じ部分表の他のペアに足した欄は 0 にする。
+既存の Device または VariationIndex の参照は、[OpenType の PairSet の規則](https://learn.microsoft.com/en-us/typography/opentype/spec/gpos) に従って移し、元の調整を保つ。
 対象のペアにクラスや文脈の調整が重なる場合は書き出せない。
 発行した `edit.json` の `batch` に元の操作列を記録する。
 
