@@ -1025,6 +1025,14 @@ CFF の輪郭は移動、直線、三次曲線の制御点と閉じる操作を�
 対象のペアにクラスや文脈の調整が重なる場合は書き出せない。
 発行した `edit.json` の `batch` に元の操作列を記録する。
 
+macOS と Linux の `ktav font batch inspect FONT_ID --json` は、管理下のフォントを `Library::inspect_font_for_batch` で読み、同じ `FontView` を JSON で返す。
+`ktav font batch apply FONT_ID EDITS_JSON --to DIR --json` は、版 1 の変更列 JSON を読み、`Library::edit_font_batch` に渡す。
+成功時の JSON は発行したフォントと編集記録のパスを `font` と `record` に持つ。
+`--state-dir` で管理データの場所を指定できる。
+解析か検査に失敗したときは診断を JSON で標準エラーに出し、原本と出力先を変更しない。
+ライブラリが操作番号つきの診断を返したときは、その番号を残す。
+[ADR 0061](adr/0061-expose-font-batches-to-cli-clients.md)
+
 ## フォントファイルを調べる
 
 `ktav font` の四つのコマンドは、一つのフォントファイルの中身を調べる。

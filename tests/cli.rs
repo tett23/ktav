@@ -1919,6 +1919,172 @@ fn adr0047_a3_edit_then_validate_has_no_error() {
     assert_eq!(validation["errors"], 0, "{validation:#}");
 }
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn managed_batch_fixture(state: &Path) -> (Library, String, ktav_fonts::glyphs::batch::Batch) {
+    use ktav_fonts::glyphs::batch::{Batch, Glyph, Operation};
+
+    let font = include_bytes!("fixtures/adr0047/edit.ttf");
+    install_fixture(
+        state,
+        font,
+        b"Copyright Fixture Press. MIT permission notice.",
+    );
+    let library = Library::open(state).unwrap();
+    let id = library.search(None, Some(Origin::Catalog)).unwrap()[0]
+        .id
+        .clone();
+    let original = library.inspect_font_for_batch(&id).unwrap();
+    let pair = original
+        .pairs
+        .iter()
+        .find(|pair| pair.features.iter().any(|tag| tag == "kern"))
+        .unwrap();
+    let batch = Batch {
+        version: 1,
+        sha256: original.sha256,
+        face: original.face,
+        edits: vec![
+            Operation::SetAdvance {
+                glyph: Glyph::Existing(u32::from(pair.left)),
+                value: 650,
+            },
+            Operation::SetPair {
+                left: Glyph::Existing(u32::from(pair.left)),
+                right: Glyph::Existing(u32::from(pair.right)),
+                value: -111,
+            },
+        ],
+    };
+    (library, id, batch)
+}
+
+#[test]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn adr0061_i1_batch_inspect_matches_the_library() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let (library, id, _) = managed_batch_fixture(&state);
+    let expected = serde_json::to_value(library.inspect_font_for_batch(&id).unwrap()).unwrap();
+    assert_eq!(json(&state, &["font", "batch", "inspect", &id]), expected);
+}
+
+#[test]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn adr0061_i2_batch_apply_publishes_the_same_font_and_record_as_the_library() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let (library, id, batch) = managed_batch_fixture(&state);
+    let input = temp.path().join("edits.json");
+    fs::write(&input, serde_json::to_vec(&batch).unwrap()).unwrap();
+    let expected = library
+        .edit_font_batch(&id, &batch, &temp.path().join("library"))
+        .unwrap();
+
+    let to = temp.path().join("cli");
+    let output = json(
+        &state,
+        &[
+            "font",
+            "batch",
+            "apply",
+            &id,
+            input.to_str().unwrap(),
+            "--to",
+            to.to_str().unwrap(),
+        ],
+    );
+    for (key, expected_file) in [("font", expected.font), ("record", expected.record)] {
+        let result = Path::new(output[key].as_str().unwrap());
+        assert_eq!(result, to.join(expected_file.file_name().unwrap()));
+        assert_eq!(fs::read(result).unwrap(), fs::read(expected_file).unwrap());
+    }
+}
+
+#[test]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn adr0061_i3_batch_apply_keeps_source_and_destination_on_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let (library, id, batch) = managed_batch_fixture(&state);
+    let original = library.probe_target(&id).unwrap().bytes;
+    let input = temp.path().join("edits.json");
+
+    let mut different_sha256 = batch.clone();
+    different_sha256.sha256 = "0".repeat(64);
+    let mut duplicate = batch.clone();
+    duplicate.edits.push(duplicate.edits[0].clone());
+    let cases = [
+        ("invalid_json", "", b"{".to_vec()),
+        (
+            "invalid_batch",
+            "SHA-256",
+            serde_json::to_vec(&different_sha256).unwrap(),
+        ),
+        (
+            "invalid_batch",
+            "Operation 3:",
+            serde_json::to_vec(&duplicate).unwrap(),
+        ),
+    ];
+
+    let to = temp.path().join("output");
+    for (code, message, bytes) in cases {
+        fs::write(&input, bytes).unwrap();
+        let output = run(
+            &state,
+            &[
+                "--json",
+                "font",
+                "batch",
+                "apply",
+                &id,
+                input.to_str().unwrap(),
+                "--to",
+                to.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let error: ktav_fonts::Error = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error.code, code, "{error}");
+        assert!(error.message.contains(message), "{error}");
+        assert_eq!(library.probe_target(&id).unwrap().bytes, original);
+        assert!(!to.exists());
+    }
+
+    let file = temp.path().join("import.ttf");
+    fs::write(&file, &original).unwrap();
+    let imported = json(&state, &["import", file.to_str().unwrap()]);
+    let imported_id = imported[0]["id"].as_str().unwrap();
+    let source = library.font(imported_id).unwrap().path;
+    let mut replacement = original;
+    replacement.push(0);
+    fs::write(&source, &replacement).unwrap();
+    fs::write(&input, serde_json::to_vec(&batch).unwrap()).unwrap();
+    fs::create_dir(&to).unwrap();
+    fs::write(to.join("existing"), b"do not change").unwrap();
+    let output = run(
+        &state,
+        &[
+            "--json",
+            "font",
+            "batch",
+            "apply",
+            imported_id,
+            input.to_str().unwrap(),
+            "--to",
+            to.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error: ktav_fonts::Error = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error.code, "font_changed", "{error}");
+    assert_eq!(fs::read(&source).unwrap(), replacement);
+    assert_eq!(fs::read(to.join("existing")).unwrap(), b"do not change");
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 1);
+}
+
 fn import_input(state: &Path, arguments: &[&str], input: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ktav"))
         .arg("--state-dir")
