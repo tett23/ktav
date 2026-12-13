@@ -67,6 +67,13 @@ ktav license check --format epub --font-use bundled "$font_id"
 
 Use `ktav import FONT_FILE` to keep a local copy of a font outside the catalog.
 Add `--license FILE` for a private agreement and `--notice FILE` for a document to accompany distribution.
+Use `--license -` to read a non-empty UTF-8 license from standard input and `--source-url URL` to record where you obtained the font.
+For an existing import, use `ktav local set-license FONT_ID -` to add license text, `ktav local set-source-url FONT_ID URL` to set the URL, and `ktav local unset-source-url FONT_ID` to clear it.
+The URL appears in `ktav show` and in the `source_url` field of JSON search and show results.
+Changing the URL keeps the font ID.
+Adding a license document changes the ID when it changes the set of documents.
+[ADR 0042](docs/adr/0042-record-import-source-urls-and-pasted-license-texts.md)
+
 Use `ktav local register PATH` to index a font file or directory in place.
 
 Run `ktav help` for the command list and `ktav help local register` for a command's arguments.
@@ -121,6 +128,8 @@ It drops the table from the composite font and records the digest of the origina
 The source still needs verified composition rights. See [FontForge timestamps](docs/adr/0058-accept-fontforge-timestamps-in-composition.md).
 
 ## Build fonts from SVG
+
+Follow the [SVG font building guide](docs/svg-font-build.md) for examples of ligatures, cursive forms and private-use characters.
 
 On macOS and Linux, `ktav font build font.toml --to ./kotoba` builds a CFF OpenType font from glyphs drawn as SVG files, such as gaiji, icons, or the script of a constructed language.
 The TOML manifest names the family and version in `[font]`, maps each SVG file to a glyph name and an optional codepoint in `[[glyph]]`, and replaces sequences of glyphs with one glyph in `[[ligature]]`.
@@ -184,7 +193,8 @@ glyph = "a.round"
 The `viewBox` of each SVG spans the font's descender to ascender, so draw glyphs on the same canvas height.
 Convert strokes, clipping, and even-odd fills to plain filled outlines in your drawing tool first; ktav stops with the file and element name when an SVG uses something it cannot convert exactly.
 An SVG with more than one color, or with translucent fills, becomes a color glyph (`COLR` and `CPAL`); add `monochrome = true` to a glyph to keep only its outline.
-The command creates a new directory containing `font.otf` and `build.json`, which records the manifest and the SHA-256 of every input and of the font, and it validates the font before it writes anything.
+Set `outline = "glyf"` in `[font]` to build a monochrome TrueType font. A `[[contextual]]` rule replaces a glyph when the glyphs before and after it match, using the OpenType `calt` feature in either outline format.
+The command validates the font and creates a new directory containing `font.otf` or `font.ttf` and `build.json`, which records the manifest and the SHA-256 of every input and the output font. [ADR 0054](docs/adr/0054-cursive-svg-fonts.md)
 ktav does not check the license of the glyphs you drew; to use the font in a composite font, `ktav import` it with its license.
 Rust clients can call `glyphs::Manifest::from_path` and `glyphs::build`. See the [manifest and SVG rules](docs/adr/0045-build-fonts-from-svg.md) the [glyph variants](docs/adr/0046-add-glyph-variants.md), the [word-boundary ligatures](docs/adr/0049-apply-ligatures-only-at-word-boundaries.md), and the [kerning](docs/adr/0050-kern-pairs-in-svg-built-fonts.md).
 
@@ -263,8 +273,10 @@ The Release workflow packages `ktav` for Linux x86-64, Linux AArch64, and macOS 
 After the version change reaches `main`, run the Release workflow manually before tagging to warm the Rust build cache and check the packages. Download the archives and SHA-256 files from Actions.
 
 For a release, set the version in `Cargo.toml` and update `Cargo.lock`, then push an annotated tag for that commit on `main`, such as `v0.1.0`.
-Write the English release notes in the tag annotation. A tag such as `v0.1.0-rc` publishes a prerelease when it matches the Cargo version and all build, test, checksum, and budget checks pass. The Release workflow has a 300-second budget for the sum of measured job times.
-[CLI release workflow ADR](docs/adr/0012-build-and-publish-cli-releases.md), [CI budget ADR](docs/adr/0029-limit-release-ci-and-cache-rust-builds.md) · [Release CI budget ADR](docs/adr/0029-limit-release-ci-and-cache-rust-builds.md)
+Write the English release notes in the tag annotation.
+A tag such as `v0.1.0-rc` publishes a prerelease when it matches the Cargo version and all build, test, checksum, and budget checks pass.
+The Release workflow has a 480-second budget for the sum of measured job times.
+[CLI release workflow ADR](docs/adr/0012-build-and-publish-cli-releases.md), [Release CI timing and cache ADR](docs/adr/0029-limit-release-ci-and-cache-rust-builds.md), [Release CI budget ADR](docs/adr/0056-raise-the-release-ci-budget.md)
 
 ## License
 

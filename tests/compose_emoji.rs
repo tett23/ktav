@@ -436,6 +436,7 @@ fn metadata(id: &str, bytes: &[u8]) -> FontInfo {
         style: "Regular".into(),
         version: Some("1.0".into()),
         source: Some("Test fonts".into()),
+        source_url: None,
         path: format!("{id}.ttf").into(),
         face: 0,
         sha256: sha256(bytes),

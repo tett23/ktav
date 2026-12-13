@@ -1,20 +1,23 @@
 //! Fonts built from SVG glyphs and a TOML manifest: `ktav font build`
 //! (ADR 0045), with glyph variants (ADR 0046) and kern pairs (ADR 0050).
 //!
-//! The output is a CFF OpenType font, `font.otf`, with `build.json` beside
-//! it. Every table is written here or by the composite font writers that
-//! ADR 0045 shares: `cff_table`, `write_layout` and the format 14 writer.
+//! Builds CFF or TrueType outlines and records the inputs in build.json.
 
 mod color;
+mod dyadic;
 pub mod edit;
 mod manifest;
 mod outline;
 mod tables;
 #[cfg(test)]
 mod tests;
+mod topology;
+mod truetype;
 mod variants;
 
-pub use manifest::{Boundary, Feature, Font, Glyph, Kerning, Ligature, Manifest};
+pub use manifest::{
+    Boundary, Contextual, Feature, Font, Glyph, Kerning, Ligature, Manifest, Outline,
+};
 pub use variants::{Alternate, AlternateFeature, VariationSequence};
 
 use crate::compose_cff::{self, CffGlyph};
@@ -27,8 +30,7 @@ use crate::compose_ttf;
 use crate::font_data::{Face, GlyphId};
 use crate::{Error, Result};
 use color::{ColorGlyphs, Fill};
-use compose_cff::Segment;
-use outline::Contour;
+use outline::{Contour, Segment};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -252,36 +254,7 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
     }
 
     // Glyphs in output order: the glyphs, then the layers.
-    let mut outlines: Vec<CffGlyph> = Vec::new();
-    let mut metrics: Vec<tables::Metrics> = Vec::new();
-    let mut color_glyphs: ColorGlyphs = Vec::new();
-    let mut layer_glyphs = Vec::new();
-    let mut layer_id = ordered.len() as u16;
-    for (id, glyph) in ordered.iter().enumerate() {
-        let encoded = outline::encode(&glyph.svg, &glyph.name, &glyph.contours)?;
-        metrics.push(tables::Metrics {
-            advance: glyph.advance,
-            bounds: encoded.bounds,
-        });
-        outlines.push(encoded);
-        if !glyph.layers.is_empty() {
-            let mut paints = Vec::new();
-            for (contours, fill) in &glyph.layers {
-                let encoded = outline::encode(&glyph.svg, &glyph.name, contours)?;
-                layer_glyphs.push((glyph.advance, encoded));
-                paints.push((layer_id, fill.clone()));
-                layer_id += 1;
-            }
-            color_glyphs.push((id as u16, paints));
-        }
-    }
-    for (advance, encoded) in layer_glyphs {
-        metrics.push(tables::Metrics {
-            advance,
-            bounds: encoded.bounds,
-        });
-        outlines.push(encoded);
-    }
+    let (outlines, metrics, color_glyphs) = encode_outlines(font.outline, &ordered)?;
 
     let mut mapping: Vec<(u32, u16)> = manifest
         .glyphs
@@ -326,12 +299,13 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
     );
 
     let mut extra = Vec::new();
-    let lookups = gsub_lookups(
+    let mut lookups = gsub_lookups(
         manifest,
         &ids,
         &word,
         variants::alternate_lookups(&alternates),
     )?;
+    let contextual_length = add_contextual(&mut lookups, &manifest.contextual, &glyph_ids)?;
     let expected_layout = if lookups.is_empty() {
         None
     } else {
@@ -366,7 +340,8 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         })
         .max()
         .unwrap_or(usize::from(!alternates.is_empty()))
-        .max(if pairs.is_empty() { 0 } else { 2 }) as u16;
+        .max(if pairs.is_empty() { 0 } else { 2 })
+        .max(usize::from(contextual_length)) as u16;
     if !color_glyphs.is_empty() {
         let (colr, cpal) = color::tables(&color_glyphs);
         extra.push((*b"COLR", colr));
@@ -377,33 +352,46 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
     let advances: Vec<u16> = metrics.iter().map(|glyph| glyph.advance).collect();
     let codepoints: Vec<u32> = mapping.iter().map(|(code, _)| *code).collect();
     let postscript = compose_ttf::postscript_name(&font.family);
-    let cff = compose_cff::cff_table(
-        &postscript,
-        font.units_per_em,
-        layout.bounds,
-        &outlines,
-        &advances,
-    )
-    .map_err(|error| invalid_output(error.message))?;
-    let mut all = vec![
-        (*b"CFF ", cff),
+    let mut head = tables::head(font, layout.bounds);
+    let (sfnt_version, filename) = match outlines {
+        EncodedOutlines::Cff(outlines) => {
+            let cff = compose_cff::cff_table(
+                &postscript,
+                font.units_per_em,
+                layout.bounds,
+                &outlines,
+                &advances,
+            )
+            .map_err(|error| invalid_output(error.message))?;
+            extra.extend([
+                (*b"CFF ", cff),
+                (*b"VORG", tables::vorg(font)),
+                (*b"maxp", tables::maxp(advances.len() as u16)),
+            ]);
+            (*b"OTTO", "font.otf")
+        }
+        EncodedOutlines::Glyf(outlines) => {
+            head[50..52].copy_from_slice(&1u16.to_be_bytes());
+            extra.extend(truetype::tables(&outlines)?);
+            ([0, 1, 0, 0], "font.ttf")
+        }
+    };
+    extra.extend([
         (
             *b"OS/2",
             tables::os2(font, &codepoints, &advances, max_context),
         ),
-        (*b"VORG", tables::vorg(font)),
         (*b"cmap", tables::cmap(&mapping, &sequences)),
-        (*b"head", tables::head(font, layout.bounds)),
+        (*b"head", head),
         (*b"hhea", layout.hhea),
         (*b"hmtx", layout.hmtx),
-        (*b"maxp", tables::maxp(advances.len() as u16)),
         (*b"name", tables::name(font, &postscript)),
         (*b"post", tables::post(font)),
         (*b"vhea", layout.vhea),
         (*b"vmtx", layout.vmtx),
-    ];
-    all.extend(extra);
-    let bytes = compose_ttf::sfnt(*b"OTTO", all).map_err(|error| invalid_output(error.message))?;
+    ]);
+    let bytes =
+        compose_ttf::sfnt(sfnt_version, extra).map_err(|error| invalid_output(error.message))?;
 
     check_output(
         &bytes,
@@ -432,7 +420,68 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
             sha256: files[&manifest.base.join(svg)].sha256.clone(),
         })
         .collect();
-    publish(manifest, destination, &bytes, svg)
+    publish(manifest, destination, filename, &bytes, svg)
+}
+
+enum EncodedOutlines {
+    Cff(Vec<CffGlyph>),
+    Glyf(Vec<truetype::Glyph>),
+}
+
+fn encode_outlines(
+    outline: Outline,
+    ordered: &[&Prepared],
+) -> Result<(EncodedOutlines, Vec<tables::Metrics>, ColorGlyphs)> {
+    let mut metrics = Vec::new();
+    if outline == Outline::Glyf {
+        let mut outlines = Vec::new();
+        for glyph in ordered {
+            if !glyph.layers.is_empty() {
+                return Err(svg_unsupported(
+                    &glyph.svg,
+                    "TrueType builds require monochrome glyphs.",
+                ));
+            }
+            let encoded = truetype::encode(&glyph.svg, &glyph.name, &glyph.contours)?;
+            metrics.push(tables::Metrics {
+                advance: glyph.advance,
+                bounds: encoded.bounds,
+            });
+            outlines.push(encoded);
+        }
+        return Ok((EncodedOutlines::Glyf(outlines), metrics, Vec::new()));
+    }
+
+    let mut outlines = Vec::new();
+    let mut color_glyphs = Vec::new();
+    let mut layer_glyphs = Vec::new();
+    let mut layer_id = ordered.len() as u16;
+    for (id, glyph) in ordered.iter().enumerate() {
+        let encoded = outline::encode(&glyph.svg, &glyph.name, &glyph.contours)?;
+        metrics.push(tables::Metrics {
+            advance: glyph.advance,
+            bounds: encoded.bounds,
+        });
+        outlines.push(encoded);
+        if !glyph.layers.is_empty() {
+            let mut paints = Vec::new();
+            for (contours, fill) in &glyph.layers {
+                let encoded = outline::encode(&glyph.svg, &glyph.name, contours)?;
+                layer_glyphs.push((glyph.advance, encoded));
+                paints.push((layer_id, fill.clone()));
+                layer_id += 1;
+            }
+            color_glyphs.push((id as u16, paints));
+        }
+    }
+    for (advance, encoded) in layer_glyphs {
+        metrics.push(tables::Metrics {
+            advance,
+            bounds: encoded.bounds,
+        });
+        outlines.push(encoded);
+    }
+    Ok((EncodedOutlines::Cff(outlines), metrics, color_glyphs))
 }
 
 fn too_many_glyphs(count: usize) -> Error {
@@ -678,6 +727,64 @@ fn gsub_lookups(
     Ok(lookups)
 }
 
+/// Adds one calt lookup and its unregistered single substitutions after the ligatures.
+fn add_contextual(
+    lookups: &mut GsubLookups,
+    entries: &[Contextual],
+    ids: &BTreeMap<&str, u16>,
+) -> Result<u16> {
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    let overflow = || {
+        Error::new(
+            "layout_overflow",
+            "The contextual lookups exceed the GSUB limits.",
+        )
+    };
+    let count = lookups.len() + entries.len() + 1;
+    u16::try_from(count).map_err(|_| overflow())?;
+    let first_called = lookups.len() + 1;
+    let mut entries: Vec<&Contextual> = entries.iter().collect();
+    let length = |entry: &Contextual| entry.before.len() + entry.after.len() + 1;
+    entries.sort_by_key(|entry| std::cmp::Reverse(length(entry)));
+    // ADR 0051 counts the input and lookahead, without the backtrack.
+    let max_context = entries
+        .iter()
+        .map(|entry| entry.after.len() + 1)
+        .max()
+        .unwrap();
+    let max_context = u16::try_from(max_context).map_err(|_| overflow())?;
+    let id = |name: &str| {
+        ids.get(name)
+            .copied()
+            .ok_or_else(|| manifest::unknown_contextual_glyph(name))
+    };
+
+    let mut rules = Vec::with_capacity(entries.len());
+    let mut calls = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.into_iter().enumerate() {
+        let members = |name: &String| id(name).map(|glyph| BTreeSet::from([glyph]));
+        let input = id(&entry.input)?;
+        let replacement = id(&entry.replacement)?;
+        rules.push(ContextRule {
+            backtrack: entry
+                .before
+                .iter()
+                .rev()
+                .map(members)
+                .collect::<Result<_>>()?,
+            input: vec![BTreeSet::from([input])],
+            lookahead: entry.after.iter().map(members).collect::<Result<_>>()?,
+            records: vec![(0, (first_called + index) as u16)],
+        });
+        calls.push((None, Lookup::Single(BTreeMap::from([(input, replacement)]))));
+    }
+    lookups.push((Some(*b"calt"), Lookup::Context(rules)));
+    lookups.extend(calls);
+    Ok(max_context)
+}
+
 /// The type 4 lookup of ligatures in manifest order (ADR 0045, 合字):
 /// by first glyph, longer components first, and equal lengths in manifest
 /// order.
@@ -831,7 +938,7 @@ fn check_output(
         compose_layout::read_built_gsub(&face).map_err(|error| invalid_output(error.message))?;
     if actual.as_ref() != layout {
         return Err(invalid_output(
-            "The output GSUB does not have the manifest's ligatures and alternates.",
+            "The output GSUB does not have the manifest's ligatures, contextual substitutions and alternates.",
         ));
     }
     // ADR 0049, 出力の確かめ: each word ligature's three subtables and the
@@ -865,13 +972,16 @@ struct Record<'a> {
     manifest: &'a Manifest,
     svg: Vec<SvgRecord>,
     font_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font_name: Option<&'a str>,
 }
 
-/// Writes `font.otf` and `build.json` into a staging folder beside the
+/// Writes the font and `build.json` into a staging folder beside the
 /// destination and renames it without replacing anything.
 fn publish(
     manifest: &Manifest,
     destination: &Path,
+    filename: &str,
     bytes: &[u8],
     svg: Vec<SvgRecord>,
 ) -> Result<Build> {
@@ -886,8 +996,10 @@ fn publish(
         manifest,
         svg,
         font_sha256: crate::sha256(bytes),
+        font_name: (manifest.font.outline == Outline::Glyf || !manifest.contextual.is_empty())
+            .then_some(filename),
     };
-    fs::write(staging.path().join("font.otf"), bytes)?;
+    fs::write(staging.path().join(filename), bytes)?;
     fs::write(
         staging.path().join("build.json"),
         serde_json::to_vec_pretty(&record)?,
@@ -909,7 +1021,7 @@ fn publish(
     })?;
     let _ = staging.keep();
     Ok(Build {
-        font: destination.join("font.otf"),
+        font: destination.join(filename),
         record: destination.join("build.json"),
     })
 }

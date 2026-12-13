@@ -39,6 +39,7 @@ fn fixture(id: &str, license: LicenseKind, font: &[u8], document: &[u8]) -> Font
         style: "Regular".into(),
         version: Some("1.0".into()),
         source: Some("Fixture Press".into()),
+        source_url: None,
         path: "Fixture.ttf".into(),
         face: 0,
         sha256: sha256(font),

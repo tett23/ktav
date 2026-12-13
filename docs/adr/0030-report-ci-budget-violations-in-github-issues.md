@@ -1,6 +1,6 @@
 # ADR 0030: CI の予算超過を GitHub Issue に記録する
 
-Status: accepted
+Status: superseded [{"part":"実装すること（配布 CI の上限）","by":["docs/adr/0056-raise-the-release-ci-budget.md"],"kind":"replace"}]
 
 ## 文脈
 
