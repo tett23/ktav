@@ -311,6 +311,8 @@ git config core.hooksPath .githooks
 
 See the [specification](docs/specifications.md) for behavior and the [CI budget](docs/budgets.md) for the time limit. Budget overruns on `main` and on release tags that pass the version check are tracked in GitHub Issues.
 
+On AArch64 and x86-64, ktav uses CPU SHA instructions when available. The digest is the same on the portable path. [SHA-256 implementation](docs/adr/0064-accelerate-sha256-on-native-cpus.md)
+
 ### Profile CPU usage on macOS
 
 Build an optimized ktav binary with Rust debug information using `cargo build --locked --profile profiling --bin ktav`.
