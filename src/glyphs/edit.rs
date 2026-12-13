@@ -112,7 +112,7 @@ pub fn preflight(edit: &EditManifest, source: &Source<'_>) -> Result<PreflightRe
 fn preflight_for(
     edit: &EditManifest,
     source: &Source<'_>,
-    renamed: bool,
+    require_new_family: bool,
 ) -> Result<PreflightReport> {
     let mut issues = Vec::new();
     let id = source.font.id.as_str();
@@ -124,7 +124,7 @@ fn preflight_for(
         ));
     }
     let font = compose::inspect_source(source, &edit.font.family, &mut issues);
-    if !renamed {
+    if !require_new_family {
         issues.retain(|issue| issue.code != "family_name_conflict");
     }
     let kind = font
@@ -418,7 +418,7 @@ fn edit_with_plan(
         )));
     }
     let unchanged = batch.is_some_and(|plan| plan.batch.edits.is_empty());
-    let report = preflight_for(edit, source, !unchanged)?;
+    let report = preflight_for(edit, source, batch.is_none())?;
     if !report.allowed {
         return Err(preflight_failed(&report));
     }
@@ -1568,15 +1568,37 @@ impl<'e, 'a> Edited<'e, 'a> {
     }
 
     fn postscript_name(&self, subfamily: &str) -> String {
-        self.batch
-            .and_then(|batch| batch.names.get(&6))
-            .cloned()
-            .unwrap_or_else(|| names::postscript_name(&self.edit.font.family, subfamily))
+        if let Some(batch) = self.batch {
+            if let Some(value) = batch.names.get(&6) {
+                return value.clone();
+            }
+            if !batch.names.contains_key(&1)
+                && let Ok(names) = self.original.face.name()
+                && let Some(value) = crate::sfnt::name(&names, crate::sfnt::POSTSCRIPT_NAME)
+            {
+                return value;
+            }
+        }
+        names::postscript_name(&self.edit.font.family, subfamily)
     }
 
     fn name_table(&self) -> Result<Vec<u8>> {
         let face = &self.original.face;
-        let names = names::Names::read(table(face, b"name")?)?;
+        let data = table(face, b"name")?;
+        if self.batch.is_some_and(|batch| batch.names.is_empty()) {
+            return Ok(data.to_vec());
+        }
+        let names = names::Names::read(data)?;
+        if let Some(batch) = self.batch
+            && !batch.names.contains_key(&1)
+        {
+            let values: Vec<_> = batch
+                .names
+                .iter()
+                .map(|(id, name)| (*id, name.clone()))
+                .collect();
+            return Ok(names.edited(&values, &[]));
+        }
         let subfamily = names.subfamily();
         let family = &self.edit.font.family;
         let postscript = self.postscript_name(&subfamily);

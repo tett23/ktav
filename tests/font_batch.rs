@@ -138,13 +138,10 @@ fn adr0055_a1_pair_replaces_the_original_record() {
             .iter()
             .find(|pair| pair.features.iter().any(|tag| tag == "kern"))
             .unwrap();
-        let chosen = batch(vec![
-            json!({"op": "setName", "id": 1, "text": "Kotoba Pair Edit"}),
-            json!({
-                "op":"setPair", "left":{"existing":pair.left},
-                "right":{"existing":pair.right}, "value":-111
-            }),
-        ]);
+        let chosen = batch(vec![json!({
+            "op":"setPair", "left":{"existing":pair.left},
+            "right":{"existing":pair.right}, "value":-111
+        })]);
         let result = edit(&chosen, source, &dir.path().join("out")).unwrap();
         let output = inspect(&fs::read(result.font).unwrap(), 0).unwrap();
         let mut expected = original.pairs.clone();
@@ -155,6 +152,23 @@ fn adr0055_a1_pair_replaces_the_original_record() {
             }
         }
         assert_eq!(expected, output.pairs);
+        assert_eq!(original.names, output.names);
+
+        let reserved = vec!["Edit".to_owned()];
+        let restricted = Source {
+            font: source.font,
+            bytes: source.bytes,
+            documents: source.documents,
+            reserved_font_names: Some(&reserved),
+        };
+        let denied = dir.path().join("reserved");
+        let error = edit(&chosen, &restricted, &denied).unwrap_err();
+        assert!(
+            error.message.contains("reserved_font_name"),
+            "{}",
+            error.message
+        );
+        assert!(!denied.exists());
     });
 }
 
