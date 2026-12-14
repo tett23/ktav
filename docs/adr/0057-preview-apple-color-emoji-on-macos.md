@@ -1,6 +1,6 @@
 # ADR 0057: macOS の Apple Color Emoji を Core Text で試し描きする
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
