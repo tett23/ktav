@@ -1,6 +1,6 @@
 # ADR 0059: 配布 CI の受けいれ確認を次のリリースで行う
 
-Status: accepted-pending
+Status: superseded [{"part":"受けいれ条件の確かめ方","by":["docs/adr/0068-accept-ci-checked-conditions-and-report-failures-in-issues.md"],"kind":"supplement"}]
 
 ## 文脈
 

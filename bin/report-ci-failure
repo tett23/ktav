@@ -1,0 +1,80 @@
+#!/bin/sh
+# Open or update a ci-failure issue for a failed release check or scheduled
+# fuzz run (ADR 0068).
+set -eu
+
+usage() {
+  cat <<'EOF'
+Usage: bin/report-ci-failure <release|fuzz> <name> <failures-file>
+
+Open or update a ci-failure issue for a failed release check or scheduled fuzz run.
+Each line of <failures-file> with a non-blank character is one failed check.
+A file without such lines does nothing.
+An open ci-failure issue with the same title gets a comment instead of a new issue.
+Requires GITHUB_SHA, GITHUB_SERVER_URL, GITHUB_REPOSITORY and GITHUB_RUN_ID.
+EOF
+}
+
+fail() {
+  printf 'report-ci-failure: %s\n' "$1" >&2
+  exit 1
+}
+
+if [ "$#" -eq 1 ] && [ "$1" = --help ]; then
+  usage
+  exit 0
+fi
+if [ "$#" -ne 3 ]; then
+  usage >&2
+  exit 1
+fi
+
+kind=$1
+name=$2
+failures=$3
+case $kind in
+  release) title="配布 CI の確認の失敗: $name" ;;
+  fuzz) title="定期の fuzz の失敗: $name" ;;
+  *) fail "unknown kind: $kind (expected release or fuzz)" ;;
+esac
+if [ ! -f "$failures" ] || [ ! -r "$failures" ]; then
+  fail "cannot read the failures file: $failures"
+fi
+for variable in GITHUB_SHA GITHUB_SERVER_URL GITHUB_REPOSITORY GITHUB_RUN_ID; do
+  eval "value=\${$variable:-}"
+  if [ -z "$value" ]; then
+    fail "$variable is empty"
+  fi
+done
+
+# grep exits with 1 when no line matches and with 2 or more on errors.
+status=0
+items=$(grep '[^[:space:]]' "$failures") || status=$?
+case $status in
+  0) ;;
+  1) exit 0 ;;
+  *) fail "cannot read the failures file: $failures" ;;
+esac
+
+run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+body=$(
+  printf '%s\n\n' '次の確認が失敗した。'
+  printf '%s\n' "$items" | sed 's/^/- /'
+  printf '\n%s\n' "- コミット: $GITHUB_SHA"
+  printf '%s\n' "- 実行: $run_url"
+)
+
+gh label create ci-failure --color B60205 \
+  --description '配布 CI の確認か定期の fuzz の失敗' --force
+list=$(gh issue list --state open --label ci-failure \
+  --search "$title in:title" --json number,title)
+number=$(printf '%s\n' "$list" |
+  jq -r --arg title "$title" '[.[] | select(.title == $title) | .number] | min // empty')
+
+if [ -n "$number" ]; then
+  gh issue comment "$number" --body "$body"
+  printf 'Commented on ci-failure issue #%s: %s\n' "$number" "$title"
+else
+  gh issue create --title "$title" --label ci-failure --body "$body"
+  printf 'Opened a ci-failure issue: %s\n' "$title"
+fi
