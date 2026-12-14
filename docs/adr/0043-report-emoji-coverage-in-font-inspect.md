@@ -1,6 +1,6 @@
 # ADR 0043: `font inspect` で絵文字の覆い方と、絵文字の書体として使えるかを返す
 
-Status: superseded-pending [{"part":"A1 のテスト設計（Apple Color Emoji を表示する候補）","by":["docs/adr/0057-preview-apple-color-emoji-on-macos.md"],"kind":"replace"}]
+Status: superseded [{"part":"A1 のテスト設計（Apple Color Emoji を表示する候補）","by":["docs/adr/0057-preview-apple-color-emoji-on-macos.md"],"kind":"replace"}]
 
 ## 文脈
 
