@@ -1815,6 +1815,56 @@ fn adr0043_i5_i7_non_composition_cmaps_leave_emoji_absent() {
     assert_eq!(face["character_count"], 1);
 }
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[test]
+fn adr0043_i7_a_face_whose_table_directory_cannot_be_opened_has_no_emoji() {
+    let mut bytes = collection(&[
+        glyph_tables("Readable Face", false),
+        glyph_tables("Broken Face", false),
+    ]);
+    // The second offset of the collection header points past the file.
+    bytes[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+    let inspected = probe::inspect(&file_target(&bytes, None)).unwrap();
+    let faces = api_json(&inspected.faces);
+    assert!(faces[0]["emoji"].is_object(), "{faces:#}");
+    assert!(faces[1]["emoji"].is_null(), "{faces:#}");
+}
+
+/// The line after `  color:` of each face in the human `font inspect` output.
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn emoji_lines(state: &Path, font: &Path) -> Vec<String> {
+    let lines = inspect_lines(state, font);
+    lines
+        .iter()
+        .zip(lines.iter().skip(1))
+        .filter(|(line, _)| line.starts_with("  color:"))
+        .map(|(_, next)| next.clone())
+        .collect()
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[test]
+fn adr0043_i10_human_emoji_lines_for_a_missing_outline_and_a_missing_emoji() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+
+    let mut unreadable = glyph_tables("Emoji no outline", false);
+    *test_table(&mut unreadable, b"cmap") = emoji_format12(0x1F600, 1);
+    *test_table(&mut unreadable, b"head") = vec![0];
+    let font = write(temp.path(), "no-outline.ttf", &sfnt(&unreadable));
+    let lines = emoji_lines(&state, &font);
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(lines[0].starts_with("  emoji: "), "{lines:#?}");
+    assert!(lines[0].contains("outline none"), "{lines:#?}");
+
+    let font = write(
+        temp.path(),
+        "no-cmap.ttf",
+        &sfnt(&name_only(&[(1, "Name Only")])),
+    );
+    assert_eq!(emoji_lines(&state, &font), ["  emoji: none"]);
+}
+
 const APPLE_COLOR_EMOJI: &str = "/System/Library/Fonts/Apple Color Emoji.ttc";
 
 #[test]

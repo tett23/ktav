@@ -65,7 +65,7 @@ fn probe_codepoints() -> BTreeSet<u32> {
         .collect()
 }
 
-fn face_count(bytes: &[u8]) -> u32 {
+pub(super) fn face_count(bytes: &[u8]) -> u32 {
     FontFile::new(bytes).map_or(0, |file| file.len())
 }
 
@@ -353,7 +353,7 @@ fn readback_names(font: &FontRef<'_>) -> String {
 }
 
 /// The test fonts, as (name, bytes).
-fn fonts() -> Vec<(String, Vec<u8>)> {
+pub(super) fn fonts() -> Vec<(String, Vec<u8>)> {
     let archive = crate::gzip::decompress(&fs::read(FONTS).unwrap()).unwrap();
     crate::tar::Archive::new(&archive[..])
         .files()

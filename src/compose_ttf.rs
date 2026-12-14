@@ -2474,6 +2474,9 @@ fn name(family: &str, postscript: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod readback;
 
+#[cfg(test)]
+mod emoji_inspection;
+
 pub(crate) fn sfnt(version: [u8; 4], mut tables: Vec<([u8; 4], Vec<u8>)>) -> Result<Vec<u8>> {
     tables.sort_unstable_by_key(|(tag, _)| *tag);
     let count = tables.len() as u16;
