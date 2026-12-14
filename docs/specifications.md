@@ -1248,10 +1248,12 @@ Release ワークフローは、版の確認、各ターゲットのパッケー
 手動実行では、四つの配布物を Actions から取得できる。版を更新したコミットが `main` に入った後に手動実行すると、配布タグの実行で復元する Rust のビルドキャッシュを用意できる。注釈付きタグの push で、四つのビルドとテスト、チェックサム、予算の検査がすべて成功すると、GitHub Releases にアーカイブと SHA-256 ファイルを添付する。
 [ADR 0012](adr/0012-build-and-publish-cli-releases.md)、[ADR 0024](adr/0024-retire-intel-mac-release-artifacts.md)、[ADR 0025](adr/0025-package-the-wasi-cli.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)、[ADR 0056](adr/0056-raise-the-release-ci-budget.md)
 
-メンテナーが公開する次の新規リリースで、配布 CI の受けいれ条件を確かめる。
-480 秒の予算検査を含む `main` のコミットを使い、タグの実行で各ターゲットの Rust ビルドキャッシュの復元、計測時間の合計、予算検査の成功を確かめる。
-同じタグの GitHub Release が公開されたことを `gh release view` で照合し、実行 URL と計測値を配布 CI の予算を変更したプルリクエストに記録する。
-[ADR 0059](adr/0059-verify-release-budget-on-the-next-release.md)、[PR #80](https://github.com/tett23/ktav/pull/80)
+配布 CI は、タグの push の実行で満たさなかった確認を、`ci-failure` の GitHub Issue に記録する。
+記録する確認は、`version`、`build`、`publish` の三つのジョブの成功、四つのターゲットそれぞれの Rust ビルドキャッシュの復元、同じタグの GitHub Release の公開（`gh release view` の成功）である。
+`build` の各ターゲットは、キャッシュの復元の結果を `release-check-<ターゲット>` のアーティファクトに一行で残す。復元の段が成功し、キャッシュが一致したときは `hit`、それ以外は `miss` とする。このアーティファクトは配布物（`ktav-<ターゲット>`）とは別であり、ジョブが失敗しても取り消されなければ残す。
+`report-release-check` ジョブは、三つのジョブの結果、キャッシュの結果、GitHub Release を調べ、満たさない確認があれば `bin/report-ci-failure` で Issue を立てるかコメントする。このジョブは ktav のビルド、テスト、計測を動かさない。
+予算の超過は、これまでどおり `report-budget` が予算の Issue に記録する。
+[ADR 0068](adr/0068-accept-ci-checked-conditions-and-report-failures-in-issues.md)
 
 ## CI
 
@@ -1263,11 +1265,31 @@ Rust の検査が必要な場合は、`adr` が成功した後に `rust` で整�
 通常 CI の `main` への push と、配布 CI の配布条件を満たすタグの push または `main` での手動実行で、合計が予算を超えたら GitHub Issue に記録する。通常 CI と配布 CI は別の Issue で追跡する。超過の悪化、回復、回復後の再超過は、開いている Issue にコメントする。
 [ADR 0030](adr/0030-report-ci-budget-violations-in-github-issues.md)
 
+配布 CI の確認と定期の fuzz の失敗は、予算の Issue とは別の、`ci-failure` のラベルの Issue に記録する。
+記録には `bin/report-ci-failure <release|fuzz> <名前> <失敗の項目のファイル>` を使う。名前は、`release` ではタグの名前、`fuzz` では fuzz の対象の名前である。
+失敗の項目のファイルの、空白でない文字を含む各行が一つの項目である。項目が無ければ、スクリプトは `gh` を呼ばずに終わる。
+Issue の題は、`release` では `配布 CI の確認の失敗: <名前>`、`fuzz` では `定期の fuzz の失敗: <名前>` とする。本文は、失敗の項目の箇条書き、コミットの SHA、Actions の実行の URL を含む。
+題が完全に一致する開いた `ci-failure` の Issue があれば、番号の最も小さい Issue にコメントし、無ければ Issue を作る。このため、Issue はタグか fuzz の対象ごとに一つ開き、同じ対象の失敗はその Issue にコメントとして積もる。
+Issue を自動では閉じない。記録された失敗を直し、Issue を閉じるのはメンテナーである。
+通常 CI の失敗は Issue にせず、プルリクエストの結果で見る。
+[ADR 0068](adr/0068-accept-ci-checked-conditions-and-report-failures-in-issues.md)
+
 通常 CI の Rust テストは、`fuzz/seeds/` と `fuzz/regressions/` にある入力を対象ごとの ktav のパーサーに通す。
 定期ワークフローは、月曜と木曜のスケジュールと手動実行で、固定した nightly の libFuzzer を使って各対象を 600 秒テストする。
 各対象のジョブは 30 分で打ち切り、正常に終えた実行のコーパスを次の実行に引き継ぐ。
 [ADR 0052](adr/0052-fuzz-ktav-input-parsers.md)
 
+定期ワークフローは、スケジュールの実行と `main` での手動実行で、失敗した fuzz の対象を `ci-failure` の Issue に記録する。
+各対象のジョブは、取り消されなければ、ジョブの結果（`job.status`）を `fuzz-result-<対象>` のアーティファクトに一行で残す。nightly と cargo-fuzz のインストール、ビルド、実行のどの段の失敗でも、結果は `failure` になる。
+`report-fuzz-failure` ジョブは、結果が無いか `success` でない対象ごとに、`bin/report-ci-failure fuzz <対象>` で記録する。30 分の打ち切りで結果を残せなかった対象は、結果が無いので失敗に数える。このジョブは ktav のビルドと fuzz を動かさない。
+[ADR 0068](adr/0068-accept-ci-checked-conditions-and-report-failures-in-issues.md)
+
+CI が満たさない結果を Issue に記録する受けいれ条件は、ADR の採択と実装の完了を待たせない。
+記録の仕組みは、`ci-failure` の Issue（配布 CI と定期の fuzz）と予算の Issue の二つである。これらで確かめる条件のほかを満たした ADR は、その条件の結果を待たずに `accepted`（後の ADR が変えた ADR では `superseded`）にする。満たさない結果が Issue に記録されたら、メンテナーが直す。
+記録の仕組みが無い条件、たとえばベンチマークの記録だけで確かめる条件は、この扱いの外にある。
+[ADR 0068](adr/0068-accept-ci-checked-conditions-and-report-failures-in-issues.md)
+
 パーサーのファズテスト導入時の予算確認では、通常 CI と配布 CI を別々に計測する。
 各実行の合計を、それぞれの実行で使ったコミットの[予算表](budgets.md)にある上限と照合する。
-[ADR 0059](adr/0059-verify-release-budget-on-the-next-release.md)
+配布 CI の照合と、キャッシュの復元と GitHub Release の公開の確認は、次の新規リリースのタグの実行で行う。満たさない結果は、予算の Issue と `ci-failure` の Issue に記録され、手で記録する手順は無い。
+[ADR 0059](adr/0059-verify-release-budget-on-the-next-release.md)、[ADR 0068](adr/0068-accept-ci-checked-conditions-and-report-failures-in-issues.md)

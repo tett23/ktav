@@ -334,7 +334,7 @@ A tag such as `v0.1.0-rc` publishes a prerelease when it matches the Cargo versi
 The Release workflow has a 480-second budget for the sum of measured job times.
 [CLI release workflow ADR](docs/adr/0012-build-and-publish-cli-releases.md), [Release CI timing and cache ADR](docs/adr/0029-limit-release-ci-and-cache-rust-builds.md), [Release CI budget ADR](docs/adr/0056-raise-the-release-ci-budget.md)
 
-For the next release, verify the release budget on the workflow run for its tag. Check the Rust build cache restoration for each target, the measured total and budget check, and the publication of the GitHub Release. Record the workflow run URL and the measured total in [the release budget pull request](https://github.com/tett23/ktav/pull/80). [Release CI acceptance ADR](docs/adr/0059-verify-release-budget-on-the-next-release.md)
+After a tag push, the Release workflow opens or comments on a GitHub issue with the `ci-failure` label when a job fails, a target misses the Rust build cache, or the GitHub Release is not published. The scheduled fuzzing workflow does the same for each fuzz target that fails. Close these issues by hand after fixing the cause. [CI failure issue ADR](docs/adr/0068-accept-ci-checked-conditions-and-report-failures-in-issues.md)
 
 ## License
 
