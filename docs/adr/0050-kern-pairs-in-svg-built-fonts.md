@@ -1,6 +1,6 @@
 # ADR 0050: SVG から作るフォントのカーニング
 
-Status: superseded-pending [{"part":"OS/2 の `usMaxContext`","by":["docs/adr/0051-count-lookahead-in-max-context.md"],"kind":"replace"}]
+Status: superseded [{"part":"OS/2 の `usMaxContext`","by":["docs/adr/0051-count-lookahead-in-max-context.md"],"kind":"replace"}]
 
 ## 文脈
 
