@@ -51,3 +51,60 @@ jobs:
         with:
           path: fuzz/corpus/${{ matrix.target }}
           key: ktav-fuzz-${{ matrix.target }}-${{ hashFiles('fuzz/Cargo.lock') }}-${{ github.run_id }}
+      - name: Record the fuzz result
+        id: fuzz_result
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/fuzz-result"
+          printf '%s\n' "$JOB_STATUS" > "$RUNNER_TEMP/fuzz-result/status"
+      - name: Save the fuzz result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-result-${{ matrix.target }}
+          path: ${{ runner.temp }}/fuzz-result/status
+          if-no-files-found: error
+
+  report-fuzz-failure:
+    name: Report failed fuzz runs
+    needs: fuzz
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      FUZZ_TARGETS: zip tar deb catalog_index debian_text upstream_record license manifest edit_tables compose_tables roundtrip
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the fuzz results
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fuzz-result-*
+          path: ${{ runner.temp }}/fuzz-result
+      - name: Report failed fuzz targets
+        shell: bash
+        run: |
+          status=0
+          read -ra targets <<< "$FUZZ_TARGETS"
+          for target in "${targets[@]}"; do
+            result="$RUNNER_TEMP/fuzz-result/fuzz-result-$target/status"
+            failures="$RUNNER_TEMP/fuzz-failures-$target"
+            if [[ ! -f "$result" ]]; then
+              printf '%s の結果が無い (打ち切りか取り消し)\n' "$target" > "$failures"
+            elif [[ "$(cat "$result")" != success ]]; then
+              printf '%s の結果: %s\n' "$target" "$(cat "$result")" > "$failures"
+            else
+              continue
+            fi
+            bin/report-ci-failure fuzz "$target" "$failures" || status=1
+          done
+          exit "$status"

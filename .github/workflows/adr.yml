@@ -180,6 +180,7 @@ jobs:
         run: |
           sh tests/release-ci-budget.sh
           sh tests/budget-issues.sh
+          sh tests/report-ci-failure.sh
       - name: Check CI budget
         id: budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
