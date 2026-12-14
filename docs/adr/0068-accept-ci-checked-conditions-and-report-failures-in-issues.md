@@ -1,6 +1,6 @@
 # ADR 0068: CI で確かめる受けいれ条件を待たずに採択し、満たさないときは Issue を立てる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
