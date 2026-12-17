@@ -3,7 +3,6 @@
 
 pub(crate) const UNICODE_VERSION: &str = "18.0.0";
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub(crate) const CLASS_SIZE: usize = {
     let mut count = 0;
     let mut index = 0;

@@ -1,16 +1,13 @@
 use crate::cache::{Cache, FetchResult};
 use crate::catalog::Catalog;
 use crate::compose::{self, PreflightReport, Recipe, Source, SourceDocument};
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 use crate::compose_ttf::{self, Export};
 use crate::embedded_license::EmbeddedLicense;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 use crate::glyphs::edit::{Edit, EditManifest};
 use crate::imports::Imports;
 use crate::license::{self, Format, LicenseReport, Use};
 use crate::local::LocalStore;
 use crate::matching::{Match, resolve, verified_license};
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 use crate::permissions::{self, Permission, PermissionUse, ProjectFont};
 use crate::{
     CopyResult, DocumentRole, Error, FontInfo, FontPurpose, FontSelection, FontSelectionBasis,
@@ -241,9 +238,6 @@ impl Library {
         };
         let mut catalog = None;
         if matches!(origin, None | Some(Origin::Catalog)) {
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            let used_index = false;
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
             let used_index = if purpose == FontPurpose::Project
                 && !license_text
                 && let Some(mut index) = crate::catalog::SearchIndex::open(&self.state_dir)
@@ -259,7 +253,6 @@ impl Library {
             };
             if !used_index {
                 let current = Catalog::open(&self.state_dir)?;
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if purpose == FontPurpose::Project && !license_text {
                     let _ = current.rebuild_search_index(&self.state_dir);
                 }
@@ -454,7 +447,6 @@ impl Library {
     }
 
     /// Composes the fixed editions in a recipe into a newly published directory.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn compose(&self, recipe: &Recipe, to: &Path) -> Result<Export> {
         self.with_composition_sources(recipe, |input| {
             let sources = input.sources();
@@ -482,7 +474,6 @@ impl Library {
 
     /// Checks the license of the source font of an edit and the output
     /// family before export (ADR 0047).
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn edit_preflight(&self, edit: &EditManifest) -> Result<PreflightReport> {
         self.with_edit_source(&edit.source, |source| {
             crate::glyphs::edit::preflight(edit, source)
@@ -491,7 +482,6 @@ impl Library {
 
     /// Edits the glyphs of a managed font into a newly published directory
     /// (ADR 0047).
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn edit_font(&self, edit: &EditManifest, to: &Path) -> Result<Edit> {
         self.with_edit_source(&edit.source, |source| {
             crate::glyphs::edit::edit(edit, source, to)
@@ -499,14 +489,12 @@ impl Library {
     }
 
     /// Reads a font edition for the batch editing API (ADR 0055).
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn inspect_font_for_batch(&self, id: &str) -> Result<crate::glyphs::batch::FontView> {
         let target = self.probe_target(id)?;
         crate::glyphs::batch::inspect(&target.bytes, target.face.unwrap_or(0))
     }
 
     /// Applies a batch to a managed font edition (ADR 0055).
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn edit_font_batch(
         &self,
         id: &str,
@@ -519,7 +507,6 @@ impl Library {
     /// The managed edition of the source of an edit. An ID that the
     /// management data does not have is `missing_font_source`, as in a
     /// composition (ADR 0047, ライセンスの確かめ).
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn with_edit_source<T>(
         &self,
         id: &str,
@@ -755,7 +742,6 @@ impl Library {
 
     /// Reports the output conditions of the exact font file in a Golem workspace.
     /// A project permission can be used without the font being installed in ktav.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn check_project_license(
         &self,
         project: &Path,
@@ -778,7 +764,6 @@ impl Library {
     }
 
     /// Rechecks the edition and restrictions before recording a portable permission.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub fn add_project_permission(
         &self,
         project: &Path,
@@ -806,7 +791,6 @@ impl Library {
         permissions::add(&root, font, purpose, basis, documents)
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn check_project_edition(
         &self,
         root: &Path,
@@ -897,7 +881,6 @@ impl Library {
         ))
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn find_project_edition(
         &self,
         expected: &ProjectFont,
@@ -1057,7 +1040,6 @@ impl PreparedFont {
     }
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn project_font(font: &ProjectFont, id: Option<&str>) -> FontInfo {
     FontInfo {
         id: id
@@ -1079,7 +1061,6 @@ fn project_font(font: &ProjectFont, id: Option<&str>) -> FontInfo {
     }
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn project_report(
     format: Format,
     usage: Use,
@@ -1524,6 +1505,6 @@ pub(crate) fn edition_error(font: &FontInfo, mut error: Error) -> Error {
     error
 }
 
-#[cfg(all(test, any(target_vendor = "apple", target_os = "linux")))]
+#[cfg(test)]
 #[path = "library/compose_tests.rs"]
 mod compose_tests;

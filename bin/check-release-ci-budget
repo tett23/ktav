@@ -18,7 +18,7 @@ if [ "${#seconds}" -gt 9 ]; then
   exit 1
 fi
 
-for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin wasm32-wasip1; do
+for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc wasm32-wasip1; do
   timing="$timings/$target.elapsed"
   if ! elapsed=$(awk '
     NR == 1 && /^(0|[1-9][0-9]*)$/ && length($0) <= 9 { seconds = $0 }

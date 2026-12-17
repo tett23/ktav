@@ -6,7 +6,6 @@ use std::{
     fs::{self, File, Metadata},
     io::{BufReader, Read, Seek, SeekFrom, Write},
     ops::Range,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -50,13 +49,47 @@ impl Fingerprint {
     }
 }
 
+#[cfg(unix)]
 impl From<Metadata> for Fingerprint {
     fn from(metadata: Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
         Self {
             device: metadata.dev(),
             inode: metadata.ino(),
             size: metadata.len(),
             modified: (metadata.mtime(), metadata.mtime_nsec()),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+impl From<Metadata> for Fingerprint {
+    fn from(metadata: Metadata) -> Self {
+        Self {
+            device: 0,
+            inode: 0,
+            size: metadata.len(),
+            modified: metadata
+                .modified()
+                .ok()
+                .map_or((0, 0), system_time_to_timestamp),
+        }
+    }
+}
+
+#[cfg(any(not(unix), test))]
+fn system_time_to_timestamp(time: std::time::SystemTime) -> (i64, i64) {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(duration) => (
+            i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
+            i64::from(duration.subsec_nanos()),
+        ),
+        Err(error) => {
+            let duration = error.duration();
+            (
+                -i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
+                -i64::from(duration.subsec_nanos()),
+            )
         }
     }
 }
@@ -212,6 +245,7 @@ pub(super) fn build(state: &Path) -> Result<usize> {
     write_index(state, fingerprint, catalog.fonts())
 }
 
+#[cfg_attr(target_os = "wasi", allow(dead_code))]
 pub(super) fn refresh(state: &Path, installed: &File, fonts: &[FontInfo]) -> Result<usize> {
     write_index(state, installed.metadata()?.into(), fonts)
 }
@@ -266,11 +300,12 @@ fn normalized_name(font: &FontInfo) -> String {
 mod tests {
     use super::*;
     use crate::{DocumentRole, LicenseDocument, LicenseKind};
-    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, SystemTime};
 
+    #[cfg(unix)]
     #[test]
     fn adr0073_i1_fingerprint_ignores_ctime() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = crate::tempfile::tempdir().unwrap();
         let path = dir.path().join("catalog.zip");
         fs::write(&path, b"catalog-bytes").unwrap();
@@ -296,6 +331,39 @@ mod tests {
         fs::write(&path, b"catalog-bytes-extended").unwrap();
         let size_fp = Fingerprint::from(fs::metadata(&path).unwrap());
         assert_ne!(size_fp, mtime_fp);
+    }
+
+    #[test]
+    fn adr0076_i2_windows_fingerprint_tracks_size_and_mtime() {
+        let dir = crate::tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.zip");
+        fs::write(&path, b"catalog-bytes").unwrap();
+
+        let snapshot = |meta: &Metadata| Fingerprint {
+            device: 0,
+            inode: 0,
+            size: meta.len(),
+            modified: meta
+                .modified()
+                .ok()
+                .map_or((0, 0), system_time_to_timestamp),
+        };
+
+        let meta1 = fs::metadata(&path).unwrap();
+        let fp1 = snapshot(&meta1);
+        assert_eq!(fp1, snapshot(&meta1));
+        assert_eq!(Fingerprint::from_bytes(&fp1.to_bytes()), fp1);
+
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+        drop(file);
+        let fp2 = snapshot(&fs::metadata(&path).unwrap());
+        assert_ne!(fp2, fp1);
+
+        fs::write(&path, b"catalog-bytes-extended").unwrap();
+        let fp3 = snapshot(&fs::metadata(&path).unwrap());
+        assert_ne!(fp3, fp2);
     }
 
     #[test]

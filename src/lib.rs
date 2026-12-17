@@ -4,24 +4,17 @@ pub mod base64;
 pub mod cache;
 pub mod catalog;
 pub mod compose;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 mod compose_cff;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 mod compose_color;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 mod compose_emoji;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 mod compose_identity;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 mod compose_layout;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub mod compose_ttf;
 pub mod deflate;
 mod embedded_license;
 mod font_data;
 #[doc(hidden)]
 pub mod fuzzing;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub mod glyphs;
 pub mod gzip;
 pub mod imports;
@@ -30,7 +23,6 @@ pub mod license;
 pub mod local;
 pub mod matching;
 mod model;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub mod permissions;
 mod platform;
 pub mod probe;
@@ -40,6 +32,7 @@ pub mod sha256;
 mod system;
 pub mod tar;
 pub mod tempfile;
+mod var_instance;
 pub mod zip;
 
 pub use embedded_license::{
@@ -50,6 +43,7 @@ pub use library::{
     FontSearchEntry, FontSearchResult, InstallResult, Library, PreparedFont, default_state_dir,
     default_system_font_index,
 };
+pub use license::{CopyleftScope, LicensePolicy};
 pub use model::{DocumentRole, Error, FontInfo, LicenseDocument, LicenseKind, Origin, Result};
 pub use purpose::{FontPurpose, FontSelection, FontSelectionBasis};
 pub use sfnt::{FaceMetadata, read_faces};

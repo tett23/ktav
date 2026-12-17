@@ -84,6 +84,255 @@ pub struct LicenseReport {
     pub documents: Vec<RequiredDocument>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyleftScope {
+    None,
+    Weak,
+    Strong,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LicensePolicy {
+    pub id: &'static str,
+    pub allows_modification: bool,
+    pub requires_attribution: bool,
+    pub copyleft: CopyleftScope,
+    pub allows_embedding: bool,
+    pub rfn_restriction: bool,
+    pub requires_license_text: bool,
+    pub requires_notice: bool,
+}
+
+pub const POLICIES: &[(LicenseKind, LicensePolicy)] = &[
+    (
+        LicenseKind::Ofl11,
+        LicensePolicy {
+            id: "OFL-1.1",
+            allows_modification: true,
+            requires_attribution: true,
+            copyleft: CopyleftScope::Strong,
+            allows_embedding: true,
+            rfn_restriction: true,
+            requires_license_text: true,
+            requires_notice: true,
+        },
+    ),
+    (
+        LicenseKind::Ipa10,
+        LicensePolicy {
+            id: "IPA",
+            allows_modification: false,
+            requires_attribution: true,
+            copyleft: CopyleftScope::Strong,
+            allows_embedding: true,
+            rfn_restriction: false,
+            requires_license_text: true,
+            requires_notice: false,
+        },
+    ),
+    (
+        LicenseKind::Mit,
+        LicensePolicy {
+            id: "MIT",
+            allows_modification: true,
+            requires_attribution: true,
+            copyleft: CopyleftScope::None,
+            allows_embedding: false,
+            rfn_restriction: false,
+            requires_license_text: true,
+            requires_notice: true,
+        },
+    ),
+    (
+        LicenseKind::Apache20,
+        LicensePolicy {
+            id: "Apache-2.0",
+            allows_modification: true,
+            requires_attribution: true,
+            copyleft: CopyleftScope::None,
+            allows_embedding: false,
+            rfn_restriction: false,
+            requires_license_text: true,
+            requires_notice: true,
+        },
+    ),
+    (
+        LicenseKind::CcBy40,
+        LicensePolicy {
+            id: "CC-BY-4.0",
+            allows_modification: true,
+            requires_attribution: true,
+            copyleft: CopyleftScope::None,
+            allows_embedding: true,
+            rfn_restriction: false,
+            requires_license_text: true,
+            requires_notice: true,
+        },
+    ),
+    (
+        LicenseKind::CcByNd40,
+        LicensePolicy {
+            id: "CC-BY-ND-4.0",
+            allows_modification: false,
+            requires_attribution: true,
+            copyleft: CopyleftScope::None,
+            allows_embedding: true,
+            rfn_restriction: false,
+            requires_license_text: true,
+            requires_notice: true,
+        },
+    ),
+    (
+        LicenseKind::Cc010,
+        LicensePolicy {
+            id: "CC0-1.0",
+            allows_modification: true,
+            requires_attribution: false,
+            copyleft: CopyleftScope::None,
+            allows_embedding: true,
+            rfn_restriction: false,
+            requires_license_text: false,
+            requires_notice: false,
+        },
+    ),
+    (
+        LicenseKind::Bsd2Clause,
+        LicensePolicy {
+            id: "BSD-2-Clause",
+            allows_modification: true,
+            requires_attribution: true,
+            copyleft: CopyleftScope::None,
+            allows_embedding: true,
+            rfn_restriction: false,
+            requires_license_text: true,
+            requires_notice: true,
+        },
+    ),
+    (
+        LicenseKind::Bsd3Clause,
+        LicensePolicy {
+            id: "BSD-3-Clause",
+            allows_modification: true,
+            requires_attribution: true,
+            copyleft: CopyleftScope::None,
+            allows_embedding: true,
+            rfn_restriction: false,
+            requires_license_text: true,
+            requires_notice: true,
+        },
+    ),
+    (
+        LicenseKind::Mpl20,
+        LicensePolicy {
+            id: "MPL-2.0",
+            allows_modification: true,
+            requires_attribution: true,
+            copyleft: CopyleftScope::Weak,
+            allows_embedding: true,
+            rfn_restriction: false,
+            requires_license_text: true,
+            requires_notice: true,
+        },
+    ),
+    (
+        LicenseKind::Ufl10,
+        LicensePolicy {
+            id: "UFL-1.0",
+            allows_modification: true,
+            requires_attribution: true,
+            copyleft: CopyleftScope::Strong,
+            allows_embedding: true,
+            rfn_restriction: false,
+            requires_license_text: true,
+            requires_notice: true,
+        },
+    ),
+];
+
+/// Returns the policy table entry for a known license kind.
+pub fn policy(kind: LicenseKind) -> Option<&'static LicensePolicy> {
+    POLICIES
+        .iter()
+        .find(|(entry_kind, _)| *entry_kind == kind)
+        .map(|(_, policy)| policy)
+}
+
+/// Maps a single standard SPDX identifier (or Debian DEP-5 short name) to `LicenseKind`.
+pub fn kind_from_spdx(identifier: &str) -> Option<LicenseKind> {
+    let trimmed = identifier.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(char::is_whitespace)
+        || trimmed.contains(',')
+        || trimmed.contains('(')
+        || trimmed.contains(')')
+    {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("OFL-1.1")
+        || trimmed.eq_ignore_ascii_case("OFL-1.1-RFN")
+        || trimmed.eq_ignore_ascii_case("OFL-1.1-no-RFN")
+        || trimmed.eq_ignore_ascii_case("SIL-OFL-1.1")
+    {
+        Some(LicenseKind::Ofl11)
+    } else if trimmed.eq_ignore_ascii_case("MIT") || trimmed.eq_ignore_ascii_case("Expat") {
+        Some(LicenseKind::Mit)
+    } else if trimmed.eq_ignore_ascii_case("Apache-2.0") {
+        Some(LicenseKind::Apache20)
+    } else if trimmed.eq_ignore_ascii_case("IPA") || trimmed.eq_ignore_ascii_case("IPA-1.0") {
+        Some(LicenseKind::Ipa10)
+    } else if trimmed.eq_ignore_ascii_case("CC-BY-4.0") {
+        Some(LicenseKind::CcBy40)
+    } else if trimmed.eq_ignore_ascii_case("CC-BY-ND-4.0") {
+        Some(LicenseKind::CcByNd40)
+    } else if trimmed.eq_ignore_ascii_case("CC0-1.0") {
+        Some(LicenseKind::Cc010)
+    } else if trimmed.eq_ignore_ascii_case("BSD-2-Clause") {
+        Some(LicenseKind::Bsd2Clause)
+    } else if trimmed.eq_ignore_ascii_case("BSD-3-Clause") {
+        Some(LicenseKind::Bsd3Clause)
+    } else if trimmed.eq_ignore_ascii_case("MPL-2.0") {
+        Some(LicenseKind::Mpl20)
+    } else if trimmed.eq_ignore_ascii_case("UFL-1.0")
+        || trimmed.eq_ignore_ascii_case("Ubuntu-font-1.0")
+    {
+        Some(LicenseKind::Ufl10)
+    } else {
+        None
+    }
+}
+
+/// Deterministically evaluates a `LicensePolicy` for a `FontPurpose` and `OS/2.fsType`.
+pub fn evaluate_policy(
+    policy: &LicensePolicy,
+    purpose: crate::FontPurpose,
+    os2_version: Option<u16>,
+    fs_type: Option<u16>,
+) -> crate::FontSelection {
+    if purpose.is_local_use() {
+        return crate::FontSelection::Enabled;
+    }
+    match purpose {
+        crate::FontPurpose::Compose if !policy.allows_modification => {
+            return crate::FontSelection::Disabled("modification_prohibited".into());
+        }
+        crate::FontPurpose::PdfEmbed { .. } if !policy.allows_embedding => {
+            return crate::FontSelection::Disabled("license_review_required".into());
+        }
+        _ => {}
+    }
+    match (os2_version, fs_type) {
+        (Some(version), Some(flags)) => {
+            if let Some(reason) = crate::purpose::embedding_restriction(version, flags, purpose) {
+                crate::FontSelection::Disabled(reason.into())
+            } else {
+                crate::FontSelection::Enabled
+            }
+        }
+        _ => crate::FontSelection::Disabled("embedding_unverified".into()),
+    }
+}
+
 const OFL_TEXT: &str = "https://openfontlicense.org/open-font-license-official-text/";
 const OFL_FAQ: &str = "https://openfontlicense.org/ofl-faq/";
 const IPA_TEXT: &str = "https://moji.or.jp/ipafont/license/";
@@ -162,57 +411,89 @@ fn assess(font: &FontInfo, usage: Use, supported: bool) -> FontReport {
     if !font.available {
         return review(report, "The selected font file is unavailable.");
     }
+    let Some(kind) = font.license_kind else {
+        if font.license_unconfirmed
+            || !font
+                .licenses
+                .iter()
+                .any(|document| document.role == DocumentRole::License)
+        {
+            return review(
+                report,
+                "The license document for this font edition has not been verified.",
+            );
+        }
+        return review(report, "The license of this font edition is unconfirmed.");
+    };
+    let Some(policy) = policy(kind) else {
+        return review(report, "Review the terms of this unsupported license.");
+    };
     if font.license_unconfirmed
-        || !font
-            .licenses
-            .iter()
-            .any(|document| document.role == DocumentRole::License)
+        || (policy.requires_license_text
+            && !font
+                .licenses
+                .iter()
+                .any(|document| document.role == DocumentRole::License))
     {
         return review(
             report,
             "The license document for this font edition has not been verified.",
         );
     }
-    match font.license_kind {
-        Some(LicenseKind::Ofl11) => ofl(font, usage, report),
-        Some(LicenseKind::Ipa10) => ipa(font, usage, report),
-        Some(LicenseKind::Mit) => permissive(
-            font,
-            usage,
-            report,
-            Reference {
-                rule: "MIT License: copyright and permission notice",
-                url: "https://opensource.org/license/mit",
-            },
-            Notices::Required,
-            "Review which portions of the font are embedded and how the MIT notice applies.",
-        ),
-        Some(LicenseKind::Apache20) => permissive(
-            font,
-            usage,
-            report,
-            Reference {
-                rule: "Apache License 2.0 Section 4",
-                url: "https://www.apache.org/licenses/LICENSE-2.0",
-            },
-            Notices::Recommended,
-            "Review how the Apache redistribution conditions apply to this embedding.",
-        ),
-        Some(_) => review(report, "Review the terms of this unsupported license."),
-        None => review(report, "The license of this font edition is unconfirmed."),
+    assess_policy(font, kind, policy, usage, report)
+}
+
+fn assess_policy(
+    font: &FontInfo,
+    kind: LicenseKind,
+    policy: &LicensePolicy,
+    usage: Use,
+    mut report: FontReport,
+) -> FontReport {
+    report.references = references_for(kind, usage);
+    if usage == Use::Embedded {
+        if !policy.allows_embedding {
+            return review(report, embedding_review_reason(kind));
+        }
+        report.body_credit_required = Some(false);
+        return report;
+    }
+    report.body_credit_required = Some(false);
+    if !policy.requires_license_text && !policy.requires_attribution && !policy.requires_notice {
+        report.status = Status::None;
+        return report;
+    }
+    report.status = Status::Required;
+    let notices = if kind == LicenseKind::Apache20 {
+        Notices::Recommended
+    } else if policy.requires_notice {
+        Notices::Required
+    } else {
+        Notices::None
+    };
+    report.documents = bundle_documents(font, notices);
+    report
+}
+
+fn embedding_review_reason(kind: LicenseKind) -> &'static str {
+    match kind {
+        LicenseKind::Mit => {
+            "Review which portions of the font are embedded and how the MIT notice applies."
+        }
+        LicenseKind::Apache20 => {
+            "Review how the Apache redistribution conditions apply to this embedding."
+        }
+        _ => "Review how this license applies to document embedding.",
     }
 }
 
-fn ofl(font: &FontInfo, usage: Use, mut report: FontReport) -> FontReport {
-    report.body_credit_required = Some(false);
-    if usage == Use::Embedded {
-        report.references.push(Reference {
+pub(crate) fn references_for(kind: LicenseKind, usage: Use) -> Vec<Reference> {
+    match (kind, usage) {
+        (LicenseKind::Ofl11, Use::Embedded) => vec![Reference {
             rule: "OFL FAQ 1.10, 1.12, and 1.13",
             url: OFL_FAQ,
-        });
-    } else {
-        report.status = Status::Required;
-        report.references = vec![
+        }],
+        (LicenseKind::Ofl11, _) => vec![
             Reference {
                 rule: "OFL 1.1 Condition 2",
                 url: OFL_TEXT,
@@ -221,44 +502,53 @@ fn ofl(font: &FontInfo, usage: Use, mut report: FontReport) -> FontReport {
                 rule: "OFL FAQ 1.15, 1.16, and 2.10",
                 url: OFL_FAQ,
             },
-        ];
-        report.documents = bundle_documents(font, Notices::Required);
+        ],
+        (LicenseKind::Ipa10, Use::Embedded) => vec![Reference {
+            rule: "IPA Font License Agreement 1.0 Article 2(5)",
+            url: IPA_TEXT,
+        }],
+        (LicenseKind::Ipa10, _) => vec![Reference {
+            rule: "IPA Font License Agreement 1.0 Articles 2(6) and 3(2)",
+            url: IPA_TEXT,
+        }],
+        (LicenseKind::Mit, _) => vec![Reference {
+            rule: "MIT License: copyright and permission notice",
+            url: "https://opensource.org/license/mit",
+        }],
+        (LicenseKind::Apache20, _) => vec![Reference {
+            rule: "Apache License 2.0 Section 4",
+            url: "https://www.apache.org/licenses/LICENSE-2.0",
+        }],
+        (LicenseKind::CcBy40, _) => vec![Reference {
+            rule: "CC BY 4.0 Section 3 (Attribution)",
+            url: "https://creativecommons.org/licenses/by/4.0/legalcode",
+        }],
+        (LicenseKind::CcByNd40, _) => vec![Reference {
+            rule: "CC BY-ND 4.0 Sections 2 and 3 (NoDerivatives, Attribution)",
+            url: "https://creativecommons.org/licenses/by-nd/4.0/legalcode",
+        }],
+        (LicenseKind::Cc010, _) => vec![Reference {
+            rule: "CC0 1.0 Public Domain Dedication",
+            url: "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+        }],
+        (LicenseKind::Bsd2Clause, _) => vec![Reference {
+            rule: "BSD 2-Clause License: copyright and conditions notice",
+            url: "https://opensource.org/license/bsd-2-clause",
+        }],
+        (LicenseKind::Bsd3Clause, _) => vec![Reference {
+            rule: "BSD 3-Clause License: copyright and conditions notice",
+            url: "https://opensource.org/license/bsd-3-clause",
+        }],
+        (LicenseKind::Mpl20, _) => vec![Reference {
+            rule: "MPL 2.0 Section 3.1–3.2 (File-level Copyleft)",
+            url: "https://www.mozilla.org/en-US/MPL/2.0/",
+        }],
+        (LicenseKind::Ufl10, _) => vec![Reference {
+            rule: "Ubuntu Font Licence 1.0 Sections 2 and 3 (Copyleft)",
+            url: "https://ubuntu.com/legal/font-licence",
+        }],
+        (LicenseKind::Other, _) => Vec::new(),
     }
-    report
-}
-
-fn ipa(font: &FontInfo, usage: Use, mut report: FontReport) -> FontReport {
-    report.body_credit_required = Some(false);
-    let rule = if usage == Use::Embedded {
-        "IPA Font License Agreement 1.0 Article 2(5)"
-    } else {
-        report.status = Status::Required;
-        report.documents = bundle_documents(font, Notices::None);
-        "IPA Font License Agreement 1.0 Articles 2(6) and 3(2)"
-    };
-    report.references.push(Reference {
-        rule,
-        url: IPA_TEXT,
-    });
-    report
-}
-
-fn permissive(
-    font: &FontInfo,
-    usage: Use,
-    mut report: FontReport,
-    reference: Reference,
-    notices: Notices,
-    embedding_review: &str,
-) -> FontReport {
-    report.references.push(reference);
-    if usage == Use::Embedded {
-        return review(report, embedding_review);
-    }
-    report.status = Status::Required;
-    report.body_credit_required = Some(false);
-    report.documents = bundle_documents(font, notices);
-    report
 }
 
 #[derive(Clone, Copy)]
@@ -343,7 +633,6 @@ pub(crate) fn set_selections(report: &mut LicenseReport, decisions: Vec<OutputDe
     refresh_summary(report);
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub(crate) fn apply_manual_permission(
     report: &mut LicenseReport,
     permission: &crate::permissions::Permission,

@@ -9,10 +9,10 @@
 
 pub(super) mod batch_view;
 mod cu2qu;
-pub(super) mod glyf;
+pub(crate) mod glyf;
 mod manifest;
 mod names;
-mod tables;
+pub(crate) mod tables;
 #[cfg(test)]
 mod tests;
 
@@ -30,7 +30,7 @@ use crate::compose_layout::{self, BuiltLayout, BuiltRules};
 use crate::compose_ttf::{self, Sequence, Transform};
 use crate::font_data::{Face, GlyphId};
 use crate::probe::{Finding, Severity};
-use crate::{Error, LicenseKind, Result};
+use crate::{Error, Result};
 use glyf::{Parsed, Point};
 use manifest::{Reference, reference};
 use serde::Serialize;
@@ -127,9 +127,9 @@ fn preflight_for(
     if !require_new_family {
         issues.retain(|issue| issue.code != "family_name_conflict");
     }
-    let kind = font
-        .license_kind
-        .filter(|kind| matches!(kind, LicenseKind::Ofl11 | LicenseKind::Mit));
+    let kind = font.license_kind.filter(|kind| {
+        crate::license::policy(*kind).is_some_and(|policy| policy.allows_modification)
+    });
     let references = kind.map(compose::license_references).unwrap_or_default();
     let allowed = kind.is_some() && issues.is_empty();
     Ok(PreflightReport {
@@ -364,11 +364,11 @@ struct SvgRecord {
 }
 
 /// An output glyph: its outline data, box and metrics.
-struct OutGlyph {
-    advance: u16,
-    lsb: i16,
-    bounds: Option<[i16; 4]>,
-    vertical: Option<(u16, i16)>,
+pub(crate) struct OutGlyph {
+    pub(crate) advance: u16,
+    pub(crate) lsb: i16,
+    pub(crate) bounds: Option<[i16; 4]>,
+    pub(crate) vertical: Option<(u16, i16)>,
 }
 
 fn edit_with(
@@ -377,12 +377,13 @@ fn edit_with(
     destination: &Path,
     seams: &Seams,
 ) -> Result<Edit> {
-    edit_with_plan(edit, source, destination, seams, None)
+    edit_with_plan(edit, source, destination, seams, None, None)
 }
 
 pub(super) fn apply_batch(
     plan: &Plan<'_>,
     source: &Source<'_>,
+    instantiated: Option<crate::var_instance::Instantiated>,
     destination: &Path,
 ) -> Result<Edit> {
     edit_with_plan(
@@ -391,6 +392,7 @@ pub(super) fn apply_batch(
         destination,
         &Seams::default(),
         Some(plan),
+        instantiated,
     )
 }
 
@@ -400,14 +402,22 @@ fn edit_with_plan(
     destination: &Path,
     seams: &Seams,
     batch: Option<&Plan<'_>>,
+    instantiated: Option<crate::var_instance::Instantiated>,
 ) -> Result<Edit> {
     if destination.symlink_metadata().is_ok() {
         return Err(destination_exists(destination));
     }
-    let face = Face::from_index(source.bytes, source.font.face)
+    let effective_bytes = instantiated
+        .as_ref()
+        .map_or(source.bytes, |inst| inst.bytes.as_slice());
+    let default_axes = instantiated
+        .as_ref()
+        .map(|inst| inst.default_axes.clone())
+        .unwrap_or_default();
+    let face = Face::from_index(effective_bytes, source.font.face)
         .map_err(|error| unsupported_source(error.to_string()))?;
     let original = Original::read(face, &edit.font)?;
-    let source_findings = findings(source.bytes, Some(source.font.face));
+    let source_findings = findings(effective_bytes, Some(source.font.face));
     if let Some(finding) = source_findings
         .iter()
         .find(|finding| finding.severity == Severity::Error)
@@ -417,7 +427,7 @@ fn edit_with_plan(
             finding.table, finding.kind, finding.message
         )));
     }
-    let unchanged = batch.is_some_and(|plan| plan.batch.edits.is_empty());
+    let unchanged = batch.is_some_and(|plan| plan.batch.edits.is_empty()) && instantiated.is_none();
     let report = preflight_for(edit, source, batch.is_none())?;
     if !report.allowed {
         return Err(preflight_failed(&report));
@@ -425,13 +435,21 @@ fn edit_with_plan(
     let edited = Edited::new(edit, &original, batch)?;
     if unchanged {
         let output = Output {
-            bytes: source.bytes.to_vec(),
+            bytes: effective_bytes.to_vec(),
             advances: Vec::new(),
             total: original.count,
             dropped: Vec::new(),
             layout: None,
         };
-        return publish(edit, source, &edited, &output, report, destination);
+        return publish(
+            edit,
+            source,
+            &edited,
+            &output,
+            report,
+            &default_axes,
+            destination,
+        );
     }
     let output = edited.font(seams, &source.font.path)?;
     edited.check(&output, &report.fonts[0].reserved_font_names)?;
@@ -453,7 +471,15 @@ fn edit_with_plan(
             new.join("; ")
         )));
     }
-    publish(edit, source, &edited, &output, report, destination)
+    publish(
+        edit,
+        source,
+        &edited,
+        &output,
+        report,
+        &default_axes,
+        destination,
+    )
 }
 
 /// The resolved edits of a manifest on a source font.
@@ -1031,12 +1057,20 @@ impl<'e, 'a> Edited<'e, 'a> {
                     } else {
                         Ok(vertical[usize::from(id)])
                     }
+                })
+                .transpose()?
+                .map(|(advance, tsb)| {
+                    let advance = self
+                        .batch
+                        .and_then(|batch| batch.vertical_advances.get(&id).map(|(value, _)| *value))
+                        .unwrap_or(advance);
+                    (advance, tsb)
                 });
             glyphs.push(OutGlyph {
                 advance: advances[usize::from(id)],
                 lsb,
                 bounds,
-                vertical: vertical.transpose()?,
+                vertical,
             });
         }
 
@@ -1105,7 +1139,10 @@ impl<'e, 'a> Edited<'e, 'a> {
             ),
         ));
         let codepoints: Vec<u32> = self.mapping.keys().copied().collect();
-        let max_context = if self.batch.is_some_and(|batch| !batch.pairs.is_empty()) {
+        let max_context = if self
+            .batch
+            .is_some_and(|batch| !batch.pairs.is_empty() || !batch.vertical_pairs.is_empty())
+        {
             Some(2)
         } else {
             (!self.alternates.is_empty()).then_some(1)
@@ -1134,9 +1171,12 @@ impl<'e, 'a> Edited<'e, 'a> {
         let mut dropped = Vec::new();
         let mut layout = None;
         if let Some(batch) = self.batch
-            && !batch.pairs.is_empty()
+            && (!batch.pairs.is_empty() || !batch.vertical_pairs.is_empty())
         {
-            out.push((*b"GPOS", compose_layout::batch::edit(face, &batch.pairs)?));
+            out.push((
+                *b"GPOS",
+                compose_layout::batch::edit(face, &batch.pairs, &batch.vertical_pairs)?,
+            ));
         }
         if !self.alternates.is_empty() {
             let lookups = variants::alternate_lookups(&self.alternates);
@@ -1689,16 +1729,25 @@ impl<'e, 'a> Edited<'e, 'a> {
                     ));
                 }
             }
-            if !batch.pairs.is_empty() {
-                let (pairs, _) = compose_layout::batch::pairs(&face)
-                    .map_err(|error| invalid_output(error.message))?;
-                for (&(left, right), &(value, index)) in &batch.pairs {
-                    if !pairs.iter().any(|pair| {
-                        pair.left == left
-                            && pair.right == right
-                            && pair.x_advance == value
-                            && pair.features.iter().any(|feature| feature == "kern")
-                    }) {
+            if !batch.vertical_advances.is_empty() {
+                let vmtx = face.vmtx().map_err(read)?;
+                for (&id, &(value, index)) in &batch.vertical_advances {
+                    if vmtx.advance(GlyphId::new(u32::from(id))) != Some(value) {
+                        return Err(super::batch::at_operation(
+                            invalid_output(format!(
+                                "The output vertical advance of glyph {id} is not {value}."
+                            )),
+                            index,
+                        ));
+                    }
+                }
+            }
+            for (pairs, vertical) in [(&batch.pairs, false), (&batch.vertical_pairs, true)] {
+                for (&(left, right), &(value, index)) in pairs {
+                    let effective =
+                        compose_layout::batch::effective_pair(&face, left, right, vertical)
+                            .map_err(|error| invalid_output(error.message))?;
+                    if effective != Some(i32::from(value)) {
                         return Err(super::batch::at_operation(
                             invalid_output(format!(
                                 "The output GPOS has no requested pair ({left}, {right})."
@@ -1766,7 +1815,11 @@ impl<'e, 'a> Edited<'e, 'a> {
             }
         }
         for tag in [b"GPOS", b"GDEF"] {
-            if tag == b"GPOS" && self.batch.is_some_and(|batch| !batch.pairs.is_empty()) {
+            if tag == b"GPOS"
+                && self.batch.is_some_and(|batch| {
+                    !batch.pairs.is_empty() || !batch.vertical_pairs.is_empty()
+                })
+            {
                 continue;
             }
             if face.table_data(tag) != original.table_data(tag) {
@@ -1965,6 +2018,8 @@ struct Record<'a> {
     font_sha256: String,
     preflight: PreflightReport,
     dropped_feature_params: &'a [String],
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    default_axes: &'a BTreeMap<String, f64>,
     notices: BTreeMap<String, PathBuf>,
 }
 
@@ -1974,6 +2029,7 @@ fn publish(
     edited: &Edited<'_, '_>,
     output: &Output,
     mut report: PreflightReport,
+    default_axes: &BTreeMap<String, f64>,
     destination: &Path,
 ) -> Result<Edit> {
     let parent = destination
@@ -2032,6 +2088,7 @@ fn publish(
         font_sha256: crate::sha256(&output.bytes),
         preflight: report,
         dropped_feature_params: &output.dropped,
+        default_axes,
         notices,
     };
     fs::write(folder.join(filename), &output.bytes)?;
@@ -2039,12 +2096,11 @@ fn publish(
         folder.join("edit.json"),
         serde_json::to_vec_pretty(&record)?,
     )?;
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    renameat_with(CWD, folder, CWD, destination, RenameFlags::NOREPLACE).map_err(|error| {
-        if error == rustix::io::Errno::EXIST {
+    crate::tempfile::rename_dir_noclobber(folder, destination).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
             destination_exists(destination)
         } else {
-            Error::from(std::io::Error::from(error))
+            Error::from(error)
         }
     })?;
     let _ = staging.keep();

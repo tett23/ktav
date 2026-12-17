@@ -1,9 +1,5 @@
 //! Composite font recipes and checks for redistribution of derived fonts.
 
-#[cfg_attr(
-    not(any(target_vendor = "apple", target_os = "linux")),
-    allow(dead_code)
-)]
 pub(crate) mod emoji_18;
 mod indesign_2027;
 mod indesign_2027_emoji;
@@ -64,6 +60,8 @@ pub struct Adjustment {
     pub horizontal_scale: f64,
     #[serde(default)]
     pub scale_from_center: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub axes: BTreeMap<String, f64>,
 }
 
 const fn hundred() -> f64 {
@@ -156,7 +154,6 @@ impl Recipe {
     }
 
     /// Whether only the emoji class selects the emoji face.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub(crate) fn emoji_face_is_dedicated(&self) -> bool {
         self.emoji.as_ref().is_some_and(|emoji| {
             self.classes()
@@ -205,6 +202,13 @@ fn validate_adjustment(name: &str, adjustment: &Adjustment, center_allowed: bool
         return Err(invalid_recipe(format!(
             "{name} cannot scale from the center with this class or baseline."
         )));
+    }
+    for (tag, &value) in &adjustment.axes {
+        if tag.len() != 4 || !tag.is_ascii() || !value.is_finite() {
+            return Err(invalid_recipe(format!(
+                "{name} has an invalid variation axis {tag:?}."
+            )));
+        }
     }
     Ok(())
 }
@@ -287,7 +291,6 @@ pub(crate) struct ManagedPreflight<'a> {
 }
 
 impl<'a> ManagedPreflight<'a> {
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     pub(crate) fn report(&self) -> &PreflightReport {
         &self.report
     }
@@ -348,7 +351,8 @@ fn preflight_sources(
     }
 
     let candidate = report.fonts.first().and_then(|font| font.license_kind);
-    if let Some(kind @ (LicenseKind::Ofl11 | LicenseKind::Mit)) = candidate
+    if let Some(kind) = candidate
+        && crate::license::policy(kind).is_some_and(|policy| policy.allows_modification)
         && report
             .fonts
             .iter()
@@ -369,7 +373,6 @@ fn preflight_sources(
     report
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub(crate) fn inspect_source(
     source: &Source<'_>,
     family: &str,
@@ -409,10 +412,10 @@ fn inspect_source_with_integrity(
             .as_ref()
             .is_none_or(|value| value.trim().is_empty())
         || font.license_unconfirmed
-        || !matches!(
-            font.license_kind,
-            Some(LicenseKind::Ofl11 | LicenseKind::Mit)
-        )
+        || !font
+            .license_kind
+            .and_then(crate::license::policy)
+            .is_some_and(|policy| policy.allows_modification)
     {
         issues.push(issue(
             id,
@@ -488,11 +491,17 @@ fn inspect_documents(
     integrity: SourceIntegrity,
 ) -> Vec<PreflightDocument> {
     let id = Some(source.font.id.as_str());
-    if !source
+    let requires_license_text = source
         .font
-        .licenses
-        .iter()
-        .any(|document| document.role == DocumentRole::License)
+        .license_kind
+        .and_then(crate::license::policy)
+        .is_none_or(|policy| policy.requires_license_text);
+    if requires_license_text
+        && !source
+            .font
+            .licenses
+            .iter()
+            .any(|document| document.role == DocumentRole::License)
     {
         issues.push(issue(
             id,
@@ -590,11 +599,7 @@ pub(crate) fn license_references(kind: LicenseKind) -> Vec<Reference> {
                 url: "https://openfontlicense.org/ofl-faq/",
             },
         ],
-        LicenseKind::Mit => vec![Reference {
-            rule: "MIT License: copyright and permission notice",
-            url: "https://opensource.org/license/mit",
-        }],
-        _ => Vec::new(),
+        _ => crate::license::references_for(kind, crate::license::Use::Bundled),
     }
 }
 

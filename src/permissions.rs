@@ -4,15 +4,12 @@ use crate::{
     license::{Format, Use},
     sha256,
 };
-use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, renameat, unlinkat};
-use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::{self, BufReader, Read, Write},
+    io::{BufReader, Read},
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 const STORE_DIR: &str = ".ktav";
@@ -239,42 +236,11 @@ pub(crate) fn project_bytes(root: &Path, relative: &Path) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn font_permissions(root: &Path) -> Result<Vec<Permission>> {
-    match store_directory(root, false)? {
-        None => Ok(Vec::new()),
-        Some(directory) => Ok(load(&directory)?.permissions),
-    }
+    store::font_permissions(root)
 }
 
 fn project_file(root: &Path, relative: &Path) -> Result<File> {
-    validate_relative(relative)?;
-    let path = root.join(relative).canonicalize()?;
-    let relative = path
-        .strip_prefix(root)
-        .ok()
-        .filter(|relative| !relative.as_os_str().is_empty())
-        .ok_or_else(|| {
-            Error::new(
-                "invalid_project_path",
-                "Expected a regular file inside the workspace.",
-            )
-        })?;
-    let mut directory = open(root, DIRECTORY, Mode::empty()).map_err(io::Error::from)?;
-    let mut parts = relative.iter().peekable();
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            let file = openat(&directory, part, REGULAR, Mode::empty()).map_err(io::Error::from)?;
-            let file = File::from(file);
-            if file.metadata()?.is_file() {
-                return Ok(file);
-            }
-            break;
-        }
-        directory = openat(&directory, part, DIRECTORY, Mode::empty()).map_err(io::Error::from)?;
-    }
-    Err(Error::new(
-        "invalid_project_path",
-        "Expected a regular file inside the workspace.",
-    ))
+    store::project_file(root, relative)
 }
 
 fn validate_relative(path: &Path) -> Result<()> {
@@ -308,49 +274,11 @@ fn validate_digest(value: &str) -> Result<()> {
     Ok(())
 }
 
-const DIRECTORY: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-
-const REGULAR: OFlags = OFlags::RDONLY
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC)
-    .union(OFlags::NONBLOCK);
-
-fn store_directory(root: &Path, create: bool) -> Result<Option<File>> {
-    let workspace = open(root, DIRECTORY, Mode::empty()).map_err(io::Error::from)?;
-    if create {
-        match mkdirat(
-            &workspace,
-            STORE_DIR,
-            Mode::RWXU | Mode::RGRP | Mode::XGRP | Mode::ROTH | Mode::XOTH,
-        ) {
-            Ok(()) | Err(Errno::EXIST) => {}
-            Err(error) => return Err(io::Error::from(error).into()),
-        }
-    }
-    match openat(&workspace, STORE_DIR, DIRECTORY, Mode::empty()) {
-        Ok(directory) => Ok(Some(File::from(directory))),
-        Err(Errno::NOENT) if !create => Ok(None),
-        Err(Errno::LOOP | Errno::NOTDIR) => Err(invalid_store(
-            "Use a regular .ktav directory inside the workspace.",
-        )),
-        Err(error) => Err(io::Error::from(error).into()),
-    }
-}
-
-fn load(directory: &File) -> Result<Store> {
-    let opened = match openat(directory, STORE_FILE, REGULAR, Mode::empty()) {
-        Ok(file) => File::from(file),
-        Err(Errno::NOENT) => return Ok(Store::default()),
-        Err(Errno::LOOP) => return Err(invalid_store("Use a regular font permissions file.")),
-        Err(error) => return Err(io::Error::from(error).into()),
-    };
-    if !opened.metadata()?.is_file() {
+fn parse_store(file: File) -> Result<Store> {
+    if !file.metadata()?.is_file() {
         return Err(invalid_store("Use a regular font permissions file."));
     }
-    let store: Store = serde_json::from_reader(BufReader::new(opened))?;
+    let store: Store = serde_json::from_reader(BufReader::new(file))?;
     if store.version != 1 {
         return Err(invalid_store("Unknown font permissions version."));
     }
@@ -367,37 +295,255 @@ fn load(directory: &File) -> Result<Store> {
 }
 
 fn update<T>(root: &Path, edit: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
-    let directory = store_directory(root, true)?.expect("a successful creation opens .ktav");
-    directory.lock()?;
-    let mut store = load(&directory)?;
-    let result = edit(&mut store)?;
-    write_store(&directory, &store)?;
-    Ok(result)
+    store::update(root, edit)
 }
 
-fn write_store(directory: &File, store: &Store) -> Result<()> {
-    static SERIAL: AtomicU64 = AtomicU64::new(0);
-    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
-    let (name, mut staging) = loop {
-        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
-        let name = format!(".font-permissions.{}.{serial}.tmp", std::process::id());
-        match openat(directory, name.as_str(), flags, Mode::RUSR | Mode::WUSR) {
-            Ok(staging) => break (name, File::from(staging)),
-            Err(Errno::EXIST) => continue,
-            Err(error) => return Err(io::Error::from(error).into()),
-        }
+#[cfg(unix)]
+mod store {
+    use super::{
+        Error, Permission, Result, STORE_DIR, STORE_FILE, Store, invalid_store, parse_store,
+        validate_relative,
     };
-    let result = (|| {
+    use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, renameat, unlinkat};
+    use rustix::io::Errno;
+    use std::{
+        fs::File,
+        io::{self, Write},
+        path::Path,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    const DIRECTORY: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+
+    const REGULAR: OFlags = OFlags::RDONLY
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC)
+        .union(OFlags::NONBLOCK);
+
+    pub(super) fn font_permissions(root: &Path) -> Result<Vec<Permission>> {
+        match store_directory(root, false)? {
+            None => Ok(Vec::new()),
+            Some(directory) => Ok(load(&directory)?.permissions),
+        }
+    }
+
+    pub(super) fn project_file(root: &Path, relative: &Path) -> Result<File> {
+        validate_relative(relative)?;
+        let path = root.join(relative).canonicalize()?;
+        let relative = path
+            .strip_prefix(root)
+            .ok()
+            .filter(|relative| !relative.as_os_str().is_empty())
+            .ok_or_else(|| {
+                Error::new(
+                    "invalid_project_path",
+                    "Expected a regular file inside the workspace.",
+                )
+            })?;
+        let mut directory = open(root, DIRECTORY, Mode::empty()).map_err(io::Error::from)?;
+        let mut parts = relative.iter().peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                let file =
+                    openat(&directory, part, REGULAR, Mode::empty()).map_err(io::Error::from)?;
+                let file = File::from(file);
+                if file.metadata()?.is_file() {
+                    return Ok(file);
+                }
+                break;
+            }
+            directory =
+                openat(&directory, part, DIRECTORY, Mode::empty()).map_err(io::Error::from)?;
+        }
+        Err(Error::new(
+            "invalid_project_path",
+            "Expected a regular file inside the workspace.",
+        ))
+    }
+
+    fn store_directory(root: &Path, create: bool) -> Result<Option<File>> {
+        let workspace = open(root, DIRECTORY, Mode::empty()).map_err(io::Error::from)?;
+        if create {
+            match mkdirat(
+                &workspace,
+                STORE_DIR,
+                Mode::RWXU | Mode::RGRP | Mode::XGRP | Mode::ROTH | Mode::XOTH,
+            ) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(error) => return Err(io::Error::from(error).into()),
+            }
+        }
+        match openat(&workspace, STORE_DIR, DIRECTORY, Mode::empty()) {
+            Ok(directory) => Ok(Some(File::from(directory))),
+            Err(Errno::NOENT) if !create => Ok(None),
+            Err(Errno::LOOP | Errno::NOTDIR) => Err(invalid_store(
+                "Use a regular .ktav directory inside the workspace.",
+            )),
+            Err(error) => Err(io::Error::from(error).into()),
+        }
+    }
+
+    fn load(directory: &File) -> Result<Store> {
+        let opened = match openat(directory, STORE_FILE, REGULAR, Mode::empty()) {
+            Ok(file) => File::from(file),
+            Err(Errno::NOENT) => return Ok(Store::default()),
+            Err(Errno::LOOP) => return Err(invalid_store("Use a regular font permissions file.")),
+            Err(error) => return Err(io::Error::from(error).into()),
+        };
+        parse_store(opened)
+    }
+
+    pub(super) fn update<T>(root: &Path, edit: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
+        let directory = store_directory(root, true)?.expect("a successful creation opens .ktav");
+        directory.lock()?;
+        let mut store = load(&directory)?;
+        let result = edit(&mut store)?;
+        write_store(&directory, &store)?;
+        Ok(result)
+    }
+
+    fn write_store(directory: &File, store: &Store) -> Result<()> {
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+        let (name, mut staging) = loop {
+            let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+            let name = format!(".font-permissions.{}.{serial}.tmp", std::process::id());
+            match openat(directory, name.as_str(), flags, Mode::RUSR | Mode::WUSR) {
+                Ok(staging) => break (name, File::from(staging)),
+                Err(Errno::EXIST) => continue,
+                Err(error) => return Err(io::Error::from(error).into()),
+            }
+        };
+        let result = (|| {
+            serde_json::to_writer_pretty(&mut staging, store)?;
+            staging.write_all(b"\n")?;
+            staging.sync_all()?;
+            renameat(directory, name.as_str(), directory, STORE_FILE).map_err(io::Error::from)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = unlinkat(directory, name.as_str(), AtFlags::empty());
+        }
+        result
+    }
+}
+
+#[cfg(not(unix))]
+mod store {
+    use super::{
+        Error, Permission, Result, STORE_DIR, STORE_FILE, Store, invalid_store, parse_store,
+        validate_relative,
+    };
+    use crate::tempfile::NamedTempFile;
+    use std::{
+        fs::{self, File, OpenOptions},
+        io::{self, Write},
+        path::{Path, PathBuf},
+    };
+
+    const LOCK_FILE: &str = ".font-permissions.lock";
+
+    pub(super) fn font_permissions(root: &Path) -> Result<Vec<Permission>> {
+        let dir = root.join(STORE_DIR);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.file_type().is_dir() => load(&dir).map(|store| store.permissions),
+            Ok(_) => Err(invalid_store(
+                "Use a regular .ktav directory inside the workspace.",
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn project_file(root: &Path, relative: &Path) -> Result<File> {
+        validate_relative(relative)?;
+        let path = root.join(relative).canonicalize()?;
+        let relative = path
+            .strip_prefix(root)
+            .ok()
+            .filter(|relative| !relative.as_os_str().is_empty())
+            .ok_or_else(|| {
+                Error::new(
+                    "invalid_project_path",
+                    "Expected a regular file inside the workspace.",
+                )
+            })?;
+        let mut current = PathBuf::from(root);
+        let mut parts = relative.iter().peekable();
+        while let Some(part) = parts.next() {
+            current.push(part);
+            let meta = fs::symlink_metadata(&current)?;
+            if meta.file_type().is_symlink() {
+                break;
+            }
+            if parts.peek().is_none() && meta.file_type().is_file() {
+                return Ok(File::open(&current)?);
+            }
+            if !meta.file_type().is_dir() {
+                break;
+            }
+        }
+        Err(Error::new(
+            "invalid_project_path",
+            "Expected a regular file inside the workspace.",
+        ))
+    }
+
+    fn ensure_store_directory(root: &Path) -> Result<PathBuf> {
+        let dir = root.join(STORE_DIR);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.file_type().is_dir() => Ok(dir),
+            Ok(_) => Err(invalid_store(
+                "Use a regular .ktav directory inside the workspace.",
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&dir)?;
+                Ok(dir)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn load(directory: &Path) -> Result<Store> {
+        let path = directory.join(STORE_FILE);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                Err(invalid_store("Use a regular font permissions file."))
+            }
+            Ok(_) => parse_store(File::open(&path)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Store::default()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn update<T>(root: &Path, edit: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
+        let directory = ensure_store_directory(root)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(LOCK_FILE))?;
+        lock.lock()?;
+        let mut store = load(&directory)?;
+        let result = edit(&mut store)?;
+        write_store(&directory, &store)?;
+        Ok(result)
+    }
+
+    fn write_store(directory: &Path, store: &Store) -> Result<()> {
+        let mut staging = NamedTempFile::new_in(directory)?;
         serde_json::to_writer_pretty(&mut staging, store)?;
         staging.write_all(b"\n")?;
-        staging.sync_all()?;
-        renameat(directory, name.as_str(), directory, STORE_FILE).map_err(io::Error::from)?;
+        staging.as_file().sync_all()?;
+        staging
+            .persist(directory.join(STORE_FILE))
+            .map_err(|error| error.error)?;
         Ok(())
-    })();
-    if result.is_err() {
-        let _ = unlinkat(directory, name.as_str(), AtFlags::empty());
     }
-    result
 }
 
 fn invalid_store(message: &str) -> Error {

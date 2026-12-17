@@ -126,3 +126,119 @@ fn adr0010_i3_a1_unverified_license_pair_does_not_inherit_another_version_rule()
     assert_eq!(report.documents.len(), 1);
     assert_eq!(report.documents[0].font_ids, ["Ipa10-1"]);
 }
+
+#[test]
+fn adr0079_i1_policy_table_determinism() {
+    use ktav_fonts::{
+        FontPurpose, FontSelection,
+        license::{POLICIES, evaluate_policy, policy},
+    };
+
+    for (expected, json_name) in [
+        (LicenseKind::Ofl11, "\"OFL-1.1\""),
+        (LicenseKind::Mit, "\"MIT\""),
+        (LicenseKind::Apache20, "\"Apache-2.0\""),
+        (LicenseKind::Ipa10, "\"IPA\""),
+    ] {
+        assert_eq!(serde_json::to_string(&expected).unwrap(), json_name);
+        assert_eq!(
+            serde_json::from_str::<LicenseKind>(json_name).unwrap(),
+            expected
+        );
+    }
+
+    let purposes = [
+        FontPurpose::Project,
+        FontPurpose::Print,
+        FontPurpose::PdfEmbed { whole_font: false },
+        FontPurpose::PdfEmbed { whole_font: true },
+        FontPurpose::HtmlBundle,
+        FontPurpose::EpubBundle,
+        FontPurpose::Compose,
+    ];
+    let fs_types = [0x0000_u16, 0x0002, 0x0100, 0x0200];
+
+    for &(kind, _) in POLICIES {
+        let p = policy(kind).unwrap();
+        for &purpose in &purposes {
+            for &fs_type in &fs_types {
+                let first = evaluate_policy(p, purpose, Some(3), Some(fs_type));
+                let second = evaluate_policy(p, purpose, Some(3), Some(fs_type));
+                assert_eq!(first, second);
+            }
+        }
+    }
+
+    let cc_by = policy(LicenseKind::CcBy40).unwrap();
+    assert!(matches!(
+        evaluate_policy(
+            cc_by,
+            FontPurpose::PdfEmbed { whole_font: false },
+            Some(3),
+            Some(0x0002)
+        ),
+        FontSelection::Disabled(ref r) if r == "embedding_restricted"
+    ));
+
+    let cc0 = font(LicenseKind::Cc010, "1", vec![]);
+    let cc0_bundle = check(Format::Html, Use::Bundled, &[cc0]);
+    assert_eq!(cc0_bundle.status, Status::None);
+    assert!(cc0_bundle.documents.is_empty());
+}
+
+#[test]
+fn adr0079_i2_no_derivative_compose_rejected_pdf_allowed() {
+    use ktav_fonts::{
+        FontPurpose, FontSelection,
+        license::{evaluate_policy, policy},
+    };
+
+    let cc_by_nd = policy(LicenseKind::CcByNd40).unwrap();
+    assert!(!cc_by_nd.allows_modification);
+    assert!(cc_by_nd.allows_embedding);
+    assert!(matches!(
+        evaluate_policy(cc_by_nd, FontPurpose::Compose, Some(3), Some(0)),
+        FontSelection::Disabled(ref r) if r == "modification_prohibited"
+    ));
+    assert_eq!(
+        evaluate_policy(
+            cc_by_nd,
+            FontPurpose::PdfEmbed { whole_font: false },
+            Some(3),
+            Some(0)
+        ),
+        FontSelection::Enabled
+    );
+
+    let nd_font = font(
+        LicenseKind::CcByNd40,
+        "1",
+        vec![document("LICENSE", b"CC-BY-ND-4.0", DocumentRole::License)],
+    );
+    let pdf = check(Format::Pdf, Use::Embedded, &[nd_font]);
+    assert_eq!(pdf.status, Status::None);
+    assert!(pdf.documents.is_empty());
+}
+
+#[test]
+fn adr0079_a1_spdx_additional_licenses_across_purposes() {
+    let cases = [
+        (LicenseKind::CcBy40, Status::None, Status::Required),
+        (LicenseKind::Cc010, Status::None, Status::None),
+        (LicenseKind::Bsd2Clause, Status::None, Status::Required),
+        (LicenseKind::Bsd3Clause, Status::None, Status::Required),
+        (LicenseKind::Mpl20, Status::None, Status::Required),
+        (LicenseKind::Ufl10, Status::None, Status::Required),
+    ];
+
+    for (kind, expected_pdf, expected_bundle) in cases {
+        let doc = document("LICENSE", b"license text", DocumentRole::License);
+        let f = font(kind, "1", vec![doc]);
+        let pdf = check(Format::Pdf, Use::Embedded, std::slice::from_ref(&f));
+        assert_eq!(pdf.status, expected_pdf, "{kind:?} pdf");
+        let html = check(Format::Html, Use::Bundled, std::slice::from_ref(&f));
+        assert_eq!(html.status, expected_bundle, "{kind:?} html");
+        let epub = check(Format::Epub, Use::Bundled, &[f]);
+        assert_eq!(epub.status, expected_bundle, "{kind:?} epub");
+    }
+}

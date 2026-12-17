@@ -23,13 +23,9 @@ mod multipart;
 pub(crate) mod sync;
 #[cfg(not(target_os = "wasi"))]
 pub use sync::{Publisher, sync, sync_all, sync_inventory};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod binary;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod search_index;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use search_index::SearchIndex;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod verified_index;
 
 const SCHEMA: u32 = 1;
@@ -124,7 +120,6 @@ pub(crate) struct Index {
 pub struct Catalog {
     index: Option<Index>,
     archive: Option<Mutex<ZipArchive<File>>>,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fingerprint: Option<search_index::Fingerprint>,
 }
 
@@ -136,37 +131,28 @@ impl Catalog {
                 return Ok(Self {
                     index: None,
                     archive: None,
-                    #[cfg(any(target_os = "macos", target_os = "linux"))]
                     fingerprint: None,
                 });
             }
             Err(error) => return Err(error.into()),
         };
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let fingerprint = file.metadata().ok().map(search_index::Fingerprint::from);
+        if let Some(fingerprint) = fingerprint.as_ref()
+            && let Some(index) = verified_index::load(state_dir, fingerprint)
         {
-            let fingerprint = file.metadata().ok().map(search_index::Fingerprint::from);
-            if let Some(fingerprint) = fingerprint.as_ref()
-                && let Some(index) = verified_index::load(state_dir, fingerprint)
-            {
-                let archive = ZipArchive::new(file).map_err(zip_error)?;
-                return Ok(Self {
-                    index: Some(index),
-                    archive: Some(Mutex::new(archive)),
-                    fingerprint: Some(fingerprint.clone()),
-                });
-            }
-            let mut catalog = Self::from_file(file)?;
-            if let (Some(fingerprint), Some(index)) = (fingerprint.as_ref(), catalog.index.as_ref())
-            {
-                let _ = verified_index::store(state_dir, fingerprint, index);
-            }
-            catalog.fingerprint = fingerprint;
-            Ok(catalog)
+            let archive = ZipArchive::new(file).map_err(zip_error)?;
+            return Ok(Self {
+                index: Some(index),
+                archive: Some(Mutex::new(archive)),
+                fingerprint: Some(fingerprint.clone()),
+            });
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            Self::from_file(file)
+        let mut catalog = Self::from_file(file)?;
+        if let (Some(fingerprint), Some(index)) = (fingerprint.as_ref(), catalog.index.as_ref()) {
+            let _ = verified_index::store(state_dir, fingerprint, index);
         }
+        catalog.fingerprint = fingerprint;
+        Ok(catalog)
     }
 
     fn from_file(file: File) -> Result<Self> {
@@ -175,18 +161,15 @@ impl Catalog {
         Ok(Self {
             index: Some(index),
             archive: Some(Mutex::new(archive)),
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
             fingerprint: None,
         })
     }
 
     /// Build an index for searching the currently selected catalog.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn build_search_index(state_dir: &Path) -> Result<usize> {
         search_index::build(state_dir)
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn rebuild_search_index(&self, state_dir: &Path) -> Result<()> {
         let (Some(index), Some(opened)) = (self.index.as_ref(), self.fingerprint.as_ref()) else {
             return Ok(());
@@ -256,17 +239,27 @@ impl Catalog {
     }
 }
 
-#[cfg(not(target_os = "wasi"))]
 pub fn build_from(definition: &Path, output: &Path) -> Result<Snapshot> {
     let inputs = toml::from_str(&fs::read_to_string(definition)?)
         .map_err(|error| catalog_error(error.to_string()))?;
-    let agent = https_agent();
-    build_with(&inputs, output, |url| {
-        let mut response = agent.get(url).call().map_err(network_error)?;
-        let mut bytes = Vec::new();
-        response.body_mut().as_reader().read_to_end(&mut bytes)?;
-        Ok(bytes)
-    })
+    #[cfg(not(target_os = "wasi"))]
+    {
+        let agent = https_agent();
+        build_with(&inputs, output, |url| {
+            let mut response = agent.get(url).call().map_err(network_error)?;
+            let mut bytes = Vec::new();
+            response.body_mut().as_reader().read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })
+    }
+    #[cfg(target_os = "wasi")]
+    {
+        build_with(&inputs, output, |_| {
+            Err(wasi_network_unavailable(
+                "Catalog build requires network access to fetch upstream archives on WASI.",
+            ))
+        })
+    }
 }
 
 enum Distribution {
@@ -620,10 +613,19 @@ fn insert_asset(
 }
 
 /// Switch to the specified version from the official ktav release assets.
-#[cfg(not(target_os = "wasi"))]
 pub fn update(state_dir: &Path, version: &str) -> Result<String> {
-    let agent = https_agent();
-    update_from(state_dir, version, |url| download(&agent, url))
+    #[cfg(not(target_os = "wasi"))]
+    {
+        let agent = https_agent();
+        update_from(state_dir, version, |url| download(&agent, url))
+    }
+    #[cfg(target_os = "wasi")]
+    {
+        let _ = (state_dir, version);
+        Err(wasi_network_unavailable(
+            "Remote catalog update is unavailable on WASI; pass --from <FILE> --sha256 <DIGEST>.",
+        ))
+    }
 }
 
 /// A response body with the `Content-Length` the server reported, if any.
@@ -767,22 +769,31 @@ pub const INDEX_LIMIT: u64 = 1 << 30;
 /// catalog ZIP to a temporary file; `on_download` receives its total size, or `None`
 /// when unknown, before any ZIP body is read. With `use_cache` false, the cache is
 /// neither read nor written.
-#[cfg(not(target_os = "wasi"))]
 pub fn list(
     state_dir: &Path,
     version: &str,
     use_cache: bool,
     on_download: impl FnMut(Option<u64>),
 ) -> Result<Vec<FontInfo>> {
-    let agent = https_agent();
-    list_with(
-        state_dir,
-        version,
-        use_cache,
-        INDEX_LIMIT,
-        |url| download(&agent, url),
-        on_download,
-    )
+    #[cfg(not(target_os = "wasi"))]
+    {
+        let agent = https_agent();
+        list_with(
+            state_dir,
+            version,
+            use_cache,
+            INDEX_LIMIT,
+            |url| download(&agent, url),
+            on_download,
+        )
+    }
+    #[cfg(target_os = "wasi")]
+    {
+        let _ = (state_dir, version, use_cache, on_download);
+        Err(wasi_network_unavailable(
+            "Remote catalog list is unavailable on WASI; pass --from <FILE> --sha256 <DIGEST>.",
+        ))
+    }
 }
 
 #[cfg(not(target_os = "wasi"))]
@@ -951,7 +962,7 @@ fn install_with(
     drop(archive);
     staging.as_file_mut().sync_all()?;
     let _installed = staging.persist(&target).map_err(|error| error.error)?;
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     {
         if let Ok(metadata) = _installed.metadata() {
             let _ = verified_index::store(state_dir, &metadata.into(), &index);
@@ -1008,7 +1019,6 @@ fn load_archive_index(archive: &mut ZipArchive<impl Read + Seek>) -> Result<(Vec
     Ok((bytes, index))
 }
 
-#[cfg(not(target_os = "wasi"))]
 /// Checks an index without its archive for the expected version (ADR 0014).
 pub(crate) fn parse_index(bytes: &[u8], version: &str) -> Result<Index> {
     let index = check_index(bytes)?;
@@ -1301,6 +1311,11 @@ fn zip_error(error: ZipError) -> Error {
 #[cfg(not(target_os = "wasi"))]
 fn network_error(error: ureq::Error) -> Error {
     Error::new("network", error.to_string())
+}
+
+#[cfg(target_os = "wasi")]
+fn wasi_network_unavailable(message: &str) -> Error {
+    Error::new("network_unavailable", message)
 }
 
 #[cfg(all(test, not(target_os = "wasi")))]
