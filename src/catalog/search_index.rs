@@ -19,7 +19,6 @@ pub(super) struct Fingerprint {
     inode: u64,
     size: u64,
     modified: (i64, i64),
-    changed: (i64, i64),
 }
 
 impl From<Metadata> for Fingerprint {
@@ -29,7 +28,6 @@ impl From<Metadata> for Fingerprint {
             inode: metadata.ino(),
             size: metadata.len(),
             modified: (metadata.mtime(), metadata.mtime_nsec()),
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
         }
     }
 }
@@ -153,7 +151,11 @@ pub(super) fn refresh(state: &Path, installed: &File, fonts: &[FontInfo]) -> Res
     write_index(state, installed.metadata()?.into(), fonts)
 }
 
-fn write_index(state: &Path, fingerprint: Fingerprint, fonts: &[FontInfo]) -> Result<usize> {
+pub(super) fn write_index(
+    state: &Path,
+    fingerprint: Fingerprint,
+    fonts: &[FontInfo],
+) -> Result<usize> {
     let path = index_path(state);
     fs::create_dir_all(state.join("catalog"))?;
     let mut staged = NamedTempFile::new_in(state.join("catalog"))?;
@@ -193,4 +195,53 @@ fn write_index(state: &Path, fingerprint: Fingerprint, fonts: &[FontInfo]) -> Re
 
 fn normalized_name(font: &FontInfo) -> String {
     format!("{} {}", font.family, font.style).to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn adr0073_i1_fingerprint_ignores_ctime() {
+        let dir = crate::tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.zip");
+        fs::write(&path, b"catalog-bytes").unwrap();
+
+        let original_fp = Fingerprint::from(fs::metadata(&path).unwrap());
+
+        // Change permissions to update ctime without changing content or mtime.
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(&path, perms).unwrap();
+        let chmod_fp = Fingerprint::from(fs::metadata(&path).unwrap());
+        assert_eq!(chmod_fp, original_fp);
+
+        // Changing modified time changes the fingerprint.
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+        drop(file);
+        let mtime_fp = Fingerprint::from(fs::metadata(&path).unwrap());
+        assert_ne!(mtime_fp, original_fp);
+
+        // Changing size changes the fingerprint.
+        fs::write(&path, b"catalog-bytes-extended").unwrap();
+        let size_fp = Fingerprint::from(fs::metadata(&path).unwrap());
+        assert_ne!(size_fp, mtime_fp);
+    }
+
+    #[test]
+    fn adr0073_i2_legacy_fingerprint_json_deserializes() {
+        let legacy_json = r#"{"device":1,"inode":2,"size":3,"modified":[4,5],"changed":[6,7]}"#;
+        let parsed: Fingerprint = serde_json::from_str(legacy_json).unwrap();
+        let expected = Fingerprint {
+            device: 1,
+            inode: 2,
+            size: 3,
+            modified: (4, 5),
+        };
+        assert_eq!(parsed, expected);
+    }
 }

@@ -808,3 +808,73 @@ fn adr0070_i4_corrupted_or_stale_cache_falls_back_to_archive() {
     fs::set_permissions(&catalog_dir, original_perms).unwrap();
     assert_eq!(opened.unwrap().version(), Some("1"));
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0073_i1_i2_ctime_change_and_legacy_headers_keep_caches_valid() {
+    use ktav_fonts::{FontPurpose, Library, Origin};
+    use std::os::unix::fs::PermissionsExt;
+
+    let state = tempfile::tempdir().unwrap();
+    let upstream = distribution(&font_fixture(), LICENSE);
+    let snapshot = build_with(
+        &inputs("1", "upstream-1", &upstream),
+        &state.path().join("1.zip"),
+        |_| Ok(upstream.clone()),
+    )
+    .unwrap();
+    install(state.path(), "1", &snapshot.path, &snapshot.sha256).unwrap();
+
+    let current_zip = state.path().join("catalog/current.zip");
+    let search_index_path = state.path().join("catalog/search-index.v1");
+    let verified_index_path = state.path().join("catalog/verified-index.v1");
+    assert!(search_index_path.is_file());
+    assert!(verified_index_path.is_file());
+
+    // Helper to inject legacy `"changed":[12345,67890]` into the JSON header of a cache file.
+    let inject_changed = |path: &std::path::Path| {
+        let bytes = fs::read(path).unwrap();
+        let header_len = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        let mut header: serde_json::Value =
+            serde_json::from_slice(&bytes[8..8 + header_len]).unwrap();
+        header["catalog"]["changed"] = serde_json::json!([12345_i64, 67890_i64]);
+        let new_header = serde_json::to_vec(&header).unwrap();
+        let mut out = Vec::with_capacity(8 + new_header.len() + (bytes.len() - 8 - header_len));
+        out.extend_from_slice(&(new_header.len() as u64).to_le_bytes());
+        out.extend_from_slice(&new_header);
+        out.extend_from_slice(&bytes[8 + header_len..]);
+        fs::write(path, &out).unwrap();
+        out
+    };
+
+    let legacy_search = inject_changed(&search_index_path);
+    let legacy_verified = inject_changed(&verified_index_path);
+
+    // Update current.zip ctime via chmod without altering content or mtime.
+    let mut perms = fs::metadata(&current_zip).unwrap().permissions();
+    perms.set_mode(0o600);
+    fs::set_permissions(&current_zip, perms).unwrap();
+
+    // Both caches should still hit without being rewritten.
+    let opened = Catalog::open(state.path()).unwrap();
+    assert_eq!(opened.version(), Some("1"));
+    assert_eq!(fs::read(&verified_index_path).unwrap(), legacy_verified);
+
+    let library = Library::open(state.path()).unwrap();
+    let mut found = Vec::new();
+    library
+        .visit_search_for(
+            None,
+            Some(Origin::Catalog),
+            false,
+            FontPurpose::Project,
+            0..1,
+            |entry| {
+                found.push(entry.font.family);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(found, ["Example"]);
+    assert_eq!(fs::read(&search_index_path).unwrap(), legacy_search);
+}
