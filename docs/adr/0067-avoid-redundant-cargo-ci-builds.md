@@ -1,6 +1,6 @@
 # ADR 0067: CI で Rust のビルドとテストをまとめる
 
-Status: accepted
+Status: superseded [{"part":"配布 CI における全ターゲットのテスト実行（I2 および関連記述）","by":["docs/adr/0069-split-release-ci-and-speed-up-builds.md"],"kind":"replace"}]
 
 ## 文脈
 

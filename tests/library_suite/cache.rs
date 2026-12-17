@@ -268,7 +268,7 @@ fn child(state: &Path, operation: &str, stamp: &str) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "adr0004_i2_i4_child_cache_operation",
+            "cache::adr0004_i2_i4_child_cache_operation",
             "--nocapture",
         ])
         .env("KTAV_CACHE_TEST_STATE", state)

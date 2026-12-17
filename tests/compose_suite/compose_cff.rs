@@ -1,17 +1,15 @@
 #![cfg(any(target_vendor = "apple", target_os = "linux"))]
 
-use ktav_fonts::tempfile;
-#[path = "support/adr0040_export.rs"]
-mod adr0040_export;
+use crate::adr0040_export;
+use crate::sofel_reader;
 use adr0040_export::export;
+use ktav_fonts::tempfile;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{CharacterClass, Recipe, Source, SourceDocument},
     compose_ttf::Allocation,
     sha256,
 };
-#[path = "support/sofel_reader.rs"]
-mod sofel_reader;
 use sofel_reader::{
     FontRef, GlyphId,
     sofel::{
@@ -117,7 +115,7 @@ fn font_fixture(character: char, use_cff: bool) -> Vec<u8> {
 
 fn with_sources(first_is_cff: bool, check: impl FnOnce(&[Source<'_>; 2])) {
     let bytes = [font_fixture('A', first_is_cff), font_fixture('B', true)];
-    let legal = include_bytes!("../LICENSE");
+    let legal = include_bytes!("../../LICENSE");
     let documents = [SourceDocument {
         path: "LICENSE".as_ref(),
         bytes: legal,

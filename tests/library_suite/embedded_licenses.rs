@@ -7,7 +7,7 @@ use ktav_fonts::{
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
-const OFL: &str = include_str!("../src/catalog/ofl-1.1.txt");
+const OFL: &str = include_str!("../../src/catalog/ofl-1.1.txt");
 const URL: &str = "https://example.test/font-license";
 
 #[test]

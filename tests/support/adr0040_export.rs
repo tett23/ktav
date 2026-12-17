@@ -22,22 +22,47 @@ thread_local! {
     static CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
-fn golden() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/adr0040/exports")
-        .join(format!("{}.tsv", env!("CARGO_CRATE_NAME")))
+fn split_thread_name(thread_name: &str) -> (&str, &str) {
+    match thread_name.split_once("::") {
+        Some((module, test_name)) => (module, test_name),
+        None => (env!("CARGO_CRATE_NAME"), thread_name),
+    }
 }
 
-fn expected() -> &'static BTreeMap<String, String> {
-    static EXPECTED: OnceLock<BTreeMap<String, String>> = OnceLock::new();
-    EXPECTED.get_or_init(|| {
-        std::fs::read_to_string(golden())
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .map(|(key, value)| (key.to_owned(), value.to_owned()))
-            .collect()
-    })
+fn golden_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/adr0040/exports")
+}
+
+fn golden(binary: &str) -> PathBuf {
+    golden_dir().join(format!("{binary}.tsv"))
+}
+
+fn expected(binary: &str) -> Option<&'static BTreeMap<String, String>> {
+    static EXPECTED: OnceLock<BTreeMap<String, BTreeMap<String, String>>> = OnceLock::new();
+    let all = EXPECTED.get_or_init(|| {
+        let mut by_binary = BTreeMap::new();
+        let Ok(entries) = std::fs::read_dir(golden_dir()) else {
+            return by_binary;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("tsv") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let map = std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| line.split_once('\t'))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect();
+            by_binary.insert(stem.to_owned(), map);
+        }
+        by_binary
+    });
+    all.get(binary)
 }
 
 pub fn export(
@@ -56,20 +81,22 @@ pub fn export(
         calls.get()
     });
     let thread = std::thread::current();
-    let key = format!("{}#{call}", thread.name().unwrap_or("unnamed"));
+    let (binary, test_name) = split_thread_name(thread.name().unwrap_or("unnamed"));
+    let key = format!("{test_name}#{call}");
     if std::env::var_os("KTAV_ADR0040_RECORD").is_some() {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(golden())
+            .open(golden(binary))
             .unwrap();
         file.write_all(format!("{key}\t{value}\n").as_bytes())
             .unwrap();
     } else {
+        let recorded = expected(binary).and_then(|map| map.get(&key));
         assert_eq!(
-            expected().get(&key),
+            recorded,
             Some(&value),
-            "ADR 0040: the export {key} differs from the recorded result"
+            "ADR 0040: the export {binary}::{key} differs from the recorded result"
         );
     }
     result

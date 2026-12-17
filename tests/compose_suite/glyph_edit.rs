@@ -5,14 +5,9 @@
 //! destination (I10).
 #![cfg(any(target_vendor = "apple", target_os = "linux"))]
 
-#[path = "support/layout_faces.rs"]
-mod layout_faces;
+use crate::edit_faces;
 
-#[path = "support/edit_faces.rs"]
-mod edit_faces;
-
-#[path = "support/sofel_reader.rs"]
-mod sofel_reader;
+use crate::sofel_reader;
 
 use edit_faces::*;
 use ktav_fonts::compose::{Source, SourceDocument};

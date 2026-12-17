@@ -1,25 +1,22 @@
 //! ADR 0032: color glyph tables of composite fonts. Every face is assembled
 //! in the test.
 
-#[path = "support/color_faces.rs"]
-mod color_faces;
+use crate::color_faces;
 use ktav_fonts::tempfile;
 
+use crate::adr0040_export;
+use crate::sofel_reader;
+use adr0040_export::export;
 use color_faces::{
     ColorFace, Paint, cbdt, cbdt_image, colr_v0, colr_v1, cpal, dupe, each_format, gzip, png, sbix,
     svg, unpack, words,
 };
-#[path = "support/adr0040_export.rs"]
-mod adr0040_export;
-use adr0040_export::export;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{Recipe, Source, SourceDocument},
     compose_ttf::allocate,
     sha256,
 };
-#[path = "support/sofel_reader.rs"]
-mod sofel_reader;
 use sofel_reader::{
     Cmap, FontRef, Glyph, GlyphId, covered, lookups,
     sofel::{self, gsub::SubstSubtable},

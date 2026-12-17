@@ -1232,10 +1232,9 @@ xcrun xctrace record --template 'Time Profiler' \
 
 ## リリース
 
-Release ワークフローは Linux x86-64、Linux AArch64、macOS Apple silicon の CLI をビルドしてテストする。
-ネイティブでは Cargo のテストで通常の CLI をビルドし、版を照合してからパッケージを作る。
-通常 CI では Clippy と Cargo の全ターゲットのテストを実行する。
-[ADR 0067](adr/0067-avoid-redundant-cargo-ci-builds.md)
+Release ワークフローは Linux x86-64、Linux AArch64、macOS Apple silicon の CLI を `cargo build --locked --release --bin ktav` でビルドし、版の照合と `--help` のスモーク検査を経てパッケージを作る。
+全ターゲットの単体テストと結合テストは通常 CI で実行する。Linux 2 ターゲットは `clang` と `mold` リンカを使い、キャッシュは `restore-keys` と `sccache` を併用する。
+[ADR 0069](adr/0069-split-release-ci-and-speed-up-builds.md)
 WASI 向けには `wasm32-wasip1` をビルドし、Wasmtime で `ktav.wasm` が起動し、ローカルカタログを検索できることを確認する。
 WASI 版の利用時は、Wasmtime にディレクトリを公開し、ハッシュを検証したカタログ ZIP の保管先を `--state-dir` で指定する。
 `ktav font` の四つのコマンドも WASI 版で使える。
@@ -1258,9 +1257,9 @@ Release ワークフローは、版の確認、各ターゲットのパッケー
 ## CI
 
 `adr` ジョブは `main` への push と pull request で、adr-guard v0.14.0 を使って ADR と変更不可の記録、文書のリンクを検査する（[ADR 0053](adr/0053-update-adr-guard-to-v0.14.0.md)）。文書だけの差分では `rust` をスキップする。ルートの `LICENSE` はテストの入力として扱う。
-Rust の検査が必要な場合は、`adr` が成功した後に `rust` で整形、依存の確かめ、clippy、ビルド、テストを実行する。依存の確かめでは、`cargo tree -i` で `read-fonts` と `skrifa` が依存に無いことを確かめる。clippy は既定の lint で動き、警告が一つでもあればジョブが失敗する。Cargo の依存取得物とビルド出力はキャッシュから復元できる。
+Rust の検査が必要な場合は、`adr` が成功した後に `rust` で `clang` と `mold` リンカおよび `sccache` を有効にして、整形、依存の確かめ、clippy、ビルド、統合した結合テスト群を含む全テストを実行する。依存の確かめでは、`cargo tree -i` で `read-fonts` と `skrifa` が依存に無いことを確かめる。clippy は既定の lint で動き、警告が一つでもあればジョブが失敗する。Cargo の依存取得物、ビルド出力、`sccache` のキャッシュはキャッシュから復元できる。
 実行したジョブの計測時間の合計を 300 秒以内とし、各ジョブのランナー割り当て前の待ち時間を除く。
-[ADR 0013](adr/0013-separate-adr-and-rust-ci.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)、[ADR 0038](adr/0038-run-clippy-in-ci.md)、[ADR 0040](adr/0040-read-fonts-with-sofel.md)
+[ADR 0013](adr/0013-separate-adr-and-rust-ci.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)、[ADR 0038](adr/0038-run-clippy-in-ci.md)、[ADR 0040](adr/0040-read-fonts-with-sofel.md)、[ADR 0069](adr/0069-split-release-ci-and-speed-up-builds.md)
 
 通常 CI の `main` への push と、配布 CI の配布条件を満たすタグの push または `main` での手動実行で、合計が予算を超えたら GitHub Issue に記録する。通常 CI と配布 CI は別の Issue で追跡する。超過の悪化、回復、回復後の再超過は、開いている Issue にコメントする。
 [ADR 0030](adr/0030-report-ci-budget-violations-in-github-issues.md)

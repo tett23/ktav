@@ -109,6 +109,17 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Install mold and clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang mold
+          echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      - name: Configure sccache
+        run: |
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_DIR=$HOME/.cache/sccache" >> "$GITHUB_ENV"
       - name: Identify the Rust cache
         id: rust_cache_key
         shell: bash
@@ -128,6 +139,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/git/db
+            ~/.cache/sccache
             target
           key: ${{ steps.rust_cache_key.outputs.key }}
           restore-keys: ${{ steps.rust_cache_key.outputs.restore_key }}
@@ -165,6 +177,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/git/db
+            ~/.cache/sccache
             target
           key: ${{ steps.rust_cache_key.outputs.key }}
       - name: Check out budget checker

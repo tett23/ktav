@@ -91,7 +91,7 @@ fn adr0052_i4_registered_targets_match_seed_directories_and_the_workflow() {
         .map(|path| file_name(path))
         .collect();
     let registered = TARGETS.iter().map(|(name, _)| (*name).to_owned()).collect();
-    let matrix = include_str!("../.github/workflows/fuzz-scheduled.yml")
+    let matrix = include_str!("../../.github/workflows/fuzz-scheduled.yml")
         .lines()
         .find_map(|line| line.trim().strip_prefix("target: ["))
         .and_then(|line| line.strip_suffix(']'))
@@ -156,7 +156,7 @@ fn scheduled_triggers_only(workflow: &str) -> bool {
 #[test]
 fn adr0052_i5_only_scheduled_and_manual_events_start_the_workflow() {
     assert!(scheduled_triggers_only(include_str!(
-        "../.github/workflows/fuzz-scheduled.yml"
+        "../../.github/workflows/fuzz-scheduled.yml"
     )));
     assert!(!scheduled_triggers_only(
         "on:\n  schedule:\n    - cron: '23 3 * * 1,4'\n  workflow_dispatch:\n  push:\n"

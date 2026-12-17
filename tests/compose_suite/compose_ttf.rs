@@ -1,15 +1,13 @@
-use ktav_fonts::tempfile;
-#[path = "support/adr0040_export.rs"]
-mod adr0040_export;
+use crate::adr0040_export;
+use crate::sofel_reader;
 use adr0040_export::export;
+use ktav_fonts::tempfile;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{CharacterClass, Recipe, Source, SourceDocument},
     compose_ttf::Allocation,
     sha256,
 };
-#[path = "support/sofel_reader.rs"]
-mod sofel_reader;
 use sofel_reader::{
     FontRef, Glyph, GlyphId, features, lookups,
     sofel::gsub::{SubstSubtable, effective_type},

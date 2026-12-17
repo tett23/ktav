@@ -1,0 +1,32 @@
+#[path = "library_suite/adr0040_font_reading.rs"]
+mod adr0040_font_reading;
+#[path = "library_suite/aleph_integration.rs"]
+mod aleph_integration;
+#[path = "library_suite/architecture.rs"]
+mod architecture;
+#[path = "library_suite/cache.rs"]
+mod cache;
+#[path = "library_suite/catalog.rs"]
+mod catalog;
+#[path = "library_suite/embedded_licenses.rs"]
+mod embedded_licenses;
+#[path = "library_suite/font_batch.rs"]
+mod font_batch;
+#[path = "library_suite/font_probe.rs"]
+mod font_probe;
+#[path = "library_suite/fuzz_inputs.rs"]
+mod fuzz_inputs;
+#[path = "library_suite/import_api.rs"]
+mod import_api;
+#[path = "library_suite/imports.rs"]
+mod imports;
+#[path = "library_suite/license.rs"]
+mod license;
+#[path = "library_suite/license_additional.rs"]
+mod license_additional;
+#[path = "library_suite/local.rs"]
+mod local;
+#[path = "library_suite/reimplemented_dependencies.rs"]
+mod reimplemented_dependencies;
+#[path = "library_suite/search_stream.rs"]
+mod search_stream;
