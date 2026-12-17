@@ -221,9 +221,9 @@ fn adr0073_i3_visit_search_for_rebuilds_missing_search_index() {
     let library = make_catalog(root.path(), false);
     let state_dir = root.path().join("state");
     let catalog_dir = state_dir.join("catalog");
-    let index_path = catalog_dir.join("search-index.v1");
+    let index_path = catalog_dir.join("search-index.v2");
 
-    // Remove search-index.v1 and verify fallback rebuilds it.
+    // Remove search-index.v2 and verify fallback rebuilds it.
     fs::remove_file(&index_path).unwrap();
     assert!(!index_path.exists());
 
@@ -244,7 +244,7 @@ fn adr0073_i3_visit_search_for_rebuilds_missing_search_index() {
     assert_eq!(first_families.len(), 2);
     assert!(
         index_path.is_file(),
-        "visit_search_for fallback should rebuild search-index.v1"
+        "visit_search_for fallback should rebuild search-index.v2"
     );
 
     // Subsequent search uses the rebuilt index and returns identical results.
@@ -264,7 +264,7 @@ fn adr0073_i3_visit_search_for_rebuilds_missing_search_index() {
         .unwrap();
     assert_eq!(second_families, first_families);
 
-    // When catalog dir is read-only, missing search-index.v1 does not fail search.
+    // When catalog dir is read-only, missing search-index.v2 does not fail search.
     fs::remove_file(&index_path).unwrap();
     let original_perms = fs::metadata(&catalog_dir).unwrap().permissions();
     let mut readonly_perms = original_perms.clone();
@@ -289,7 +289,7 @@ fn adr0073_i3_visit_search_for_rebuilds_missing_search_index() {
     assert_eq!(readonly_families, first_families);
     assert!(!index_path.exists());
 
-    // Empty state_dir without current.zip succeeds without creating search-index.v1.
+    // Empty state_dir without current.zip succeeds without creating search-index.v2.
     let empty_root = tempfile::tempdir().unwrap();
     let empty_lib = Library::open(empty_root.path()).unwrap();
     empty_lib
@@ -302,5 +302,5 @@ fn adr0073_i3_visit_search_for_rebuilds_missing_search_index() {
             |_| unreachable!(),
         )
         .unwrap();
-    assert!(!empty_root.path().join("catalog/search-index.v1").exists());
+    assert!(!empty_root.path().join("catalog/search-index.v2").exists());
 }

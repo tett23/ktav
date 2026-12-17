@@ -24,6 +24,8 @@ pub(crate) mod sync;
 #[cfg(not(target_os = "wasi"))]
 pub use sync::{Publisher, sync, sync_all, sync_inventory};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod binary;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod search_index;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use search_index::SearchIndex;
@@ -101,13 +103,13 @@ pub struct Provenance {
     pub member: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 struct Asset {
     sha256: String,
     provenance: Provenance,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct Index {
     schema: u32,
     version: String,
