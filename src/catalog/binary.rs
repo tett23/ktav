@@ -206,6 +206,13 @@ fn encode_license_kind(kind: LicenseKind) -> u8 {
         LicenseKind::Apache20 => 2,
         LicenseKind::Ipa10 => 3,
         LicenseKind::Other => 4,
+        LicenseKind::CcBy40 => 5,
+        LicenseKind::CcByNd40 => 6,
+        LicenseKind::Cc010 => 7,
+        LicenseKind::Bsd2Clause => 8,
+        LicenseKind::Bsd3Clause => 9,
+        LicenseKind::Mpl20 => 10,
+        LicenseKind::Ufl10 => 11,
     }
 }
 
@@ -216,6 +223,13 @@ fn decode_license_kind(tag: u8) -> std::result::Result<LicenseKind, &'static str
         2 => Ok(LicenseKind::Apache20),
         3 => Ok(LicenseKind::Ipa10),
         4 => Ok(LicenseKind::Other),
+        5 => Ok(LicenseKind::CcBy40),
+        6 => Ok(LicenseKind::CcByNd40),
+        7 => Ok(LicenseKind::Cc010),
+        8 => Ok(LicenseKind::Bsd2Clause),
+        9 => Ok(LicenseKind::Bsd3Clause),
+        10 => Ok(LicenseKind::Mpl20),
+        11 => Ok(LicenseKind::Ufl10),
         _ => Err("invalid license kind tag in binary cache"),
     }
 }

@@ -1,8 +1,7 @@
 //! Selection rules for a specific use of a font edition.
 
 use crate::{
-    DocumentRole, EmbeddedLicense, EmbeddedText, EmbeddingFlags, FontInfo, LicenseKind,
-    LicenseStatus, Origin,
+    DocumentRole, EmbeddedLicense, EmbeddedText, EmbeddingFlags, FontInfo, LicenseStatus, Origin,
 };
 use serde::{Serialize, Serializer};
 
@@ -84,10 +83,16 @@ pub(crate) fn select(
         };
         kind
     };
+    let Some(policy) = crate::license::policy(kind) else {
+        return disabled("license_review_required");
+    };
     if purpose.is_local_use() {
         return FontSelection::Enabled;
     }
     if purpose == FontPurpose::Compose {
+        if !policy.allows_modification {
+            return disabled("modification_prohibited");
+        }
         if font.origin == Origin::Local {
             return disabled("composition_source_unsupported");
         }
@@ -98,10 +103,7 @@ pub(crate) fn select(
         {
             return disabled("font_license_unverified");
         }
-        if !matches!(kind, LicenseKind::Mit | LicenseKind::Ofl11) {
-            return disabled("composition_license_unverified");
-        }
-        if embedded.is_some_and(|license| !license.reserved_names_known) {
+        if policy.rfn_restriction && embedded.is_some_and(|license| !license.reserved_names_known) {
             return disabled("reserved_font_names_unverified");
         }
         if font.version.as_deref().is_none_or(str::is_empty)
@@ -109,13 +111,7 @@ pub(crate) fn select(
         {
             return disabled("font_edition_unverified");
         }
-    } else if matches!(purpose, FontPurpose::PdfEmbed { .. })
-        && !matches!(kind, LicenseKind::Ofl11 | LicenseKind::Ipa10)
-        || !matches!(
-            kind,
-            LicenseKind::Ofl11 | LicenseKind::Ipa10 | LicenseKind::Mit | LicenseKind::Apache20
-        )
-    {
+    } else if matches!(purpose, FontPurpose::PdfEmbed { .. }) && !policy.allows_embedding {
         return disabled("license_review_required");
     }
     technical_restriction(embedded, metrics, purpose).map_or(FontSelection::Enabled, disabled)

@@ -608,13 +608,248 @@ fn visit_unindexed(
 }
 
 fn visit_with_license(
-    mut font: FontInfo,
+    font: FontInfo,
     license: EmbeddedLicense,
+    visit: &mut impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
+) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let doc_root = Some(Path::new("/usr/share/doc"));
+    #[cfg(not(target_os = "linux"))]
+    let doc_root: Option<&Path> = None;
+    visit_with_license_in(font, license, doc_root, visit)
+}
+
+fn visit_with_license_in(
+    mut font: FontInfo,
+    mut license: EmbeddedLicense,
+    doc_root: Option<&Path>,
     visit: &mut impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
 ) -> Result<()> {
     font.license_kind = license.kind;
     font.license_unconfirmed = license.kind.is_none();
+    if let Some(root) = doc_root {
+        supplement_from_dep5(&mut font, &mut license, root);
+    }
     visit(font, license)
+}
+
+pub(crate) fn supplement_from_dep5(
+    font: &mut FontInfo,
+    license: &mut EmbeddedLicense,
+    doc_root: &Path,
+) {
+    use crate::embedded_license::LicenseStatus;
+    if license.kind.is_some()
+        || !matches!(
+            license.status,
+            LicenseStatus::Missing | LicenseStatus::Incomplete
+        )
+    {
+        return;
+    }
+    let Some((kind, copyright_path, digest)) = find_dep5_license(&font.path, doc_root) else {
+        return;
+    };
+    font.licenses.push(crate::LicenseDocument {
+        path: copyright_path,
+        sha256: digest,
+        role: crate::DocumentRole::License,
+    });
+    font.license_kind = Some(kind);
+    font.license_unconfirmed = false;
+    license.kind = Some(kind);
+    license.status = LicenseStatus::Verified;
+}
+
+fn find_dep5_license(
+    font_path: &Path,
+    doc_root: &Path,
+) -> Option<(crate::LicenseKind, PathBuf, String)> {
+    let dir_hints = font_package_hints(font_path);
+    let mut candidate_paths = Vec::new();
+    for hint in &dir_hints {
+        for pkg in [
+            hint.clone(),
+            format!("fonts-{hint}"),
+            format!("ttf-{hint}"),
+            format!("otf-{hint}"),
+        ] {
+            let path = doc_root.join(&pkg).join("copyright");
+            if path.is_file() && !candidate_paths.contains(&path) {
+                candidate_paths.push(path);
+            }
+        }
+    }
+    let mut matches = Vec::new();
+    for path in &candidate_paths {
+        if let Some(found) = check_dep5_file(path, font_path, false) {
+            matches.push(found);
+        }
+    }
+    if matches.is_empty()
+        && let Ok(entries) = fs::read_dir(doc_root)
+    {
+        let mut extra_paths: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path().join("copyright"))
+            .filter(|path| path.is_file() && !candidate_paths.contains(path))
+            .collect();
+        extra_paths.sort();
+        for path in extra_paths {
+            let pkg_name = path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            let is_hinted = dir_hints.iter().any(|hint| {
+                pkg_name == hint
+                    || pkg_name.strip_prefix("fonts-") == Some(hint.as_str())
+                    || pkg_name.strip_prefix("ttf-") == Some(hint.as_str())
+                    || pkg_name.strip_prefix("otf-") == Some(hint.as_str())
+            });
+            if let Some(found) = check_dep5_file(&path, font_path, !is_hinted) {
+                matches.push(found);
+            }
+        }
+    }
+    let first = matches.first()?;
+    if matches.iter().all(|(kind, _, _)| *kind == first.0) {
+        Some(first.clone())
+    } else {
+        None
+    }
+}
+
+fn check_dep5_file(
+    copyright_path: &Path,
+    font_path: &Path,
+    require_specific: bool,
+) -> Option<(crate::LicenseKind, PathBuf, String)> {
+    let bytes = fs::read(copyright_path).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let kind = parse_dep5_for_font(text, font_path, require_specific)?;
+    Some((kind, copyright_path.to_path_buf(), sha256(&bytes)))
+}
+
+fn font_package_hints(font_path: &Path) -> Vec<String> {
+    let mut hints = Vec::new();
+    let mut current = font_path.parent();
+    while let Some(dir) = current {
+        if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+            let lower = name.to_ascii_lowercase();
+            if !matches!(
+                lower.as_str(),
+                "fonts" | "truetype" | "opentype" | "type1" | "share" | "usr" | "local"
+            ) && !hints.contains(&lower)
+            {
+                hints.push(lower);
+            }
+        }
+        current = dir.parent();
+    }
+    hints
+}
+
+pub(crate) fn parse_dep5_for_font(
+    text: &str,
+    font_path: &Path,
+    require_specific: bool,
+) -> Option<crate::LicenseKind> {
+    let paragraphs = dep5_paragraphs(text);
+    let header = paragraphs.first()?;
+    if !dep5_field(header, "format").is_some_and(|format| format.contains("copyright-format/1.0")) {
+        return None;
+    }
+    let mut matched_license: Option<&str> = None;
+    for paragraph in &paragraphs[1..] {
+        let Some(files) = dep5_field(paragraph, "files") else {
+            continue;
+        };
+        if dep5_files_match(files, font_path, require_specific) {
+            matched_license = dep5_field(paragraph, "license");
+        }
+    }
+    let license_field = matched_license?;
+    let short_name = license_field.lines().next()?.trim();
+    crate::license::kind_from_spdx(short_name)
+}
+
+fn dep5_paragraphs(text: &str) -> Vec<Vec<(String, String)>> {
+    let mut paragraphs = Vec::new();
+    let mut current: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            if !current.is_empty() {
+                paragraphs.push(std::mem::take(&mut current));
+            }
+        } else if line.starts_with([' ', '\t']) {
+            if let Some((_, value)) = current.last_mut() {
+                value.push('\n');
+                value.push_str(&line[1..]);
+            }
+        } else if let Some((key, value)) = line.split_once(':') {
+            current.push((key.trim().to_owned(), value.trim().to_owned()));
+        }
+    }
+    if !current.is_empty() {
+        paragraphs.push(current);
+    }
+    paragraphs
+}
+
+fn dep5_field<'a>(paragraph: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    paragraph
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(key))
+        .map(|(_, value)| value.as_str())
+}
+
+fn dep5_files_match(files: &str, font_path: &Path, require_specific: bool) -> bool {
+    let file_name = font_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let path_str = font_path.to_string_lossy();
+    let trimmed_path = path_str.trim_start_matches('/');
+    let mut suffixes = vec![trimmed_path];
+    for (idx, ch) in trimmed_path.char_indices() {
+        if ch == '/' {
+            suffixes.push(&trimmed_path[idx + 1..]);
+        }
+    }
+    files.split_whitespace().any(|pattern| {
+        if pattern.starts_with("debian/") {
+            return false;
+        }
+        if require_specific && (file_name.is_empty() || !pattern.contains(file_name)) {
+            return false;
+        }
+        glob_match(pattern, file_name) || suffixes.iter().any(|suffix| glob_match(pattern, suffix))
+    })
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star_p, mut star_t) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 fn identity(path: &Path, file_digest: &str, face: u32) -> String {
@@ -1979,5 +2214,151 @@ mod tests {
         let collected_both =
             collect_windows_font_paths(Some(windir.as_os_str()), Some(local_app_data.as_os_str()));
         assert_eq!(collected_both, vec![user_ttc, ttf, otf]);
+    }
+
+    #[test]
+    fn adr0079_i4_linux_dep5_copyright_lookup_and_fallback() {
+        let dir = crate::tempfile::tempdir().unwrap();
+        let doc_root = dir.path().join("usr/share/doc");
+        let font_dir = dir.path().join("usr/share/fonts/truetype/sample");
+        fs::create_dir_all(&font_dir).unwrap();
+        let font_path = font_dir.join("Sample-Regular.ttf");
+        fs::write(&font_path, font_bytes(&[(1, "Sample"), (2, "Regular")])).unwrap();
+
+        let make_font = || {
+            let bytes = fs::read(&font_path).unwrap();
+            let license = EmbeddedLicense::from_bytes(&bytes, 0, false);
+            let mut info = row(&font_path, 0, [Some("Sample".into()), None, None], true);
+            info.sha256 = sha256(&bytes);
+            info.id = identity(&font_path, &info.sha256, 0);
+            (info, license)
+        };
+
+        // Missing copyright file falls back to Missing / unconfirmed.
+        let (mut info, mut license) = make_font();
+        supplement_from_dep5(&mut info, &mut license, &doc_root);
+        assert_eq!(license.status, LicenseStatus::Missing);
+        assert_eq!(info.license_kind, None);
+        assert!(info.license_unconfirmed);
+        assert!(info.licenses.is_empty());
+
+        // Non-DEP-5 copyright file falls back.
+        let pkg_dir = doc_root.join("fonts-sample");
+        fs::create_dir_all(&pkg_dir).unwrap();
+        let copyright_path = pkg_dir.join("copyright");
+        fs::write(&copyright_path, "Free-form copyright text without Format").unwrap();
+        let (mut info, mut license) = make_font();
+        supplement_from_dep5(&mut info, &mut license, &doc_root);
+        assert_eq!(license.status, LicenseStatus::Missing);
+        assert_eq!(info.license_kind, None);
+
+        // Files pattern mismatch falls back.
+        fs::write(
+            &copyright_path,
+            "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n\nFiles: Other-*.ttf\nCopyright: 2026 Example\nLicense: CC-BY-4.0\n",
+        )
+        .unwrap();
+        let (mut info, mut license) = make_font();
+        supplement_from_dep5(&mut info, &mut license, &doc_root);
+        assert_eq!(license.status, LicenseStatus::Missing);
+        assert_eq!(info.license_kind, None);
+
+        // Multi-stanza DEP-5: later matching stanza overrides and records path + SHA-256.
+        let dep5 = "\
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+
+Files: *
+Copyright: 2026 Example
+License: MIT
+
+Files: Sample-*.ttf
+Copyright: 2026 Example
+License: CC-BY-4.0
+";
+        fs::write(&copyright_path, dep5).unwrap();
+        let expected_sha = sha256(dep5.as_bytes());
+        let (mut info, mut license) = make_font();
+        supplement_from_dep5(&mut info, &mut license, &doc_root);
+        assert_eq!(license.status, LicenseStatus::Verified);
+        assert_eq!(license.kind, Some(LicenseKind::CcBy40));
+        assert_eq!(info.license_kind, Some(LicenseKind::CcBy40));
+        assert!(!info.license_unconfirmed);
+        assert_eq!(info.licenses.len(), 1);
+        assert_eq!(info.licenses[0].path, copyright_path);
+        assert_eq!(info.licenses[0].sha256, expected_sha);
+
+        // Unknown SPDX in DEP-5 License field falls back.
+        fs::write(
+            &copyright_path,
+            "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n\nFiles: *\nCopyright: 2026 Example\nLicense: Custom-1.0\n",
+        )
+        .unwrap();
+        let (mut info, mut license) = make_font();
+        supplement_from_dep5(&mut info, &mut license, &doc_root);
+        assert_eq!(license.status, LicenseStatus::Missing);
+        assert_eq!(info.license_kind, None);
+    }
+
+    #[test]
+    fn adr0079_a2_dep5_system_font_license_assessment() {
+        use crate::{FontPurpose, FontSelection};
+
+        let dir = crate::tempfile::tempdir().unwrap();
+        let doc_root = dir.path().join("usr/share/doc");
+        let pkg_dir = doc_root.join("fonts-dep5demo");
+        fs::create_dir_all(&pkg_dir).unwrap();
+        fs::write(
+            pkg_dir.join("copyright"),
+            "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n\nFiles: *.ttf\nCopyright: 2026 Example\nLicense: MPL-2.0\n",
+        )
+        .unwrap();
+
+        let font_dir = dir.path().join("usr/share/fonts/truetype/dep5demo");
+        fs::create_dir_all(&font_dir).unwrap();
+        let font_path = font_dir.join("Demo.ttf");
+        let base = font_bytes(&[(1, "Dep5Demo"), (2, "Regular")]);
+        let mut bytes = base[..12].to_vec();
+        bytes[4..12].copy_from_slice(&[0, 2, 0, 32, 0, 1, 0, 0]);
+        bytes.extend_from_slice(b"OS/2");
+        for field in [0, 44, 96] {
+            bytes.extend(u32::to_be_bytes(field));
+        }
+        bytes.extend_from_slice(&base[12..28]);
+        bytes[36..40].copy_from_slice(&u32::to_be_bytes(140));
+        let mut os2 = [0u8; 96];
+        os2[..2].copy_from_slice(&3u16.to_be_bytes());
+        bytes.extend(os2);
+        bytes.extend_from_slice(&base[28..]);
+        fs::write(&font_path, &bytes).unwrap();
+        let mut info = row(&font_path, 0, [Some("Dep5Demo".into()), None, None], true);
+        info.sha256 = sha256(&bytes);
+        info.id = identity(&font_path, &info.sha256, 0);
+        let embedded = EmbeddedLicense::from_bytes(&bytes, 0, false);
+
+        let mut captured = None;
+        visit_with_license_in(info, embedded, Some(&doc_root), &mut |f, l| {
+            captured = Some((f, l));
+            Ok(())
+        })
+        .unwrap();
+        let (font, license) = captured.unwrap();
+        assert_eq!(font.license_kind, Some(LicenseKind::Mpl20));
+        assert!(!font.license_unconfirmed);
+        assert_eq!(
+            crate::purpose::select(
+                &font,
+                Some(&license),
+                None,
+                FontPurpose::PdfEmbed { whole_font: false }
+            ),
+            FontSelection::Enabled
+        );
+        let html = crate::license::check(
+            crate::license::Format::Html,
+            crate::license::Use::Bundled,
+            &[font],
+        );
+        assert_eq!(html.status, crate::license::Status::Required);
+        assert_eq!(html.documents.len(), 1);
     }
 }

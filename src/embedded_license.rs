@@ -224,18 +224,50 @@ fn assess(info: &LicenseInfo) -> (LicenseStatus, Option<LicenseKind>) {
     {
         return (Unreadable, None);
     }
-    let descriptions = info
-        .description
-        .iter()
-        .filter_map(decoded)
-        .map(normalize)
-        .collect::<Vec<_>>();
-    let has_url = info.url.iter().any(|record| decoded(record).is_some());
+    let raw_descriptions: Vec<&str> = info.description.iter().filter_map(decoded).collect();
+    let descriptions: Vec<String> = raw_descriptions.iter().map(|s| normalize(s)).collect();
+    let urls: Vec<&str> = info.url.iter().filter_map(decoded).collect();
+    let has_url = !urls.is_empty();
+
+    let mut url_kinds = Vec::new();
+    for url in &urls {
+        if let Some(kind) = kind_from_url(url) {
+            url_kinds.push(kind);
+        }
+    }
+    let url_kind = match unique_kind(&url_kinds) {
+        UniqueKind::Conflict => return (Unverified, None),
+        UniqueKind::Single(kind) => Some(kind),
+        UniqueKind::None => None,
+    };
+
     let Some(first) = descriptions.first() else {
+        if let Some(kind) = url_kind
+            && url_kinds.len() == urls.len()
+        {
+            return (Verified, Some(kind));
+        }
         return (if has_url { Incomplete } else { Missing }, None);
     };
+
     if descriptions.iter().any(|text| text != first) {
         return (Unverified, None);
+    }
+
+    // Check SPDX-License-Identifier lines across descriptions.
+    if let Some(spdx_result) = identify_spdx(raw_descriptions[0]) {
+        return match spdx_result {
+            Some(kind) => {
+                if let Some(u_kind) = url_kind
+                    && u_kind != kind
+                {
+                    (Unverified, None)
+                } else {
+                    (Verified, Some(kind))
+                }
+            }
+            None => (Unverified, None),
+        };
     }
 
     let canonical = normalize(include_str!("catalog/ofl-1.1.txt"));
@@ -245,12 +277,143 @@ fn assess(info: &LicenseInfo) -> (LicenseStatus, Option<LicenseKind>) {
             .iter()
             .any(|notice| decoded(notice).is_some())
     {
-        return (Verified, Some(LicenseKind::Ofl11));
+        return if url_kind.is_some_and(|u| u != LicenseKind::Ofl11) {
+            (Unverified, None)
+        } else {
+            (Verified, Some(LicenseKind::Ofl11))
+        };
+    }
+
+    if let Some(kind) = identify_canonical_text(first) {
+        return if url_kind.is_some_and(|u| u != kind) {
+            (Unverified, None)
+        } else {
+            (Verified, Some(kind))
+        };
+    }
+
+    if let Some(kind) = kind_from_url(first) {
+        return if url_kind.is_some_and(|u| u != kind) {
+            (Unverified, None)
+        } else {
+            (Verified, Some(kind))
+        };
     }
 
     let incomplete =
         first.starts_with("http://") || first.starts_with("https://") || first.len() < 350;
     (if incomplete { Incomplete } else { Unverified }, None)
+}
+
+enum UniqueKind {
+    None,
+    Single(LicenseKind),
+    Conflict,
+}
+
+fn unique_kind(kinds: &[LicenseKind]) -> UniqueKind {
+    let Some(&first) = kinds.first() else {
+        return UniqueKind::None;
+    };
+    if kinds.iter().all(|&k| k == first) {
+        UniqueKind::Single(first)
+    } else {
+        UniqueKind::Conflict
+    }
+}
+
+/// Returns `Some(Some(kind))` when `SPDX-License-Identifier:` lines unambiguously
+/// resolve to one known `LicenseKind`, `Some(None)` when an SPDX line is present
+/// but unknown/conflicting, or `None` when no SPDX line is present.
+fn identify_spdx(text: &str) -> Option<Option<LicenseKind>> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let trimmed = line
+            .trim()
+            .trim_start_matches(['#', '/', '*', ';', '-'])
+            .trim();
+        let Some((key, value)) = trimmed.split_once(':') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("SPDX-License-Identifier") {
+            continue;
+        }
+        let id = value.trim().trim_end_matches("*/").trim();
+        match crate::license::kind_from_spdx(id) {
+            Some(kind) => found.push(kind),
+            None => return Some(None),
+        }
+    }
+    match unique_kind(&found) {
+        UniqueKind::None => None,
+        UniqueKind::Single(kind) => Some(Some(kind)),
+        UniqueKind::Conflict => Some(None),
+    }
+}
+
+fn identify_canonical_text(normalized: &str) -> Option<LicenseKind> {
+    let candidates: &[(&str, LicenseKind)] = &[
+        (include_str!("catalog/licenses/MIT.txt"), LicenseKind::Mit),
+        (
+            include_str!("catalog/licenses/Apache-2.0.txt"),
+            LicenseKind::Apache20,
+        ),
+        (include_str!("catalog/licenses/IPA.txt"), LicenseKind::Ipa10),
+        (
+            include_str!("catalog/licenses/Ubuntu-font-1.0.txt"),
+            LicenseKind::Ufl10,
+        ),
+    ];
+    for &(template, kind) in candidates {
+        if normalized == normalize(template) {
+            return Some(kind);
+        }
+    }
+    None
+}
+
+pub(crate) fn kind_from_url(raw: &str) -> Option<LicenseKind> {
+    let trimmed = raw.trim();
+    if trimmed.split_whitespace().count() != 1 {
+        return None;
+    }
+    let normalized = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))?
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    let normalized = normalized.strip_suffix("/legalcode").unwrap_or(&normalized);
+    if let Some(spdx_id) = normalized.strip_prefix("spdx.org/licenses/") {
+        let spdx_id = spdx_id
+            .strip_suffix(".html")
+            .or_else(|| spdx_id.strip_suffix(".json"))
+            .unwrap_or(spdx_id);
+        return crate::license::kind_from_spdx(spdx_id);
+    }
+    match normalized {
+        "openfontlicense.org/open-font-license-official-text" | "scripts.sil.org/ofl" => {
+            Some(LicenseKind::Ofl11)
+        }
+        "opensource.org/license/mit" | "opensource.org/licenses/mit" => Some(LicenseKind::Mit),
+        "www.apache.org/licenses/license-2.0" | "apache.org/licenses/license-2.0" => {
+            Some(LicenseKind::Apache20)
+        }
+        "moji.or.jp/ipafont/license" | "ipafont.ipa.go.jp/ipa_font_license_v1.html" => {
+            Some(LicenseKind::Ipa10)
+        }
+        "creativecommons.org/licenses/by/4.0" => Some(LicenseKind::CcBy40),
+        "creativecommons.org/licenses/by-nd/4.0" => Some(LicenseKind::CcByNd40),
+        "creativecommons.org/publicdomain/zero/1.0" => Some(LicenseKind::Cc010),
+        "opensource.org/license/bsd-2-clause" | "opensource.org/licenses/bsd-2-clause" => {
+            Some(LicenseKind::Bsd2Clause)
+        }
+        "opensource.org/license/bsd-3-clause" | "opensource.org/licenses/bsd-3-clause" => {
+            Some(LicenseKind::Bsd3Clause)
+        }
+        "www.mozilla.org/en-us/mpl/2.0" | "mozilla.org/mpl/2.0" => Some(LicenseKind::Mpl20),
+        "ubuntu.com/legal/font-licence" => Some(LicenseKind::Ufl10),
+        _ => None,
+    }
 }
 
 fn normalize(text: &str) -> String {
@@ -261,4 +424,70 @@ fn normalize(text: &str) -> String {
         .flat_map(str::split_whitespace)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name_entry(text: &str) -> NameEntry {
+        NameEntry {
+            record_index: 0,
+            platform_id: 3,
+            encoding_id: 1,
+            language_id: 0x0409,
+            text: NameText::Decoded(text.to_owned()),
+            language_tag: None,
+        }
+    }
+
+    fn license_info(description: Vec<&str>, url: Vec<&str>) -> LicenseInfo {
+        LicenseInfo {
+            name_table: NameTable::Readable,
+            fs_type: FsType::Value(0),
+            description: description.into_iter().map(name_entry).collect(),
+            url: url.into_iter().map(name_entry).collect(),
+            copyright: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn adr0079_i3_unknown_spdx_falls_back_to_review() {
+        let unknown = license_info(vec!["SPDX-License-Identifier: Custom-1.0"], vec![]);
+        assert_eq!(assess(&unknown), (LicenseStatus::Unverified, None));
+
+        let conflicting_spdx = license_info(
+            vec!["SPDX-License-Identifier: MIT\nSPDX-License-Identifier: CC-BY-4.0"],
+            vec![],
+        );
+        assert_eq!(assess(&conflicting_spdx), (LicenseStatus::Unverified, None));
+
+        let conflicting_with_url = license_info(
+            vec!["SPDX-License-Identifier: MIT"],
+            vec!["https://creativecommons.org/licenses/by/4.0/"],
+        );
+        assert_eq!(
+            assess(&conflicting_with_url),
+            (LicenseStatus::Unverified, None)
+        );
+
+        for (spdx, expected) in [
+            ("CC-BY-4.0", LicenseKind::CcBy40),
+            ("CC-BY-ND-4.0", LicenseKind::CcByNd40),
+            ("CC0-1.0", LicenseKind::Cc010),
+            ("BSD-2-Clause", LicenseKind::Bsd2Clause),
+            ("BSD-3-Clause", LicenseKind::Bsd3Clause),
+            ("MPL-2.0", LicenseKind::Mpl20),
+            ("UFL-1.0", LicenseKind::Ufl10),
+        ] {
+            let info = license_info(vec![&format!("SPDX-License-Identifier: {spdx}")], vec![]);
+            assert_eq!(assess(&info), (LicenseStatus::Verified, Some(expected)));
+        }
+
+        let by_url = license_info(vec![], vec!["https://spdx.org/licenses/CC0-1.0.html"]);
+        assert_eq!(
+            assess(&by_url),
+            (LicenseStatus::Verified, Some(LicenseKind::Cc010))
+        );
+    }
 }
