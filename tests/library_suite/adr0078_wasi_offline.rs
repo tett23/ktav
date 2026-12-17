@@ -115,9 +115,10 @@ font = "catalog:adr0078"
     let allocations = allocate(&recipe, &[source]).expect("allocate recipe");
     let composed = export(&recipe, &[source], &allocations, &dir.join("composed"))
         .expect("export composite font");
-    assert!(composed.font.is_file());
+    let composed_font = composed.font.as_ref().expect("composed font path");
+    assert!(composed_font.is_file());
     assert!(
-        !fs::read(&composed.font)
+        !fs::read(composed_font)
             .expect("read composite font")
             .is_empty()
     );

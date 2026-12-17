@@ -514,7 +514,7 @@ fn compose(recipe: &Recipe, faces: &[(&str, Vec<u8>)]) -> (Vec<u8>, String) {
         let out = temp.path().join("out");
         let report = export(recipe, sources, &allocations, &out).unwrap();
         (
-            std::fs::read(report.font).unwrap(),
+            std::fs::read(report.font.unwrap()).unwrap(),
             std::fs::read_to_string(report.composition).unwrap(),
         )
     })
@@ -1150,7 +1150,7 @@ fn adr0058_i1_i2_a2_fftm_preserves_color_and_emoji_sequences() {
                 .find(|source| source["id"] == "emoji")
                 .unwrap();
             assert_eq!(emoji["sha256"], sha256(&faces[2].1));
-            (allocations, std::fs::read(out.font).unwrap())
+            (allocations, std::fs::read(out.font.unwrap()).unwrap())
         })
     };
     let (allocations, font) = compile(&timestamped);

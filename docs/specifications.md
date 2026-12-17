@@ -383,7 +383,7 @@ macOS 同梱フォントの PDF 埋め込みでは、`check_licenses_for` と同
 特例文字セットと分類表で選べない文字は、後の「絵文字の文字種」の節の規則で決まらなければ、全文字種で同じ設定を使う場合に処理できる。設定に差がある場合は、該当する Unicode 符号位置を返す。
 [InDesign の調査](research/2026-12-05-indesign-composite-fonts.md)
 
-`Library::compose_preflight` は、構成フォントとライセンス原文の SHA-256、ライセンスの組み合わせ、出力名、埋め込み制限を確認する。
+`Library::compose_preflight` と `Library::compose_preflight_with_mode` は、構成フォントとライセンス原文の SHA-256、ライセンスの組み合わせ、出力名、埋め込み制限を確認する。
 判定結果には、構成フォントの版、適用したライセンス、添える文書、確認事項が含まれる。
 生成できる組み合わせは、確認済みの OFL 1.1 同士と、確認済みの MIT 同士である。OFL の予約名の宣言を確認できない場合や、生成名が予約名に抵触する場合は停止する。
 OS フォントと取り込んだフォントでは、埋め込みライセンスを元のフェイスから確かめる。私用契約が付いた取り込みには確認事項を返す。元ファイルが選んだ版と一致するか、書き出し前に照合する。[ADR 0018](adr/0018-read-embedded-licenses-for-system-and-imported-fonts.md)
@@ -393,7 +393,7 @@ OS フォントと取り込んだフォントでは、埋め込みライセン�
 公開 API に `Source` を直接渡した場合は、渡されたフォントと文書を照合する。
 [ADR 0065](adr/0065-reuse-verified-composition-inputs.md)
 
-macOS と Linux の `ktav compose RECIPE --to DIR` は `Library::compose` を呼び、CFF を含む場合は OTF、含まない場合は TTF を生成する。
+macOS と Linux の `ktav compose RECIPE --to DIR [--virtual]` は `Library::compose_with_mode` を呼び、実体モードでは CFF を含む場合は OTF、含まない場合は TTF を生成する。`--virtual` を付けた仮想モード（`Library::compose_virtual`）では物理フォントファイルを生成せず、`virtual-composite.toml`、`composition.json`（`kind: "virtual"`）、および `notices/` を出力する。仮想モードでは改変禁止（`ND`）ライセンス、macOS 同梱フォント、異なるライセンスの混在、および RFN 衝突を許容し、利用不可フォント・ライセンス未確認・用途不許諾のみを出力ディレクトリ作成前に拒否する。[ADR 0080](adr/0080-virtual-composite-fonts.md)
 字形、送り幅、サイドベアリングは漢字書体の units per em に換算する。中央基準の指定では換算後の元の送り幅を保つ。
 一つの書体を既定値で丸ごと使う構成では、字形番号とレイアウトを保持する。
 字形を再構成する場合は、縦メトリクスを出力する。
@@ -401,7 +401,7 @@ macOS と Linux の `ktav compose RECIPE --to DIR` は `Library::compose` を呼
 入力に再構成で保持できないレイアウト表や置換があれば、該当する機能を示して停止する。
 `BASE`、`GDEF`、`GPOS` は、後の「位置の調整とベースライン」の節のとおりに持たせ、`kern`、`JSTF`、`MATH` は持たせずに停止する。
 
-出力ディレクトリには `font.ttf` または `font.otf`、構成と入力のハッシュを記録する `composition.json`、ライセンス文書を置く `notices/` が入る。
+出力ディレクトリには実体モードで `font.ttf` または `font.otf`、仮想モードで `virtual-composite.toml` が入り、両モード共通で `kind` を記録する `composition.json` とライセンス文書を置く `notices/` が入る。`Library::compose` 等の戻り値は `ComposeResult`（旧 `Export` のエイリアスあり）である。
 すべての検証が終わった時点で新しいディレクトリを公開する。出力先がすでにある場合はエラーを返す。
 
 合成フォントでは、入力にある FontForge のタイムスタンプテーブル `FFTM` を取り除く。
@@ -1066,6 +1066,8 @@ macOS と Linux の `ktav font batch inspect FONT_ID --json` は、管理下の�
 [ADR 0061](adr/0061-expose-font-batches-to-cli-clients.md)
 
 ## フォントファイルを調べる
+
+`ktav font inspect` は `--file` でディレクトリ、`composition.json`、または `virtual-composite.toml` を受け取った場合に `probe::inspect_composite` を呼び、`CompositeInspection`（`kind: "materialized"` または `"virtual"`）を判定して返す。宣言された `kind` と実ファイル構成が矛盾する場合は `inconsistent_composite_artifact` エラーを返す。[ADR 0080](adr/0080-virtual-composite-fonts.md)
 
 `ktav font` の `inspect`、`validate`、`shape`、`render` は、一つのフォントファイルの中身を調べる。
 `inspect` はフェイスのメタデータを、`validate` は検証の指摘を、`shape` はシェーピングの結果を出し、`render` はグリフか文字列を PNG に描く。

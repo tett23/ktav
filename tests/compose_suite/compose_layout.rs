@@ -118,7 +118,7 @@ fn compose(recipe: &Recipe, faces: &[(&str, Vec<u8>)]) -> Vec<u8> {
         let temp = tempfile::tempdir().unwrap();
         let out = temp.path().join("out");
         let report = export(recipe, sources, &allocations, &out).unwrap();
-        std::fs::read(report.font).unwrap()
+        std::fs::read(report.font.unwrap()).unwrap()
     })
 }
 

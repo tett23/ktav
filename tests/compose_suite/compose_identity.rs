@@ -216,7 +216,7 @@ fn adr0011_i4_preserves_full_layout_and_names_referenced_in_the_font() {
         let to = temp.path().join("composite");
         let exported = export(&recipe, &[source], &ALLOCATIONS, &to).unwrap();
         let original = FontRef::new(source.bytes).unwrap();
-        let bytes = fs::read(exported.font).unwrap();
+        let bytes = fs::read(exported.font.unwrap()).unwrap();
         let result = FontRef::new(&bytes).unwrap();
         for tag in [
             b"GSUB", b"GPOS", b"GDEF", b"cmap", b"maxp", b"vhea", b"vmtx",
@@ -273,7 +273,7 @@ fn adr0058_i2_identity_export_omits_fftm_and_records_the_original_digest() {
                 record["preflight"]["fonts"][0]["sha256"],
                 sha256(source.bytes)
             );
-            output = fs::read(export.font).unwrap();
+            output = fs::read(export.font.unwrap()).unwrap();
         });
         output
     };
@@ -347,8 +347,9 @@ fn adr0011_i4_preserves_static_cff_programs_and_uses_the_derived_open_type_name(
         let recipe = Recipe::parse(RECIPE).unwrap();
         let to = temp.path().join("composite");
         let exported = export(&recipe, &[source], &ALLOCATIONS, &to).unwrap();
-        assert_eq!(exported.font.file_name().unwrap(), "font.otf");
-        let bytes = fs::read(exported.font).unwrap();
+        let exported_font = exported.font.as_ref().unwrap();
+        assert_eq!(exported_font.file_name().unwrap(), "font.otf");
+        let bytes = fs::read(exported_font).unwrap();
         let original = FontRef::new(source.bytes).unwrap();
         let new = FontRef::new(&bytes).unwrap();
         assert_eq!(

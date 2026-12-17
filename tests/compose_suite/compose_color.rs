@@ -123,7 +123,7 @@ fn compose(recipe: &Recipe, faces: &[(&str, Vec<u8>)]) -> (Vec<u8>, String) {
         let out = temp.path().join("out");
         let report = export(recipe, sources, &allocations, &out).unwrap();
         (
-            std::fs::read(report.font).unwrap(),
+            std::fs::read(report.font.unwrap()).unwrap(),
             std::fs::read_to_string(report.composition).unwrap(),
         )
     })

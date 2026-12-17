@@ -226,8 +226,9 @@ fn adr0011_i4_i5_a1_exports_cff_and_quadratic_truetype_as_one_otf() {
         let folder = tempfile::tempdir().unwrap();
         let recipe = Recipe::parse(RECIPE).unwrap();
         let report = export(&recipe, sources, &ALLOCATIONS, &folder.path().join("mixed")).unwrap();
-        assert_eq!(report.font.file_name().unwrap(), "font.otf");
-        let output = std::fs::read(&report.font).unwrap();
+        let report_font = report.font.as_ref().unwrap();
+        assert_eq!(report_font.file_name().unwrap(), "font.otf");
+        let output = std::fs::read(report_font).unwrap();
         assert_eq!(&output[..4], b"OTTO");
         let font = FontRef::new(&output).unwrap();
         let units = font.head().unwrap().units_per_em();
@@ -268,7 +269,7 @@ fn adr0011_i4_i5_a1_exports_cff_and_quadratic_truetype_as_one_otf() {
         assert_eq!(font.hmtx().unwrap().advance(b), Some(1200));
         assert_eq!(curves(&cff, b), [[200.0, 400.5, 400.0, 400.5, 600.0, 0.0]]);
         let second = export(&recipe, sources, &ALLOCATIONS, &folder.path().join("again")).unwrap();
-        assert_eq!(output, std::fs::read(second.font).unwrap());
+        assert_eq!(output, std::fs::read(second.font.unwrap()).unwrap());
         assert_eq!(
             std::fs::read(report.composition).unwrap(),
             std::fs::read(second.composition).unwrap()
@@ -287,7 +288,7 @@ fn adr0011_a1_exports_two_cff_faces_without_losing_fractional_controls() {
             &folder.path().join("cff"),
         )
         .unwrap();
-        let contents = std::fs::read(output.font).unwrap();
+        let contents = std::fs::read(output.font.unwrap()).unwrap();
         let font = FontRef::new(&contents).unwrap();
         let cff_data = font.table_data(b"CFF ").unwrap();
         let cff = open_cff(cff_data, 1000);

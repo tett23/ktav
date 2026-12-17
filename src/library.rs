@@ -1,7 +1,7 @@
 use crate::cache::{Cache, FetchResult};
 use crate::catalog::Catalog;
-use crate::compose::{self, PreflightReport, Recipe, Source, SourceDocument};
-use crate::compose_ttf::{self, Export};
+use crate::compose::{self, ComposeMode, PreflightReport, Recipe, Source, SourceDocument};
+use crate::compose_ttf::{self, ComposeResult};
 use crate::embedded_license::EmbeddedLicense;
 use crate::glyphs::edit::{Edit, EditManifest};
 use crate::imports::Imports;
@@ -437,8 +437,18 @@ impl Library {
 
     /// Checks the exact managed editions and their public documents before export.
     pub fn compose_preflight(&self, recipe: &Recipe) -> Result<PreflightReport> {
+        self.compose_preflight_with_mode(recipe, ComposeMode::Materialized)
+    }
+
+    /// Checks the exact managed editions for the requested composition mode.
+    pub fn compose_preflight_with_mode(
+        &self,
+        recipe: &Recipe,
+        mode: ComposeMode,
+    ) -> Result<PreflightReport> {
         self.with_composition_sources(recipe, |input| {
-            let (_, sources, mut report) = compose::prepare_managed(input).into_parts();
+            let (_, sources, mut report) =
+                compose::prepare_managed_with_mode(input, mode).into_parts();
             for issue in &mut report.issues {
                 describe_managed_issue(issue, sources);
             }
@@ -447,10 +457,25 @@ impl Library {
     }
 
     /// Composes the fixed editions in a recipe into a newly published directory.
-    pub fn compose(&self, recipe: &Recipe, to: &Path) -> Result<Export> {
+    pub fn compose(&self, recipe: &Recipe, to: &Path) -> Result<ComposeResult> {
+        self.compose_with_mode(recipe, to, ComposeMode::Materialized)
+    }
+
+    /// Composes a virtual composite configuration into a newly published directory.
+    pub fn compose_virtual(&self, recipe: &Recipe, to: &Path) -> Result<ComposeResult> {
+        self.compose_with_mode(recipe, to, ComposeMode::Virtual)
+    }
+
+    /// Composes the fixed editions in a recipe in either materialized or virtual mode.
+    pub fn compose_with_mode(
+        &self,
+        recipe: &Recipe,
+        to: &Path,
+        mode: ComposeMode,
+    ) -> Result<ComposeResult> {
         self.with_composition_sources(recipe, |input| {
             let sources = input.sources();
-            let checked = compose::prepare_managed(input);
+            let checked = compose::prepare_managed_with_mode(input, mode);
             if let Some(issue) = checked.report().issues.first() {
                 let mut issue = issue.clone();
                 describe_managed_issue(&mut issue, sources);
@@ -468,7 +493,7 @@ impl Library {
                 );
             }
             let assignments = compose_ttf::allocate(recipe, sources)?;
-            compose_ttf::export_managed(checked, &assignments, to)
+            compose_ttf::export_managed_with_mode(checked, &assignments, to, mode)
         })
     }
 
