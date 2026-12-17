@@ -1,7 +1,7 @@
+use super::binary::{decode_font_info_slice, encode_font_info};
 use super::{Catalog, active_path, catalog_error};
 use crate::tempfile::NamedTempFile;
 use crate::{FontInfo, Origin, Result};
-use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, Metadata},
     io::{BufReader, Read, Seek, SeekFrom, Write},
@@ -10,15 +10,44 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const MAGIC: [u8; 8] = *b"KTAVSIDX";
+const FORMAT_VERSION: u32 = 2;
+pub(super) const FINGERPRINT_BYTES: usize = 40;
+const HEADER_PREFIX_BYTES: usize = 8 + 4 + FINGERPRINT_BYTES + 8;
+const MIN_ROW_BYTES: usize = 4 + 8 + 4;
 const MAX_HEADER_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ROW_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Fingerprint {
     device: u64,
     inode: u64,
     size: u64,
     modified: (i64, i64),
+}
+
+impl Fingerprint {
+    pub(super) fn to_bytes(&self) -> [u8; FINGERPRINT_BYTES] {
+        let mut bytes = [0u8; FINGERPRINT_BYTES];
+        bytes[0..8].copy_from_slice(&self.device.to_le_bytes());
+        bytes[8..16].copy_from_slice(&self.inode.to_le_bytes());
+        bytes[16..24].copy_from_slice(&self.size.to_le_bytes());
+        bytes[24..32].copy_from_slice(&self.modified.0.to_le_bytes());
+        bytes[32..40].copy_from_slice(&self.modified.1.to_le_bytes());
+        bytes
+    }
+
+    pub(super) fn from_bytes(bytes: &[u8; FINGERPRINT_BYTES]) -> Self {
+        Self {
+            device: u64::from_le_bytes(bytes[0..8].try_into().unwrap()),
+            inode: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
+            size: u64::from_le_bytes(bytes[16..24].try_into().unwrap()),
+            modified: (
+                i64::from_le_bytes(bytes[24..32].try_into().unwrap()),
+                i64::from_le_bytes(bytes[32..40].try_into().unwrap()),
+            ),
+        }
+    }
 }
 
 impl From<Metadata> for Fingerprint {
@@ -32,27 +61,32 @@ impl From<Metadata> for Fingerprint {
     }
 }
 
-#[derive(Deserialize, Serialize)]
 struct Row {
     name: String,
     offset: u64,
     length: u32,
 }
 
-#[derive(Deserialize, Serialize)]
-struct Header {
-    catalog: Fingerprint,
-    rows: Vec<Row>,
-}
-
 pub(crate) struct SearchIndex {
     index: BufReader<File>,
-    header: Header,
+    rows: Vec<Row>,
     data_offset: u64,
 }
 
 fn index_path(state: &Path) -> PathBuf {
-    state.join("catalog/search-index.v1")
+    state.join("catalog/search-index.v2")
+}
+
+fn read_u32_le(reader: &mut impl Read) -> Option<u32> {
+    let mut bytes = [0u8; 4];
+    reader.read_exact(&mut bytes).ok()?;
+    Some(u32::from_le_bytes(bytes))
+}
+
+fn read_u64_le(reader: &mut impl Read) -> Option<u64> {
+    let mut bytes = [0u8; 8];
+    reader.read_exact(&mut bytes).ok()?;
+    Some(u64::from_le_bytes(bytes))
 }
 
 impl SearchIndex {
@@ -60,36 +94,68 @@ impl SearchIndex {
         let fingerprint = Fingerprint::from(File::open(active_path(state)).ok()?.metadata().ok()?);
         let file = File::open(index_path(state)).ok()?;
         let file_length = file.metadata().ok()?.len();
+        if file_length < HEADER_PREFIX_BYTES as u64 {
+            return None;
+        }
         let mut index = BufReader::new(file);
-        let mut length = [0; 8];
-        index.read_exact(&mut length).ok()?;
-        let length = usize::try_from(u64::from_le_bytes(length)).ok()?;
-        if length > MAX_HEADER_BYTES {
+        let mut prefix = [0u8; HEADER_PREFIX_BYTES];
+        index.read_exact(&mut prefix).ok()?;
+        if prefix[0..8] != MAGIC {
             return None;
         }
-        let data_offset = length as u64 + 8;
-        if data_offset > file_length {
+        let format_version = u32::from_le_bytes(prefix[8..12].try_into().ok()?);
+        if format_version != FORMAT_VERSION {
             return None;
         }
-        let mut header_bytes = vec![0; length];
-        index.read_exact(&mut header_bytes).ok()?;
-        let header: Header = serde_json::from_slice(&header_bytes).ok()?;
-        if header.catalog != fingerprint {
+        let catalog = Fingerprint::from_bytes(prefix[12..52].try_into().ok()?);
+        if catalog != fingerprint {
             return None;
         }
-        let mut offset = 0_u64;
-        for row in &header.rows {
-            if row.offset != offset || row.length == 0 || row.length as usize > MAX_ROW_BYTES {
+        let row_count = u64::from_le_bytes(prefix[52..60].try_into().ok()?);
+        let max_rows = (MAX_HEADER_BYTES - HEADER_PREFIX_BYTES) / MIN_ROW_BYTES;
+        if row_count > max_rows as u64 {
+            return None;
+        }
+        let min_total = (HEADER_PREFIX_BYTES as u64)
+            .checked_add(row_count.checked_mul(MIN_ROW_BYTES as u64)?)?;
+        if min_total > file_length {
+            return None;
+        }
+
+        let row_count = usize::try_from(row_count).ok()?;
+        let mut rows = Vec::with_capacity(row_count);
+        let mut header_bytes = HEADER_PREFIX_BYTES;
+        let mut expected_offset = 0_u64;
+        for _ in 0..row_count {
+            let name_len = read_u32_le(&mut index)? as usize;
+            header_bytes = header_bytes
+                .checked_add(MIN_ROW_BYTES)?
+                .checked_add(name_len)?;
+            if header_bytes > MAX_HEADER_BYTES || (header_bytes as u64) > file_length {
                 return None;
             }
-            offset = offset.checked_add(u64::from(row.length))?;
+            let mut name_bytes = vec![0u8; name_len];
+            index.read_exact(&mut name_bytes).ok()?;
+            let name = String::from_utf8(name_bytes).ok()?;
+            let offset = read_u64_le(&mut index)?;
+            let length = read_u32_le(&mut index)?;
+            if offset != expected_offset || length == 0 || length as usize > MAX_ROW_BYTES {
+                return None;
+            }
+            expected_offset = expected_offset.checked_add(u64::from(length))?;
+            rows.push(Row {
+                name,
+                offset,
+                length,
+            });
         }
-        if offset != file_length - data_offset {
+        let data_offset = header_bytes as u64;
+        if expected_offset != file_length.checked_sub(data_offset)? {
             return None;
         }
         Some(Self {
             index,
-            header,
+            rows,
             data_offset,
         })
     }
@@ -105,7 +171,6 @@ impl SearchIndex {
         let mut consumed = 0;
         let mut position = self.index.stream_position()?;
         for row in self
-            .header
             .rows
             .iter()
             .filter(|row| row.name.contains(&query))
@@ -122,7 +187,7 @@ impl SearchIndex {
             let mut bytes = vec![0; row.length as usize];
             self.index.read_exact(&mut bytes)?;
             position = target + u64::from(row.length);
-            let font: FontInfo = serde_json::from_slice(&bytes)
+            let font = decode_font_info_slice(&bytes)
                 .map_err(|error| catalog_error(format!("Invalid cached catalog row: {error}")))?;
             if font.origin != Origin::Catalog || normalized_name(&font) != row.name {
                 return Err(catalog_error(
@@ -160,32 +225,32 @@ pub(super) fn write_index(
     fs::create_dir_all(state.join("catalog"))?;
     let mut staged = NamedTempFile::new_in(state.join("catalog"))?;
     let mut payload = Vec::new();
-    let mut rows = Vec::with_capacity(fonts.len());
+    let mut header = Vec::with_capacity(HEADER_PREFIX_BYTES + fonts.len() * 32);
+    header.extend_from_slice(&MAGIC);
+    header.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    header.extend_from_slice(&fingerprint.to_bytes());
+    header.extend_from_slice(&(fonts.len() as u64).to_le_bytes());
+
     for font in fonts {
         let offset = payload.len();
-        serde_json::to_writer(&mut payload, font)
-            .map_err(|error| catalog_error(error.to_string()))?;
+        encode_font_info(&mut payload, font)?;
         let length = payload.len() - offset;
         if length > MAX_ROW_BYTES {
             return Err(catalog_error("A catalog search row is too large"));
         }
-        rows.push(Row {
-            name: normalized_name(font),
-            offset: offset as u64,
-            length: length as u32,
-        });
+        let name = normalized_name(font);
+        let name_len = u32::try_from(name.len())
+            .map_err(|_| catalog_error("The catalog search index header is too large"))?;
+        header.extend_from_slice(&name_len.to_le_bytes());
+        header.extend_from_slice(name.as_bytes());
+        header.extend_from_slice(&(offset as u64).to_le_bytes());
+        header.extend_from_slice(&(length as u32).to_le_bytes());
+        if header.len() > MAX_HEADER_BYTES {
+            return Err(catalog_error(
+                "The catalog search index header is too large",
+            ));
+        }
     }
-    let header = serde_json::to_vec(&Header {
-        catalog: fingerprint,
-        rows,
-    })
-    .map_err(|error| catalog_error(error.to_string()))?;
-    if header.len() > MAX_HEADER_BYTES {
-        return Err(catalog_error(
-            "The catalog search index header is too large",
-        ));
-    }
-    staged.write_all(&(header.len() as u64).to_le_bytes())?;
     staged.write_all(&header)?;
     staged.write_all(&payload)?;
     staged.as_file().sync_all()?;
@@ -200,6 +265,7 @@ fn normalized_name(font: &FontInfo) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{DocumentRole, LicenseDocument, LicenseKind};
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, SystemTime};
 
@@ -233,15 +299,60 @@ mod tests {
     }
 
     #[test]
-    fn adr0073_i2_legacy_fingerprint_json_deserializes() {
-        let legacy_json = r#"{"device":1,"inode":2,"size":3,"modified":[4,5],"changed":[6,7]}"#;
-        let parsed: Fingerprint = serde_json::from_str(legacy_json).unwrap();
-        let expected = Fingerprint {
-            device: 1,
-            inode: 2,
-            size: 3,
-            modified: (4, 5),
+    fn adr0074_i3_search_index_rejects_corrupt_binary_headers_and_rows() {
+        let dir = crate::tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("catalog")).unwrap();
+        fs::write(active_path(dir.path()), b"zip-placeholder").unwrap();
+        let fp = Fingerprint::from(fs::metadata(active_path(dir.path())).unwrap());
+        let font = FontInfo {
+            id: "catalog:ex:reg".into(),
+            origin: Origin::Catalog,
+            family: "Example".into(),
+            style: "Regular".into(),
+            version: None,
+            source: Some("src".into()),
+            source_url: None,
+            path: PathBuf::from("fonts/example.ttf"),
+            face: 0,
+            sha256: "abc".into(),
+            licenses: vec![LicenseDocument {
+                path: PathBuf::from("legal/OFL.txt"),
+                sha256: "def".into(),
+                role: DocumentRole::License,
+            }],
+            license_kind: Some(LicenseKind::Ofl11),
+            license_unconfirmed: false,
+            available: true,
         };
-        assert_eq!(parsed, expected);
+        write_index(dir.path(), fp, &[font]).unwrap();
+        let path = index_path(dir.path());
+        let valid = fs::read(&path).unwrap();
+
+        // Excessive row_count
+        let mut bad_rows = valid.clone();
+        bad_rows[52..60].copy_from_slice(&u64::MAX.to_le_bytes());
+        fs::write(&path, &bad_rows).unwrap();
+        assert!(SearchIndex::open(dir.path()).is_none());
+
+        // Invalid UTF-8 in row name (after 60-byte prefix + 4-byte name_len)
+        let mut bad_utf8_name = valid.clone();
+        bad_utf8_name[64] = 0xff;
+        fs::write(&path, &bad_utf8_name).unwrap();
+        assert!(SearchIndex::open(dir.path()).is_none());
+
+        // Trailing extra byte
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        fs::write(&path, &trailing).unwrap();
+        assert!(SearchIndex::open(dir.path()).is_none());
+
+        // Corrupt row payload UTF-8 -> open succeeds, visit returns Err without panic
+        let mut bad_row_payload = valid.clone();
+        let last = bad_row_payload.len() - 1;
+        bad_row_payload[last - 3] = 0xff;
+        fs::write(&path, &bad_row_payload).unwrap();
+        if let Some(mut opened) = SearchIndex::open(dir.path()) {
+            assert!(opened.visit(None, 0..10, |_| Ok(())).is_err());
+        }
     }
 }

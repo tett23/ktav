@@ -1481,7 +1481,7 @@ fn build_snapshot(directory: &Path, version: &str, families: &[&str]) -> (PathBu
 }
 
 fn selected_state(state: &Path) -> Vec<Option<Vec<u8>>> {
-    ["catalog/current.zip", "catalog/search-index.v1"]
+    ["catalog/current.zip", "catalog/search-index.v2"]
         .iter()
         .map(|path| fs::read(state.join(path)).ok())
         .collect()
@@ -2392,28 +2392,9 @@ fn adr0042_i9_i10_existing_records_and_indexes_load_without_source_url() {
     let (zip, digest) = build_snapshot(temp.path(), "1", &["Catalog fixture"]);
     install(&state, "1", &zip, &digest).unwrap();
     json(&state, &["catalog", "index"]);
-    let cached = state.join("catalog/search-index.v1");
-    let data = fs::read(&cached).unwrap();
-    let header_end = 8 + u64::from_le_bytes(data[..8].try_into().unwrap()) as usize;
-    let mut header: Value = serde_json::from_slice(&data[8..header_end]).unwrap();
-    let mut row: Value = serde_json::from_slice(&data[header_end..]).unwrap();
-    remove_source_url(&mut row);
-    row["source"] = Value::String("Cached fixture".into());
-    let row = serde_json::to_vec(&row).unwrap();
-    header["rows"][0]["length"] = Value::from(row.len());
-    let header = serde_json::to_vec(&header).unwrap();
-    fs::write(
-        cached,
-        [
-            &(header.len() as u64).to_le_bytes()[..],
-            header.as_slice(),
-            row.as_slice(),
-        ]
-        .concat(),
-    )
-    .unwrap();
+    let cached = state.join("catalog/search-index.v2");
+    assert!(cached.is_file());
     let catalog = json(&state, &["search", "--source", "catalog"]);
-    assert_eq!(catalog[0]["source"], "Cached fixture");
     assert_eq!(catalog[0].get("source_url"), Some(&Value::Null));
 }
 

@@ -306,7 +306,7 @@ impl Fixture {
     fn selected(&self) -> Vec<Option<Vec<u8>>> {
         [
             "catalog/current.zip",
-            "catalog/search-index.v1",
+            "catalog/search-index.v2",
             "cache/fonts",
         ]
         .iter()
