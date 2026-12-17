@@ -415,17 +415,59 @@ fn visit_selected_with_workers(
     Ok(())
 }
 
+const MAX_FONT_FILE_BYTES: usize = 512 * 1024 * 1024;
+
 fn read_open_font_file(file: &mut fs::File, len: u64) -> Option<(Vec<u8>, String)> {
-    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    read_font_reader(file, len, MAX_FONT_FILE_BYTES)
+}
+
+fn read_font_reader<R: std::io::Read>(
+    reader: &mut R,
+    len: u64,
+    max_bytes: usize,
+) -> Option<(Vec<u8>, String)> {
+    let initial_len = usize::try_from(len).ok()?;
+    if initial_len > max_bytes {
+        return None;
+    }
+    let mut bytes = vec![0u8; initial_len];
+    let mut filled = 0usize;
     let mut hash = sha256::Sha256::new();
-    let mut buffer = vec![0u8; sha256::STREAM_BUFFER_SIZE];
     loop {
-        match std::io::Read::read(file, &mut buffer) {
-            Ok(0) => return Some((bytes, sha256::hex(hash.finalize()))),
+        if filled == bytes.len() {
+            let mut probe = [0u8; 1];
+            match std::io::Read::read(reader, &mut probe) {
+                Ok(0) => {
+                    bytes.truncate(filled);
+                    return Some((bytes, sha256::hex(hash.finalize())));
+                }
+                Ok(_) => {
+                    if filled >= max_bytes {
+                        return None;
+                    }
+                    let next_len = bytes
+                        .len()
+                        .saturating_add(sha256::STREAM_BUFFER_SIZE)
+                        .min(max_bytes);
+                    bytes.resize(next_len, 0);
+                    bytes[filled] = probe[0];
+                    hash.update(probe);
+                    filled += 1;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+            continue;
+        }
+
+        match std::io::Read::read(reader, &mut bytes[filled..]) {
+            Ok(0) => {
+                bytes.truncate(filled);
+                return Some((bytes, sha256::hex(hash.finalize())));
+            }
             Ok(n) => {
-                let chunk = &buffer[..n];
-                hash.update(chunk);
-                bytes.extend_from_slice(chunk);
+                hash.update(&bytes[filled..filled + n]);
+                filled += n;
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return None,
@@ -1703,5 +1745,138 @@ mod tests {
         assert!(entries.contains_key(&index::path_key(&valid_b)));
         assert!(!entries.contains_key(&index::path_key(&corrupt)));
         assert!(!entries.contains_key(&index::path_key(&missing)));
+    }
+
+    struct ChunkedReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        max_chunk: usize,
+        interrupt_every: usize,
+        calls: usize,
+        fail_after: Option<usize>,
+    }
+
+    impl std::io::Read for ChunkedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.calls += 1;
+            if let Some(fail_at) = self.fail_after
+                && self.calls >= fail_at
+            {
+                return Err(std::io::Error::other("simulated read failure"));
+            }
+            if self.interrupt_every > 0 && self.calls.is_multiple_of(self.interrupt_every) {
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            }
+            let remaining = &self.data[self.pos..];
+            if remaining.is_empty() {
+                return Ok(0);
+            }
+            let n = remaining.len().min(buf.len()).min(self.max_chunk);
+            buf[..n].copy_from_slice(&remaining[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    fn patterned_bytes(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| (i.wrapping_mul(31) ^ (i >> 7)) as u8)
+            .collect()
+    }
+
+    #[test]
+    fn adr0075_i1_direct_read_matches_contents_and_sha256() {
+        let sizes = [
+            0,
+            1000,
+            sha256::STREAM_BUFFER_SIZE,
+            sha256::STREAM_BUFFER_SIZE + 12345,
+        ];
+        let temp = crate::tempfile::tempdir().unwrap();
+
+        for size in sizes {
+            let expected = patterned_bytes(size);
+            let expected_hex = sha256::hex(sha256::digest(&expected));
+
+            let path = temp.path().join(format!("font-{size}.bin"));
+            fs::write(&path, &expected).unwrap();
+            let mut file = fs::File::open(&path).unwrap();
+            let file_len = file.metadata().unwrap().len();
+            let (actual, actual_hex) = read_open_font_file(&mut file, file_len).unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(actual_hex, expected_hex);
+
+            let mut reader = ChunkedReader {
+                data: &expected,
+                pos: 0,
+                max_chunk: 7,
+                interrupt_every: 3,
+                calls: 0,
+                fail_after: None,
+            };
+            let (chunked, chunked_hex) =
+                read_font_reader(&mut reader, size as u64, MAX_FONT_FILE_BYTES).unwrap();
+            assert_eq!(chunked, expected);
+            assert_eq!(chunked_hex, expected_hex);
+        }
+    }
+
+    #[test]
+    fn adr0075_i2_handles_size_mismatch_and_limits() {
+        // Shrunk input: reported len is larger than actual EOF, must truncate without trailing zeros.
+        let shrunk = patterned_bytes(123);
+        let mut reader = std::io::Cursor::new(&shrunk);
+        let (bytes, hex) = read_font_reader(&mut reader, 1024, 2048).unwrap();
+        assert_eq!(bytes, shrunk);
+        assert_eq!(hex, sha256::hex(sha256::digest(&shrunk)));
+
+        // Grown input: reported len is smaller than actual input (including from 0), within limit.
+        let grown = patterned_bytes(sha256::STREAM_BUFFER_SIZE + 50);
+        for reported_len in [0, 100] {
+            let mut reader = std::io::Cursor::new(&grown);
+            let (bytes, hex) =
+                read_font_reader(&mut reader, reported_len, grown.len() + 1024).unwrap();
+            assert_eq!(bytes, grown);
+            assert_eq!(hex, sha256::hex(sha256::digest(&grown)));
+        }
+
+        // Exact limit succeeds.
+        let exact = patterned_bytes(256);
+        let mut reader = std::io::Cursor::new(&exact);
+        let (bytes, hex) = read_font_reader(&mut reader, 256, 256).unwrap();
+        assert_eq!(bytes, exact);
+        assert_eq!(hex, sha256::hex(sha256::digest(&exact)));
+
+        // Over limit via metadata len (including u64::MAX) returns None immediately.
+        let mut empty = std::io::Cursor::new(b"");
+        assert!(read_font_reader(&mut empty, 257, 256).is_none());
+        assert!(read_font_reader(&mut empty, u64::MAX, MAX_FONT_FILE_BYTES).is_none());
+        assert!(
+            read_font_reader(
+                &mut empty,
+                (MAX_FONT_FILE_BYTES + 1) as u64,
+                MAX_FONT_FILE_BYTES
+            )
+            .is_none()
+        );
+
+        // Over limit via file growth returns None.
+        let over = patterned_bytes(257);
+        for reported_len in [100, 256] {
+            let mut reader = std::io::Cursor::new(&over);
+            assert!(read_font_reader(&mut reader, reported_len, 256).is_none());
+        }
+
+        // Non-Interrupted I/O error returns None.
+        let data = patterned_bytes(64);
+        let mut failing = ChunkedReader {
+            data: &data,
+            pos: 0,
+            max_chunk: 16,
+            interrupt_every: 0,
+            calls: 0,
+            fail_after: Some(2),
+        };
+        assert!(read_font_reader(&mut failing, 64, 256).is_none());
     }
 }
