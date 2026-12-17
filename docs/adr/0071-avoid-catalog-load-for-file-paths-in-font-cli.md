@@ -1,6 +1,6 @@
 # ADR 0071: `ktav font` サブコマンドで実ファイルパスが渡された際の不要なカタログ読み込みの回避
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

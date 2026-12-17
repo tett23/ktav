@@ -1,6 +1,6 @@
 # ADR 0070: カタログ索引のキャッシュと `PathBuf` 比較の解消
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

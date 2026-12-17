@@ -1,6 +1,6 @@
 # ADR 0072: システムフォント索引更新の並列化と SHA-256 のストリーミング計算
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
