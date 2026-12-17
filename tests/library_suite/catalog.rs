@@ -19,9 +19,13 @@ const LICENSE: &[u8] = b"Fixed license text\r\n";
 const COPYRIGHT: &[u8] = b"Copyright Test Authors\n";
 
 fn font_fixture() -> Vec<u8> {
+    named_font_fixture("Example", "Regular")
+}
+
+fn named_font_fixture(family: &str, style: &str) -> Vec<u8> {
     let mut table = vec![0, 0, 0, 2, 0, 30];
     let mut strings = Vec::new();
-    for (id, value) in [(1_u16, "Example"), (2, "Regular")] {
+    for (id, value) in [(1_u16, family), (2, style)] {
         let value = value
             .encode_utf16()
             .flat_map(u16::to_be_bytes)
@@ -596,7 +600,7 @@ fn adr0028_i1_i2_search_index_matches_catalog_and_rejects_the_old_edition() {
     let next_path = state.path().join("two.zip");
     write("1", "upstream-1", &first_path);
     assert_eq!(Catalog::build_search_index(state.path()).unwrap(), 1);
-    let index_path = state.path().join("catalog/search-index.v1");
+    let index_path = state.path().join("catalog/search-index.v2");
     let first_index = fs::read(&index_path).unwrap();
     let indexed = search(Some("  EXA  "), 0..1);
     assert_eq!(indexed.as_array().unwrap().len(), 1);
@@ -626,7 +630,7 @@ fn adr0028_i3_font_bytes_are_verified_against_the_catalog_with_an_index() {
     .unwrap();
     install(state.path(), "1", &snapshot.path, &snapshot.sha256).unwrap();
     assert_eq!(Catalog::build_search_index(state.path()).unwrap(), 1);
-    assert!(state.path().join("catalog/search-index.v1").is_file());
+    assert!(state.path().join("catalog/search-index.v2").is_file());
     let font_path = Catalog::open(state.path()).unwrap().fonts()[0].path.clone();
     assert!(
         Catalog::open(state.path())
@@ -735,7 +739,7 @@ fn adr0070_i3_verified_index_cache_matches_archive_index() {
     let fixture = catalog_with_upstream(state.path());
     fixture.write(state.path(), &[("upstream.json", UPSTREAM_METADATA)]);
 
-    let cache_path = state.path().join("catalog/verified-index.v1");
+    let cache_path = state.path().join("catalog/verified-index.v2");
     assert!(!cache_path.exists());
 
     let miss = Catalog::open(state.path()).unwrap();
@@ -768,7 +772,7 @@ fn adr0070_i4_corrupted_or_stale_cache_falls_back_to_archive() {
     .unwrap();
     install(state.path(), "1", &snapshot1.path, &snapshot1.sha256).unwrap();
 
-    let cache_path = state.path().join("catalog/verified-index.v1");
+    let cache_path = state.path().join("catalog/verified-index.v2");
     assert!(cache_path.is_file());
     let valid_cache = fs::read(&cache_path).unwrap();
 
@@ -807,4 +811,263 @@ fn adr0070_i4_corrupted_or_stale_cache_falls_back_to_archive() {
     let opened = Catalog::open(state.path());
     fs::set_permissions(&catalog_dir, original_perms).unwrap();
     assert_eq!(opened.unwrap().version(), Some("1"));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0073_i1_i2_ctime_change_and_legacy_headers_keep_caches_valid() {
+    use ktav_fonts::{FontPurpose, Library, Origin};
+    use std::os::unix::fs::PermissionsExt;
+
+    let state = tempfile::tempdir().unwrap();
+    let upstream = distribution(&font_fixture(), LICENSE);
+    let snapshot = build_with(
+        &inputs("1", "upstream-1", &upstream),
+        &state.path().join("1.zip"),
+        |_| Ok(upstream.clone()),
+    )
+    .unwrap();
+    install(state.path(), "1", &snapshot.path, &snapshot.sha256).unwrap();
+
+    let current_zip = state.path().join("catalog/current.zip");
+    let search_index_path = state.path().join("catalog/search-index.v2");
+    let verified_index_path = state.path().join("catalog/verified-index.v2");
+    assert!(search_index_path.is_file());
+    assert!(verified_index_path.is_file());
+
+    let original_search = fs::read(&search_index_path).unwrap();
+    let original_verified = fs::read(&verified_index_path).unwrap();
+
+    // Update current.zip ctime via chmod without altering content or mtime.
+    let mut perms = fs::metadata(&current_zip).unwrap().permissions();
+    perms.set_mode(0o600);
+    fs::set_permissions(&current_zip, perms).unwrap();
+
+    // Both caches should still hit without being rewritten.
+    let opened = Catalog::open(state.path()).unwrap();
+    assert_eq!(opened.version(), Some("1"));
+    assert_eq!(fs::read(&verified_index_path).unwrap(), original_verified);
+
+    let library = Library::open(state.path()).unwrap();
+    let mut found = Vec::new();
+    library
+        .visit_search_for(
+            None,
+            Some(Origin::Catalog),
+            false,
+            FontPurpose::Project,
+            0..1,
+            |entry| {
+                found.push(entry.font.family);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(found, ["Example"]);
+    assert_eq!(fs::read(&search_index_path).unwrap(), original_search);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0074_i2_search_index_binary_matches_catalog() {
+    use ktav_fonts::{FontPurpose, Library, Origin};
+
+    let state = tempfile::tempdir().unwrap();
+    let f1 = named_font_fixture("Alpha Sans", "Regular");
+    let f2 = named_font_fixture("Beta かな", "Bold");
+    let f3 = named_font_fixture("Gamma Serif", "Italic");
+    let upstream = archive(&[
+        ("fonts/alpha.ttf", &f1),
+        ("fonts/beta.ttf", &f2),
+        ("fonts/gamma.ttf", &f3),
+        (LICENSE_NAME, LICENSE),
+        (COPYRIGHT_NAME, COPYRIGHT),
+    ]);
+    let asset = |path: &str| InputFile {
+        archive: "distribution".into(),
+        path: path.into(),
+    };
+    let docs = vec![
+        InputDocument {
+            file: asset(LICENSE_NAME),
+            role: DocumentRole::License,
+        },
+        InputDocument {
+            file: asset(COPYRIGHT_NAME),
+            role: DocumentRole::Notice,
+        },
+    ];
+    let multi = Inputs {
+        version: "1".into(),
+        archives: BTreeMap::from([(
+            "distribution".into(),
+            InputArchive {
+                source: "Catalog Source".into(),
+                release: "1.0".into(),
+                url: URL.into(),
+                sha256: sha256(&upstream),
+                format: ArchiveFormat::Zip,
+            },
+        )]),
+        fonts: vec![
+            InputFont {
+                file: asset("fonts/alpha.ttf"),
+                license_kind: LicenseKind::Ofl11,
+                documents: docs.clone(),
+            },
+            InputFont {
+                file: asset("fonts/beta.ttf"),
+                license_kind: LicenseKind::Mit,
+                documents: docs.clone(),
+            },
+            InputFont {
+                file: asset("fonts/gamma.ttf"),
+                license_kind: LicenseKind::Apache20,
+                documents: docs,
+            },
+        ],
+    };
+    let snapshot = build_with(&multi, &state.path().join("multi.zip"), |_| {
+        Ok(upstream.clone())
+    })
+    .unwrap();
+    install(state.path(), "1", &snapshot.path, &snapshot.sha256).unwrap();
+
+    let search_index_path = state.path().join("catalog/search-index.v2");
+    assert!(search_index_path.is_file());
+    assert!(!state.path().join("catalog/search-index.v1").exists());
+
+    let catalog = Catalog::open(state.path()).unwrap();
+    let direct_fonts = catalog.fonts().to_vec();
+    let library = Library::open(state.path()).unwrap();
+
+    let collect_via_index = |query: Option<&str>, range: std::ops::Range<usize>| {
+        let mut rows = Vec::new();
+        library
+            .visit_search_for(
+                query,
+                Some(Origin::Catalog),
+                false,
+                FontPurpose::Project,
+                range,
+                |entry| {
+                    rows.push(entry.font);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        rows
+    };
+
+    assert_eq!(collect_via_index(None, 0..10), direct_fonts);
+    assert_eq!(collect_via_index(None, 1..3), direct_fonts[1..3].to_vec());
+    let beta = direct_fonts
+        .iter()
+        .find(|font| font.family == "Beta かな")
+        .cloned()
+        .unwrap();
+    let gamma = direct_fonts
+        .iter()
+        .find(|font| font.family == "Gamma Serif")
+        .cloned()
+        .unwrap();
+    assert_eq!(collect_via_index(Some("  beta かな "), 0..10), vec![beta]);
+    assert_eq!(collect_via_index(Some("GAMMA"), 0..10), vec![gamma]);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0074_i3_corrupt_or_legacy_binary_cache_falls_back() {
+    use ktav_fonts::{FontPurpose, Library, Origin};
+
+    let state = tempfile::tempdir().unwrap();
+    let upstream = distribution(&font_fixture(), LICENSE);
+    let snapshot = build_with(
+        &inputs("1", "upstream-1", &upstream),
+        &state.path().join("1.zip"),
+        |_| Ok(upstream.clone()),
+    )
+    .unwrap();
+    install(state.path(), "1", &snapshot.path, &snapshot.sha256).unwrap();
+
+    let verified_v2 = state.path().join("catalog/verified-index.v2");
+    let search_v2 = state.path().join("catalog/search-index.v2");
+    let verified_v1 = state.path().join("catalog/verified-index.v1");
+    let search_v1 = state.path().join("catalog/search-index.v1");
+    let valid_verified = fs::read(&verified_v2).unwrap();
+    let valid_search = fs::read(&search_v2).unwrap();
+
+    // Legacy v1 files are ignored and v2 caches are rebuilt.
+    fs::remove_file(&verified_v2).unwrap();
+    fs::remove_file(&search_v2).unwrap();
+    fs::write(&verified_v1, b"legacy v1 verified").unwrap();
+    fs::write(&search_v1, b"legacy v1 search").unwrap();
+
+    let reopened = Catalog::open(state.path()).unwrap();
+    assert_eq!(reopened.version(), Some("1"));
+    assert!(verified_v2.is_file());
+
+    let library = Library::open(state.path()).unwrap();
+    let mut families = Vec::new();
+    library
+        .visit_search_for(
+            None,
+            Some(Origin::Catalog),
+            false,
+            FontPurpose::Project,
+            0..10,
+            |entry| {
+                families.push(entry.font.family);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(families, ["Example"]);
+    assert!(search_v2.is_file());
+
+    // Corrupting v2 caches (bad magic, version mismatch, truncation, SHA mismatch)
+    // falls back safely and rewrites valid caches.
+    for mutate in [
+        Box::new(|bytes: &mut Vec<u8>| bytes[0] = b'X') as Box<dyn FnOnce(&mut Vec<u8>)>,
+        Box::new(|bytes: &mut Vec<u8>| bytes[8..12].copy_from_slice(&1_u32.to_le_bytes())),
+        Box::new(|bytes: &mut Vec<u8>| {
+            bytes.pop();
+        }),
+        Box::new(|bytes: &mut Vec<u8>| bytes[52] ^= 0xff),
+    ] {
+        let mut bad_verified = valid_verified.clone();
+        mutate(&mut bad_verified);
+        fs::write(&verified_v2, &bad_verified).unwrap();
+        let recovered = Catalog::open(state.path()).unwrap();
+        assert_eq!(recovered.version(), Some("1"));
+        assert_eq!(fs::read(&verified_v2).unwrap(), valid_verified);
+    }
+
+    for mutate in [
+        Box::new(|bytes: &mut Vec<u8>| bytes[0] = b'X') as Box<dyn FnOnce(&mut Vec<u8>)>,
+        Box::new(|bytes: &mut Vec<u8>| bytes[8..12].copy_from_slice(&1_u32.to_le_bytes())),
+        Box::new(|bytes: &mut Vec<u8>| {
+            bytes.pop();
+        }),
+    ] {
+        let mut bad_search = valid_search.clone();
+        mutate(&mut bad_search);
+        fs::write(&search_v2, &bad_search).unwrap();
+        let mut found = Vec::new();
+        library
+            .visit_search_for(
+                None,
+                Some(Origin::Catalog),
+                false,
+                FontPurpose::Project,
+                0..10,
+                |entry| {
+                    found.push(entry.font.family);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(found, ["Example"]);
+        assert_eq!(fs::read(&search_v2).unwrap(), valid_search);
+    }
 }

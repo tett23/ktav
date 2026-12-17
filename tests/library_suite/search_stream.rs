@@ -7,7 +7,7 @@ use ktav_fonts::{
     },
     sha256,
 };
-use std::{collections::BTreeMap, ops::Range, path::Path};
+use std::{collections::BTreeMap, fs, ops::Range, path::Path};
 
 fn font_bytes(family: &str) -> Vec<u8> {
     let name: Vec<_> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
@@ -210,4 +210,97 @@ fn adr0027_i2_selected_rows_precede_later_sources_and_unused_licenses() {
         )
         .unwrap_err();
     assert_eq!(error.code, "license_text_unreadable");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0073_i3_visit_search_for_rebuilds_missing_search_index() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let library = make_catalog(root.path(), false);
+    let state_dir = root.path().join("state");
+    let catalog_dir = state_dir.join("catalog");
+    let index_path = catalog_dir.join("search-index.v2");
+
+    // Remove search-index.v2 and verify fallback rebuilds it.
+    fs::remove_file(&index_path).unwrap();
+    assert!(!index_path.exists());
+
+    let mut first_families = Vec::new();
+    library
+        .visit_search_for(
+            Some("Paging"),
+            Some(Origin::Catalog),
+            false,
+            FontPurpose::Project,
+            0..2,
+            |row| {
+                first_families.push(row.font.family);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(first_families.len(), 2);
+    assert!(
+        index_path.is_file(),
+        "visit_search_for fallback should rebuild search-index.v2"
+    );
+
+    // Subsequent search uses the rebuilt index and returns identical results.
+    let mut second_families = Vec::new();
+    library
+        .visit_search_for(
+            Some("Paging"),
+            Some(Origin::Catalog),
+            false,
+            FontPurpose::Project,
+            0..2,
+            |row| {
+                second_families.push(row.font.family);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(second_families, first_families);
+
+    // When catalog dir is read-only, missing search-index.v2 does not fail search.
+    fs::remove_file(&index_path).unwrap();
+    let original_perms = fs::metadata(&catalog_dir).unwrap().permissions();
+    let mut readonly_perms = original_perms.clone();
+    readonly_perms.set_mode(0o555);
+    fs::set_permissions(&catalog_dir, readonly_perms).unwrap();
+
+    let mut readonly_families = Vec::new();
+    let result = library.visit_search_for(
+        Some("Paging"),
+        Some(Origin::Catalog),
+        false,
+        FontPurpose::Project,
+        0..2,
+        |row| {
+            readonly_families.push(row.font.family);
+            Ok(())
+        },
+    );
+    fs::set_permissions(&catalog_dir, original_perms).unwrap();
+
+    result.unwrap();
+    assert_eq!(readonly_families, first_families);
+    assert!(!index_path.exists());
+
+    // Empty state_dir without current.zip succeeds without creating search-index.v2.
+    let empty_root = tempfile::tempdir().unwrap();
+    let empty_lib = Library::open(empty_root.path()).unwrap();
+    empty_lib
+        .visit_search_for(
+            None,
+            Some(Origin::Catalog),
+            false,
+            FontPurpose::Project,
+            0..10,
+            |_| unreachable!(),
+        )
+        .unwrap();
+    assert!(!empty_root.path().join("catalog/search-index.v2").exists());
 }
