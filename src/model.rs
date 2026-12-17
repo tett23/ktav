@@ -78,6 +78,20 @@ pub enum LicenseKind {
     Apache20,
     #[serde(rename = "IPA", alias = "IPA-1.0")]
     Ipa10,
+    #[serde(rename = "CC-BY-4.0")]
+    CcBy40,
+    #[serde(rename = "CC-BY-ND-4.0")]
+    CcByNd40,
+    #[serde(rename = "CC0-1.0")]
+    Cc010,
+    #[serde(rename = "BSD-2-Clause")]
+    Bsd2Clause,
+    #[serde(rename = "BSD-3-Clause")]
+    Bsd3Clause,
+    #[serde(rename = "MPL-2.0")]
+    Mpl20,
+    #[serde(rename = "UFL-1.0")]
+    Ufl10,
     #[serde(rename = "Other")]
     Other,
 }

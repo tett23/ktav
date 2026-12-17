@@ -1588,6 +1588,13 @@ fn license_kind_label(kind: LicenseKind) -> &'static str {
         LicenseKind::Mit => "MIT",
         LicenseKind::Apache20 => "Apache 2.0",
         LicenseKind::Ipa10 => "IPA Font License 1.0",
+        LicenseKind::CcBy40 => "CC BY 4.0",
+        LicenseKind::CcByNd40 => "CC BY-ND 4.0",
+        LicenseKind::Cc010 => "CC0 1.0",
+        LicenseKind::Bsd2Clause => "BSD 2-Clause",
+        LicenseKind::Bsd3Clause => "BSD 3-Clause",
+        LicenseKind::Mpl20 => "MPL 2.0",
+        LicenseKind::Ufl10 => "Ubuntu Font Licence 1.0",
         LicenseKind::Other => "other",
     }
 }

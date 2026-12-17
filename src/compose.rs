@@ -348,7 +348,8 @@ fn preflight_sources(
     }
 
     let candidate = report.fonts.first().and_then(|font| font.license_kind);
-    if let Some(kind @ (LicenseKind::Ofl11 | LicenseKind::Mit)) = candidate
+    if let Some(kind) = candidate
+        && crate::license::policy(kind).is_some_and(|policy| policy.allows_modification)
         && report
             .fonts
             .iter()
@@ -409,10 +410,10 @@ fn inspect_source_with_integrity(
             .as_ref()
             .is_none_or(|value| value.trim().is_empty())
         || font.license_unconfirmed
-        || !matches!(
-            font.license_kind,
-            Some(LicenseKind::Ofl11 | LicenseKind::Mit)
-        )
+        || !font
+            .license_kind
+            .and_then(crate::license::policy)
+            .is_some_and(|policy| policy.allows_modification)
     {
         issues.push(issue(
             id,
@@ -488,11 +489,17 @@ fn inspect_documents(
     integrity: SourceIntegrity,
 ) -> Vec<PreflightDocument> {
     let id = Some(source.font.id.as_str());
-    if !source
+    let requires_license_text = source
         .font
-        .licenses
-        .iter()
-        .any(|document| document.role == DocumentRole::License)
+        .license_kind
+        .and_then(crate::license::policy)
+        .is_none_or(|policy| policy.requires_license_text);
+    if requires_license_text
+        && !source
+            .font
+            .licenses
+            .iter()
+            .any(|document| document.role == DocumentRole::License)
     {
         issues.push(issue(
             id,
@@ -590,11 +597,7 @@ pub(crate) fn license_references(kind: LicenseKind) -> Vec<Reference> {
                 url: "https://openfontlicense.org/ofl-faq/",
             },
         ],
-        LicenseKind::Mit => vec![Reference {
-            rule: "MIT License: copyright and permission notice",
-            url: "https://opensource.org/license/mit",
-        }],
-        _ => Vec::new(),
+        _ => crate::license::references_for(kind, crate::license::Use::Bundled),
     }
 }
 

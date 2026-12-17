@@ -30,7 +30,7 @@ use crate::compose_layout::{self, BuiltLayout, BuiltRules};
 use crate::compose_ttf::{self, Sequence, Transform};
 use crate::font_data::{Face, GlyphId};
 use crate::probe::{Finding, Severity};
-use crate::{Error, LicenseKind, Result};
+use crate::{Error, Result};
 use glyf::{Parsed, Point};
 use manifest::{Reference, reference};
 use serde::Serialize;
@@ -127,9 +127,9 @@ fn preflight_for(
     if !require_new_family {
         issues.retain(|issue| issue.code != "family_name_conflict");
     }
-    let kind = font
-        .license_kind
-        .filter(|kind| matches!(kind, LicenseKind::Ofl11 | LicenseKind::Mit));
+    let kind = font.license_kind.filter(|kind| {
+        crate::license::policy(*kind).is_some_and(|policy| policy.allows_modification)
+    });
     let references = kind.map(compose::license_references).unwrap_or_default();
     let allowed = kind.is_some() && issues.is_empty();
     Ok(PreflightReport {
