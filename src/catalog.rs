@@ -10,7 +10,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File},
     io::{self, Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -27,6 +27,8 @@ pub use sync::{Publisher, sync, sync_all, sync_inventory};
 mod search_index;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use search_index::SearchIndex;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod verified_index;
 
 const SCHEMA: u32 = 1;
 const INDEX: &str = "index.json";
@@ -110,7 +112,7 @@ pub(crate) struct Index {
     schema: u32,
     version: String,
     fonts: Vec<FontInfo>,
-    assets: BTreeMap<PathBuf, Asset>,
+    assets: BTreeMap<String, Asset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     upstream_sha256: Option<String>,
 }
@@ -134,7 +136,29 @@ impl Catalog {
             }
             Err(error) => return Err(error.into()),
         };
-        Self::from_file(file)
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let fingerprint = file.metadata().ok().map(search_index::Fingerprint::from);
+            if let Some(fingerprint) = fingerprint.as_ref()
+                && let Some(index) = verified_index::load(state_dir, fingerprint)
+            {
+                let archive = ZipArchive::new(file).map_err(zip_error)?;
+                return Ok(Self {
+                    index: Some(index),
+                    archive: Some(Mutex::new(archive)),
+                });
+            }
+            let catalog = Self::from_file(file)?;
+            if let (Some(fingerprint), Some(index)) = (fingerprint.as_ref(), catalog.index.as_ref())
+            {
+                let _ = verified_index::store(state_dir, fingerprint, index);
+            }
+            Ok(catalog)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            Self::from_file(file)
+        }
     }
 
     fn from_file(file: File) -> Result<Self> {
@@ -163,10 +187,11 @@ impl Catalog {
     }
 
     pub fn provenance(&self, path: &Path) -> Option<&Provenance> {
+        let name = archive_name(path).ok()?;
         self.index
             .as_ref()?
             .assets
-            .get(path)
+            .get(&name)
             .map(|asset| &asset.provenance)
     }
 
@@ -195,13 +220,14 @@ impl Catalog {
     }
 
     pub fn bytes(&self, path: &Path) -> Result<Vec<u8>> {
+        let name = archive_name(path)?;
         let asset = self
             .index
             .as_ref()
-            .and_then(|index| index.assets.get(path))
+            .and_then(|index| index.assets.get(&name))
             .ok_or_else(|| catalog_error(format!("No catalog member {}", path.display())))?;
         let mut archive = self.locked_archive()?;
-        let data = member_bytes(&mut archive, archive_name(path)?)?;
+        let data = member_bytes(&mut archive, &name)?;
         check_hash(&data, &asset.sha256, path.display())?;
         Ok(data)
     }
@@ -295,7 +321,11 @@ pub fn build_with(
                 &document.file,
                 "documents",
             )?;
-            if files[&path].1.iter().all(u8::is_ascii_whitespace) {
+            if files[path.to_str().expect("catalog path is UTF-8")]
+                .1
+                .iter()
+                .all(u8::is_ascii_whitespace)
+            {
                 return Err(catalog_error(format!(
                     "Empty document {}",
                     document.file.path
@@ -325,7 +355,11 @@ pub fn build_with(
             release: &source.release,
             license_kind: input.license_kind,
         };
-        add_faces(&mut fonts, &face, &files[&path].1)?;
+        add_faces(
+            &mut fonts,
+            &face,
+            &files[path.to_str().expect("catalog path is UTF-8")].1,
+        )?;
     }
     write_snapshot(&inputs.version, files, fonts, None, output)
 }
@@ -403,7 +437,7 @@ fn write_snapshot(
 struct SnapshotWriter {
     staging: NamedTempFile,
     writer: ZipWriter<File>,
-    assets: BTreeMap<PathBuf, Asset>,
+    assets: BTreeMap<String, Asset>,
     fonts: BTreeMap<String, FontInfo>,
 }
 
@@ -432,9 +466,10 @@ impl SnapshotWriter {
             .unix_permissions(0o644)
     }
 
-    fn write_member(&mut self, path: PathBuf, asset: Asset, bytes: &[u8]) -> Result<()> {
+    fn write_member(&mut self, path: String, asset: Asset, bytes: &[u8]) -> Result<()> {
+        check_member_name(&path)?;
         self.writer
-            .start_file(archive_name(&path)?, Self::options())
+            .start_file(&path, Self::options())
             .map_err(zip_error)?;
         self.writer.write_all(bytes)?;
         self.assets.insert(path, asset);
@@ -453,20 +488,19 @@ impl SnapshotWriter {
         let basename = check_member_name(&provenance.member)?;
         let digest = sha256(bytes);
         let identity = asset_identity(&provenance, &digest, true)?;
-        let path = PathBuf::from(format!("{directory}/{identity}/{basename}"));
-        match self.assets.get(&path) {
+        let key = format!("{directory}/{identity}/{basename}");
+        match self.assets.get(&key) {
             Some(previous) if previous.provenance != provenance => Err(catalog_error(format!(
-                "Conflicting upstream source for {}",
-                path.display()
+                "Conflicting upstream source for {key}"
             ))),
-            Some(_) => Ok((path, digest)),
+            Some(_) => Ok((PathBuf::from(key), digest)),
             None => {
                 let asset = Asset {
                     sha256: digest.clone(),
                     provenance,
                 };
-                self.write_member(path.clone(), asset, bytes)?;
-                Ok((path, digest))
+                self.write_member(key.clone(), asset, bytes)?;
+                Ok((PathBuf::from(key), digest))
             }
         }
     }
@@ -503,7 +537,7 @@ impl SnapshotWriter {
     }
 }
 
-type Files = BTreeMap<PathBuf, (Asset, Vec<u8>)>;
+type Files = BTreeMap<String, (Asset, Vec<u8>)>;
 
 fn collect_asset(
     archives: &BTreeMap<String, InputArchive>,
@@ -542,17 +576,16 @@ fn insert_asset(
     let basename = check_member_name(&provenance.member)?;
     let digest = sha256(&bytes);
     let identity = asset_identity(&provenance, &digest, include_url)?;
-    let path = PathBuf::from(format!("{directory}/{identity}/{basename}"));
+    let key = format!("{directory}/{identity}/{basename}");
     let asset = Asset {
         sha256: digest.clone(),
         provenance,
     };
-    match files.entry(path.clone()) {
+    match files.entry(key.clone()) {
         std::collections::btree_map::Entry::Occupied(previous) => {
             if previous.get().0.provenance != asset.provenance {
                 return Err(catalog_error(format!(
-                    "Conflicting upstream source for {}",
-                    path.display()
+                    "Conflicting upstream source for {key}"
                 )));
             }
         }
@@ -560,7 +593,7 @@ fn insert_asset(
             entry.insert((asset, bytes));
         }
     }
-    Ok((path, digest))
+    Ok((PathBuf::from(key), digest))
 }
 
 /// Switch to the specified version from the official ktav release assets.
@@ -885,17 +918,23 @@ fn install_with(
     let index = load_index(&mut archive)?;
     check_index_version(&index, version)?;
     for (path, asset) in &index.assets {
-        let bytes = member_bytes(&mut archive, archive_name(path)?)?;
-        check_hash(&bytes, &asset.sha256, path.display())?;
-        if path.starts_with("documents") && bytes.iter().all(u8::is_ascii_whitespace) {
-            return Err(catalog_error(format!("Empty document {}", path.display())));
+        check_member_name(path)?;
+        let bytes = member_bytes(&mut archive, path)?;
+        check_hash(&bytes, &asset.sha256, path)?;
+        if path.starts_with("documents/") && bytes.iter().all(u8::is_ascii_whitespace) {
+            return Err(catalog_error(format!("Empty document {path}")));
         }
     }
     drop(archive);
     staging.as_file_mut().sync_all()?;
     let _installed = staging.persist(&target).map_err(|error| error.error)?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let _ = search_index::refresh(state_dir, &_installed, &index.fonts);
+    {
+        if let Ok(metadata) = _installed.metadata() {
+            let _ = verified_index::store(state_dir, &metadata.into(), &index);
+        }
+        let _ = search_index::refresh(state_dir, &_installed, &index.fonts);
+    }
     Ok(index.version)
 }
 
@@ -917,7 +956,7 @@ fn load_archive_index(archive: &mut ZipArchive<impl Read + Seek>) -> Result<(Vec
         let expected = match name {
             INDEX => true,
             UPSTREAM => upstream.is_some(),
-            name => index.assets.contains_key(Path::new(name)),
+            name => index.assets.contains_key(name),
         };
         if !expected {
             return Err(catalog_error(format!("Unexpected catalog member {name}")));
@@ -970,8 +1009,8 @@ fn check_index(bytes: &[u8]) -> Result<Index> {
         check_digest(digest)?;
     }
 
-    let mut ids = BTreeSet::new();
-    let mut referenced_files = BTreeSet::new();
+    let mut ids = HashSet::with_capacity(index.fonts.len());
+    let mut referenced_files = HashSet::with_capacity(index.assets.len());
     for font in &index.fonts {
         let expected_id = font_identity(&font.path, &font.licenses, font.face)?;
         if font.origin != Origin::Catalog
@@ -983,25 +1022,25 @@ fn check_index(bytes: &[u8]) -> Result<Index> {
                 .licenses
                 .iter()
                 .any(|document| document.role == DocumentRole::License)
-            || !ids.insert(&font.id)
+            || !ids.insert(font.id.as_str())
         {
             return Err(catalog_error(format!("Invalid catalog entry {}", font.id)));
         }
-        let asset = check_asset(&index, &font.path, &font.sha256, "fonts")?;
+        let (font_key, asset) = check_asset(&index, &font.path, &font.sha256, "fonts")?;
         if font.source.as_deref() != Some(asset.provenance.source.as_str())
             || font.version.as_deref() != Some(asset.provenance.release.as_str())
         {
             return Err(catalog_error(format!("Invalid provenance for {}", font.id)));
         }
-        referenced_files.insert(&font.path);
+        referenced_files.insert(font_key);
         for document in &font.licenses {
             if document.role == DocumentRole::Private {
                 return Err(catalog_error(
                     "A public catalog cannot contain a private document",
                 ));
             }
-            check_asset(&index, &document.path, &document.sha256, "documents")?;
-            referenced_files.insert(&document.path);
+            let (doc_key, _) = check_asset(&index, &document.path, &document.sha256, "documents")?;
+            referenced_files.insert(doc_key);
         }
     }
     if referenced_files.len() != index.assets.len() {
@@ -1025,19 +1064,19 @@ fn check_asset<'a>(
     path: &Path,
     digest: &str,
     directory: &str,
-) -> Result<&'a Asset> {
+) -> Result<(&'a str, &'a Asset)> {
     check_digest(digest)?;
-    let asset = index
-        .assets
-        .get(path)
+    let (stored_key, asset) = path
+        .to_str()
+        .and_then(|key| index.assets.get_key_value(key))
         .ok_or_else(|| catalog_error(format!("Missing catalog member {}", path.display())))?;
     let p = &asset.provenance;
     check_digest(&p.archive_sha256)?;
     check_url(&p.url)?;
     let basename = check_member_name(&p.member)?;
     let key = asset_identity(p, digest, index.upstream_sha256.is_some())?;
-    let expected = Path::new(directory).join(key).join(basename);
-    if path != expected
+    let expected = format!("{directory}/{key}/{basename}");
+    if stored_key != &expected
         || asset.sha256 != digest
         || p.source.trim().is_empty()
         || p.release.trim().is_empty()
@@ -1047,7 +1086,7 @@ fn check_asset<'a>(
             path.display()
         )));
     }
-    Ok(asset)
+    Ok((stored_key.as_str(), asset))
 }
 
 fn asset_identity(source: &Provenance, digest: &str, include_url: bool) -> Result<String> {

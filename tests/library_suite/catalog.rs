@@ -652,3 +652,159 @@ fn adr0028_i3_font_bytes_are_verified_against_the_catalog_with_an_index() {
             .is_err()
     );
 }
+
+#[test]
+fn adr0070_i2_string_key_index_preserves_validation() {
+    let state = tempfile::tempdir().unwrap();
+    let fixture = catalog_with_upstream(state.path());
+    fixture.write(state.path(), &[("upstream.json", UPSTREAM_METADATA)]);
+    let catalog = Catalog::open(state.path()).unwrap();
+    let font = &catalog.fonts()[0];
+    assert_eq!(catalog.bytes(&font.path).unwrap(), font_fixture());
+    assert_eq!(catalog.provenance(&font.path).unwrap().url, URL);
+
+    // Invalid member names in index.json or archive.
+    for bad_name in [
+        "fonts\\bad.ttf",
+        "fonts:bad.ttf",
+        "fonts//bad.ttf",
+        "fonts/./bad.ttf",
+        "fonts/../bad.ttf",
+    ] {
+        let mut bad_entries = vec![
+            ("index.json", serde_json::to_vec(&fixture.index).unwrap()),
+            ("upstream.json", UPSTREAM_METADATA.to_vec()),
+        ];
+        bad_entries.extend(fixture.members.iter().map(|(k, v)| (k.as_str(), v.clone())));
+        let refs = bad_entries
+            .iter()
+            .map(|(k, v)| (*k, v.as_slice()))
+            .chain(std::iter::once((bad_name, b"extra".as_slice())))
+            .collect::<Vec<_>>();
+        fs::write(state.path().join("catalog/current.zip"), archive(&refs)).unwrap();
+        assert!(Catalog::open(state.path()).is_err(), "{bad_name}");
+    }
+
+    // Unreferenced asset in index.json.
+    let unref_dir = tempfile::tempdir().unwrap();
+    let mut unreferenced = catalog_with_upstream(unref_dir.path());
+    let extra_key = format!("fonts/{}/extra.ttf", sha256(b"extra"));
+    let first_asset = unreferenced
+        .index
+        .get("assets")
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    unreferenced.index["assets"][&extra_key] = first_asset;
+    unreferenced.members.insert(extra_key, b"extra".to_vec());
+    unreferenced.write(state.path(), &[("upstream.json", UPSTREAM_METADATA)]);
+    let err = Catalog::open(state.path()).unwrap_err();
+    assert_eq!(err.code, "invalid_catalog");
+    assert!(err.message.contains("unreferenced"), "{err}");
+
+    // Missing member in archive.
+    let missing_dir = tempfile::tempdir().unwrap();
+    let mut missing = catalog_with_upstream(missing_dir.path());
+    missing.members.pop_first();
+    missing.write(state.path(), &[("upstream.json", UPSTREAM_METADATA)]);
+    let err = Catalog::open(state.path()).unwrap_err();
+    assert_eq!(err.code, "invalid_catalog");
+    assert!(err.message.contains("missing members"), "{err}");
+
+    // Asset hash mismatch between font entry and asset table.
+    let mismatch_dir = tempfile::tempdir().unwrap();
+    let mut mismatched = catalog_with_upstream(mismatch_dir.path());
+    let font_path = mismatched.index["fonts"][0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mismatched.index["assets"][&font_path]["sha256"] = serde_json::Value::from(sha256(b"wrong"));
+    mismatched.write(state.path(), &[("upstream.json", UPSTREAM_METADATA)]);
+    let err = Catalog::open(state.path()).unwrap_err();
+    assert_eq!(err.code, "invalid_catalog");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0070_i3_verified_index_cache_matches_archive_index() {
+    let state = tempfile::tempdir().unwrap();
+    let fixture = catalog_with_upstream(state.path());
+    fixture.write(state.path(), &[("upstream.json", UPSTREAM_METADATA)]);
+
+    let cache_path = state.path().join("catalog/verified-index.v1");
+    assert!(!cache_path.exists());
+
+    let miss = Catalog::open(state.path()).unwrap();
+    assert!(cache_path.is_file());
+
+    let hit = Catalog::open(state.path()).unwrap();
+    assert_eq!(hit.version(), miss.version());
+    assert_eq!(hit.fonts(), miss.fonts());
+    assert_eq!(hit.upstream_json().unwrap(), miss.upstream_json().unwrap());
+    let font_path = &hit.fonts()[0].path;
+    assert_eq!(hit.provenance(font_path), miss.provenance(font_path));
+    assert_eq!(
+        hit.bytes(font_path).unwrap(),
+        miss.bytes(font_path).unwrap()
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn adr0070_i4_corrupted_or_stale_cache_falls_back_to_archive() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let state = tempfile::tempdir().unwrap();
+    let upstream = distribution(&font_fixture(), LICENSE);
+    let snapshot1 = build_with(
+        &inputs("1", "upstream-1", &upstream),
+        &state.path().join("1.zip"),
+        |_| Ok(upstream.clone()),
+    )
+    .unwrap();
+    install(state.path(), "1", &snapshot1.path, &snapshot1.sha256).unwrap();
+
+    let cache_path = state.path().join("catalog/verified-index.v1");
+    assert!(cache_path.is_file());
+    let valid_cache = fs::read(&cache_path).unwrap();
+
+    // Corrupted cache falls back to archive and rewrites valid cache.
+    fs::write(&cache_path, b"corrupted verified index").unwrap();
+    let recovered = Catalog::open(state.path()).unwrap();
+    assert_eq!(recovered.version(), Some("1"));
+    assert_ne!(fs::read(&cache_path).unwrap(), b"corrupted verified index");
+
+    // Stale cache (catalog replaced) falls back to new archive.
+    let snapshot2 = build_with(
+        &inputs("2", "upstream-2", &upstream),
+        &state.path().join("2.zip"),
+        |_| Ok(upstream.clone()),
+    )
+    .unwrap();
+    install(state.path(), "2", &snapshot2.path, &snapshot2.sha256).unwrap();
+    fs::write(&cache_path, &valid_cache).unwrap();
+    let updated = Catalog::open(state.path()).unwrap();
+    assert_eq!(updated.version(), Some("2"));
+
+    // Tampered current.zip is never accepted even when an old cache exists.
+    let current = state.path().join("catalog/current.zip");
+    fs::write(&current, b"not a zip archive").unwrap();
+    fs::write(&cache_path, &valid_cache).unwrap();
+    assert!(Catalog::open(state.path()).is_err());
+
+    // Read-only catalog directory still allows Catalog::open to succeed via fallback.
+    install(state.path(), "1", &snapshot1.path, &snapshot1.sha256).unwrap();
+    fs::remove_file(&cache_path).unwrap();
+    let catalog_dir = state.path().join("catalog");
+    let original_perms = fs::metadata(&catalog_dir).unwrap().permissions();
+    let mut readonly_perms = original_perms.clone();
+    readonly_perms.set_mode(0o555);
+    fs::set_permissions(&catalog_dir, readonly_perms).unwrap();
+    let opened = Catalog::open(state.path());
+    fs::set_permissions(&catalog_dir, original_perms).unwrap();
+    assert_eq!(opened.unwrap().version(), Some("1"));
+}

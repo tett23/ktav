@@ -13,8 +13,8 @@ use std::{
 const MAX_HEADER_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ROW_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Eq, PartialEq, Deserialize, Serialize)]
-struct Fingerprint {
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub(super) struct Fingerprint {
     device: u64,
     inode: u64,
     size: u64,
