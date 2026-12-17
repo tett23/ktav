@@ -2604,9 +2604,8 @@ fn publish(
 }
 
 fn publish_directory(staging: &Path, destination: &Path) -> Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    renameat_with(CWD, staging, CWD, destination, RenameFlags::NOREPLACE).map_err(|error| {
-        if error == rustix::io::Errno::EXIST {
+    crate::tempfile::rename_dir_noclobber(staging, destination).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
             Error {
                 path: Some(destination.to_owned()),
                 ..Error::new(
@@ -2615,7 +2614,7 @@ fn publish_directory(staging: &Path, destination: &Path) -> Result<()> {
                 )
             }
         } else {
-            Error::from(std::io::Error::from(error))
+            Error::from(error)
         }
     })
 }

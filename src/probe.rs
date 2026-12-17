@@ -610,9 +610,9 @@ fn inspect_face(bytes: &[u8], inspection: &FontInspection<'_>, face: u32) -> Fac
             .map(|tag| (*tag).to_owned())
             .collect::<Vec<_>>()
     };
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     let emoji = crate::compose_ttf::inspect_emoji(bytes, face);
-    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    #[cfg(target_os = "wasi")]
     let emoji = None;
     FaceInspection {
         face,

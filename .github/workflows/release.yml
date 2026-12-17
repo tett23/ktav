@@ -22,12 +22,14 @@ jobs:
       elapsed_seconds: ${{ steps.timing.outputs.elapsed_seconds }}
     steps:
       - name: Start CI timer
+        shell: bash
         run: printf 'KTAV_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Rust
+        shell: bash
         run: rustup toolchain install stable --profile minimal
       - name: Read Cargo version and verify the tag
         id: version
@@ -70,6 +72,8 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - os: macos-15
             target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
           - os: ubuntu-22.04
             target: wasm32-wasip1
     env:
@@ -78,11 +82,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - name: Start CI timer
+        shell: bash
         run: printf 'KTAV_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up Rust
+        shell: bash
         run: rustup toolchain install stable --profile minimal
       - name: Install mold and clang on Linux
         if: matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-unknown-linux-gnu'
@@ -96,17 +102,22 @@ jobs:
         shell: bash
         run: |
           echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-          echo "SCCACHE_DIR=$HOME/.cache/sccache" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            echo "SCCACHE_DIR=$(cygpath -w "$HOME/.cache/sccache")" >> "$GITHUB_ENV"
+          else
+            echo "SCCACHE_DIR=$HOME/.cache/sccache" >> "$GITHUB_ENV"
+          fi
       - name: Identify the Rust cache
         id: rust_cache_key
         shell: bash
         env:
           CARGO_LOCK_HASH: ${{ hashFiles('Cargo.lock') }}
         run: |
+          os_id=${ImageOS:-$RUNNER_OS}
           compiler=$(rustc +stable --version | tr ' ' '-')
-          printf 'key=ktav-release-v2-%s-%s-%s-%s\n' "$ImageOS" "$RUST_TARGET" "$compiler" "$CARGO_LOCK_HASH" >> "$GITHUB_OUTPUT"
-          printf 'restore_key_compiler=ktav-release-v2-%s-%s-%s-\n' "$ImageOS" "$RUST_TARGET" "$compiler" >> "$GITHUB_OUTPUT"
-          printf 'restore_key_target=ktav-release-v2-%s-%s-\n' "$ImageOS" "$RUST_TARGET" >> "$GITHUB_OUTPUT"
+          printf 'key=ktav-release-v2-%s-%s-%s-%s\n' "$os_id" "$RUST_TARGET" "$compiler" "$CARGO_LOCK_HASH" >> "$GITHUB_OUTPUT"
+          printf 'restore_key_compiler=ktav-release-v2-%s-%s-%s-\n' "$os_id" "$RUST_TARGET" "$compiler" >> "$GITHUB_OUTPUT"
+          printf 'restore_key_target=ktav-release-v2-%s-%s-\n' "$os_id" "$RUST_TARGET" >> "$GITHUB_OUTPUT"
       - name: Restore Rust build cache
         id: rust_cache
         continue-on-error: true
@@ -124,6 +135,7 @@ jobs:
             ${{ steps.rust_cache_key.outputs.restore_key_target }}
       - name: Build the native release binary
         if: matrix.target != 'wasm32-wasip1'
+        shell: bash
         run: cargo +stable build --locked --release --bin ktav --target "$RUST_TARGET"
       - name: Build the WASI release binary
         if: matrix.target == 'wasm32-wasip1'
@@ -166,10 +178,12 @@ jobs:
           cli=ktav
           if [[ "$RUST_TARGET" == wasm32-wasip1 ]]; then
             cli=ktav.wasm
+          elif [[ "$RUST_TARGET" == *-windows-* ]]; then
+            cli=ktav.exe
           fi
           binary="target/$RUST_TARGET/release/$cli"
           if [[ "$RUST_TARGET" != wasm32-wasip1 ]]; then
-            version=$("$binary" --version)
+            version=$("$binary" --version | tr -d '\r')
             printf '%s\n' "$version"
             test "$version" = "ktav ${RELEASE_TAG#v}"
             "$binary" --help
@@ -182,14 +196,21 @@ jobs:
           archive="ktav-$RELEASE_TAG-$RUST_TARGET.tar.gz"
           tar -czf "dist/$archive" -C "$stage" "$cli" LICENSE README.md
           cd dist
-          shasum -a 256 "$archive" > "$archive.sha256"
-          shasum -a 256 -c "$archive.sha256"
+          if command -v shasum >/dev/null 2>&1; then
+            shasum -a 256 "$archive" > "$archive.sha256"
+            shasum -a 256 -c "$archive.sha256"
+          else
+            sha256sum "$archive" > "$archive.sha256"
+            sha256sum -c "$archive.sha256"
+          fi
       - name: Record target build and test time
+        shell: bash
         run: bin/ci-elapsed-seconds > "dist/$RUST_TARGET.elapsed"
       - name: Prepare Rust dependency cache
         id: prepare_rust_cache
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
         continue-on-error: true
+        shell: bash
         run: cargo +stable clean --locked --release --target "$RUST_TARGET" --package ktav-fonts
       - name: Save Rust build cache
         if: steps.prepare_rust_cache.outcome == 'success'
@@ -242,9 +263,10 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.version.outputs.tag }}
       RELEASE_VERSION_SECONDS: ${{ needs.version.outputs.elapsed_seconds }}
-      RELEASE_TARGETS: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin wasm32-wasip1
+      RELEASE_TARGETS: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc wasm32-wasip1
     steps:
       - name: Start CI timer
+        shell: bash
         run: printf 'KTAV_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -336,7 +358,7 @@ jobs:
       issues: write
     env:
       RELEASE_NAME: ${{ github.ref_name }}
-      RELEASE_TARGETS: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin wasm32-wasip1
+      RELEASE_TARGETS: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc wasm32-wasip1
       VERSION_RESULT: ${{ needs.version.result }}
       BUILD_RESULT: ${{ needs.build.result }}
       PUBLISH_RESULT: ${{ needs.publish.result }}

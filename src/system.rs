@@ -752,7 +752,78 @@ pub(crate) fn platform_paths() -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "windows")]
+pub(crate) fn platform_paths() -> Result<Vec<PathBuf>> {
+    let windir = std::env::var_os("WINDIR").filter(|value| !value.is_empty());
+    let local_app_data = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty());
+    Ok(collect_windows_font_paths(
+        windir.as_deref(),
+        local_app_data.as_deref(),
+    ))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn collect_windows_font_paths(
+    windir: Option<&std::ffi::OsStr>,
+    local_app_data: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let system_root = windir
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+        .join("Fonts");
+    roots.push(system_root);
+    if let Some(local) = local_app_data.filter(|value| !value.is_empty()) {
+        roots.push(
+            Path::new(local)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts"),
+        );
+    }
+    let mut paths = Vec::new();
+    for root in roots {
+        collect_windows_font_files(&root, 0, &mut paths);
+    }
+    paths.sort();
+    paths
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn collect_windows_font_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    const MAX_DEPTH: usize = 8;
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if file_type.is_dir() {
+            collect_windows_font_files(&path, depth + 1, out);
+        } else if file_type.is_file() && is_windows_font_extension(&path) {
+            out.push(path);
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_windows_font_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("ttf")
+                || ext.eq_ignore_ascii_case("otf")
+                || ext.eq_ignore_ascii_case("ttc")
+                || ext.eq_ignore_ascii_case("otc")
+        })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub(crate) fn platform_paths() -> Result<Vec<PathBuf>> {
     Err(unavailable(
         "System font enumeration is unavailable on this platform.",
@@ -1878,5 +1949,35 @@ mod tests {
             fail_after: Some(2),
         };
         assert!(read_font_reader(&mut failing, 64, 256).is_none());
+    }
+
+    #[test]
+    fn adr0076_i3_windows_system_font_roots_collect_and_skip_missing() {
+        let dir = crate::tempfile::tempdir().unwrap();
+        let windir = dir.path().join("Windows");
+        let system_fonts = windir.join("Fonts");
+        let nested = system_fonts.join("Sub");
+        fs::create_dir_all(&nested).unwrap();
+        let ttf = system_fonts.join("Example.ttf");
+        let otf = nested.join("Nested.OTF");
+        let ignored = system_fonts.join("desktop.ini");
+        fs::write(&ttf, b"ttf").unwrap();
+        fs::write(&otf, b"otf").unwrap();
+        fs::write(&ignored, b"ini").unwrap();
+
+        let missing_local = dir.path().join("MissingLocalAppData");
+        let collected =
+            collect_windows_font_paths(Some(windir.as_os_str()), Some(missing_local.as_os_str()));
+        assert_eq!(collected, vec![ttf.clone(), otf.clone()]);
+
+        let local_app_data = dir.path().join("LocalAppData");
+        let user_fonts = local_app_data.join("Microsoft/Windows/Fonts");
+        fs::create_dir_all(&user_fonts).unwrap();
+        let user_ttc = user_fonts.join("User.ttc");
+        fs::write(&user_ttc, b"ttc").unwrap();
+
+        let collected_both =
+            collect_windows_font_paths(Some(windir.as_os_str()), Some(local_app_data.as_os_str()));
+        assert_eq!(collected_both, vec![user_ttc, ttf, otf]);
     }
 }
