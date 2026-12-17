@@ -110,9 +110,10 @@ mod tests {
 
     #[test]
     fn adr0039_i6_linux_prefers_an_absolute_xdg_data_home() {
+        let abs = if cfg!(windows) { r"C:\x" } else { "/x" };
         assert_eq!(
-            data_local_dir_for(Os::Linux, os("/h"), os("/x"), None).as_deref(),
-            Some(Path::new("/x"))
+            data_local_dir_for(Os::Linux, os("/h"), os(abs), None).as_deref(),
+            Some(Path::new(abs))
         );
         for xdg in [None, os("relative"), os("")] {
             assert_eq!(
@@ -138,13 +139,14 @@ mod tests {
     }
     #[test]
     fn adr0041_i7_cache_dir_uses_the_platform_defaults_and_absolute_linux_override() {
+        let abs = if cfg!(windows) { r"C:\x" } else { "/x" };
         assert_eq!(
-            cache_dir_for(Os::Mac, os("/h"), os("/x"), None).as_deref(),
+            cache_dir_for(Os::Mac, os("/h"), os(abs), None).as_deref(),
             Some(Path::new("/h/Library/Caches"))
         );
         assert_eq!(
-            cache_dir_for(Os::Linux, os("/h"), os("/x"), None).as_deref(),
-            Some(Path::new("/x"))
+            cache_dir_for(Os::Linux, os("/h"), os(abs), None).as_deref(),
+            Some(Path::new(abs))
         );
         for xdg in [None, os(""), os("relative")] {
             assert_eq!(
