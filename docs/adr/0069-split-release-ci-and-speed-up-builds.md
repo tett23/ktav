@@ -1,6 +1,6 @@
 # ADR 0069: 配布 CI の責務分離とビルド・テストの高速化
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
