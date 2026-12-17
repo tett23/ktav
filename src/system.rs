@@ -137,7 +137,7 @@ fn visit_selected(
 }
 
 enum PreparedItem {
-    #[cfg_attr(target_os = "wasi", allow(dead_code))]
+    #[cfg_attr(not(unix), allow(dead_code))]
     Duplicate {
         key: Option<String>,
     },
@@ -935,6 +935,7 @@ pub(crate) fn is_macos_bundled(_path: &Path) -> bool {
     false
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn unavailable(message: impl Into<String>) -> Error {
     Error::new("system_fonts_unavailable", message)
 }
@@ -1880,6 +1881,7 @@ mod tests {
         assert_eq!(fs::read(&cache).unwrap(), before);
     }
 
+    #[cfg(unix)]
     fn ttc_bytes(faces: &[Vec<u8>]) -> Vec<u8> {
         let header_len = 12 + 4 * faces.len();
         let mut collection = b"ttcf\0\x01\0\0".to_vec();

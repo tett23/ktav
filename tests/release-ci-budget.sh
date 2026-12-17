@@ -56,7 +56,7 @@ expect_invalid_measurement() {
 }
 
 adr0056_i1_adr0029_i2_rejects_481_seconds() {
-  write_timings 241
+  write_timings 226
   expect_failure 5
   grep -F 'GitHub Actions Release CI: 481 <= ' "$scratch/stderr"
   test "$(cat "$GITHUB_OUTPUT")" = 'report_ready=true'
