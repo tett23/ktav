@@ -2542,3 +2542,141 @@ fn adr0062_i3_catalog_only_search_leaves_the_system_index_alone() {
     assert_eq!(actual.stderr, expected.stderr);
     assert_eq!(fs::read(&index).unwrap(), sentinel);
 }
+
+#[test]
+fn adr0080_a1_a2_a3_cli_virtual_compose_and_inspect_end_to_end() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let font_bytes = include_bytes!("fixtures/adr0047/edit.ttf");
+    let ofl_doc = b"Copyright Test Authors. SIL Open Font License 1.1 fixture.";
+    let nd_doc = b"Copyright Test Authors. CC BY-ND 4.0 fixture.";
+
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in [
+        ("OflFont.ttf", font_bytes.as_slice()),
+        ("NdFont.ttf", font_bytes.as_slice()),
+        ("OFL.txt", ofl_doc.as_slice()),
+        ("CC-BY-ND.txt", nd_doc.as_slice()),
+    ] {
+        zip.start_file(name, FileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    let archive = zip.finish().unwrap().into_inner();
+    let file = |path: &str| InputFile {
+        archive: "fixture".into(),
+        path: path.into(),
+    };
+    let inputs = Inputs {
+        version: "1".into(),
+        archives: BTreeMap::from([(
+            "fixture".into(),
+            InputArchive {
+                source: "Fixture Press".into(),
+                release: "v1".into(),
+                url: "https://example.invalid/font.zip".into(),
+                sha256: sha256(&archive),
+                format: ArchiveFormat::Zip,
+            },
+        )]),
+        fonts: vec![
+            InputFont {
+                file: file("OflFont.ttf"),
+                license_kind: LicenseKind::Ofl11,
+                documents: vec![InputDocument {
+                    file: file("OFL.txt"),
+                    role: DocumentRole::License,
+                }],
+            },
+            InputFont {
+                file: file("NdFont.ttf"),
+                license_kind: LicenseKind::CcByNd40,
+                documents: vec![InputDocument {
+                    file: file("CC-BY-ND.txt"),
+                    role: DocumentRole::License,
+                }],
+            },
+        ],
+    };
+    let snapshot = build_with(&inputs, &temp.path().join("snapshot.zip"), |_| {
+        Ok(archive.clone())
+    })
+    .unwrap();
+    install(&state, "1", &snapshot.path, &snapshot.sha256).unwrap();
+    let fonts = ktav_fonts::catalog::Catalog::open(&state)
+        .unwrap()
+        .fonts()
+        .to_vec();
+    let ofl = fonts
+        .iter()
+        .find(|f| f.license_kind == Some(LicenseKind::Ofl11))
+        .unwrap();
+    let nd = fonts
+        .iter()
+        .find(|f| f.license_kind == Some(LicenseKind::CcByNd40))
+        .unwrap();
+
+    let recipe_path = temp.path().join("recipe.toml");
+    let recipe_text = format!(
+        r#"
+family = "ADR 0080 CLI Virtual"
+kanji = {{ font = "{ofl_id}" }}
+kana = {{ font = "{nd_id}", size = 96.0, scale-from-center = true }}
+fullwidth-punctuation = {{ font = "{ofl_id}" }}
+fullwidth-symbols = {{ font = "{ofl_id}" }}
+halfwidth-latin = {{ font = "{nd_id}" }}
+halfwidth-digits = {{ font = "{nd_id}" }}
+"#,
+        ofl_id = ofl.id,
+        nd_id = nd.id,
+    );
+    fs::write(&recipe_path, recipe_text).unwrap();
+
+    // Materialized compose must reject the ND + mixed recipe.
+    let mat_dir = temp.path().join("out-mat");
+    let mat_fail = run(
+        &state,
+        &[
+            "compose",
+            recipe_path.to_str().unwrap(),
+            "--to",
+            mat_dir.to_str().unwrap(),
+        ],
+    );
+    assert!(!mat_fail.status.success());
+    assert!(!mat_dir.exists());
+
+    // Virtual compose must succeed and produce virtual-composite.toml + composition.json without font.ttf.
+    let virt_dir = temp.path().join("out-virt");
+    let composed = json(
+        &state,
+        &[
+            "compose",
+            recipe_path.to_str().unwrap(),
+            "--to",
+            virt_dir.to_str().unwrap(),
+            "--virtual",
+        ],
+    );
+    assert_eq!(composed["kind"], "virtual");
+    assert!(composed.get("font").is_none());
+    assert!(virt_dir.join("virtual-composite.toml").is_file());
+    assert!(virt_dir.join("composition.json").is_file());
+    assert!(!virt_dir.join("font.ttf").exists());
+    assert!(!virt_dir.join("font.otf").exists());
+
+    // `ktav font inspect --file <DIR> --json` must identify `virtual`.
+    let inspected_json = json(
+        &state,
+        &["font", "inspect", "--file", virt_dir.to_str().unwrap()],
+    );
+    assert_eq!(inspected_json["kind"], "virtual");
+
+    // Human-readable `ktav font inspect --file <DIR>` must report `composite_kind: virtual`.
+    let inspected_text = run(
+        &state,
+        &["font", "inspect", "--file", virt_dir.to_str().unwrap()],
+    );
+    assert!(inspected_text.status.success());
+    let stdout = String::from_utf8_lossy(&inspected_text.stdout);
+    assert!(stdout.contains("composite_kind: virtual"), "{stdout}");
+}

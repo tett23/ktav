@@ -4,7 +4,9 @@ pub(crate) mod emoji_18;
 mod indesign_2027;
 mod indesign_2027_emoji;
 
-use crate::{DocumentRole, Error, FontInfo, LicenseKind, Result, license::Reference, sha256};
+use crate::{
+    DocumentRole, Error, FontInfo, LicenseKind, Origin, Result, license::Reference, sha256,
+};
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -268,13 +270,75 @@ pub struct Issue {
     pub message: String,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompositeKind {
+    Materialized,
+    Virtual,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ComposeMode {
+    #[default]
+    Materialized,
+    Virtual,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct VirtualLicenseSummary {
+    pub source_licenses: Vec<SourceLicenseRequirement>,
+    pub requires_attribution: bool,
+    pub requires_notice: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceLicenseRequirement {
+    pub font_id: String,
+    pub license_kind: Option<LicenseKind>,
+    pub notice_paths: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct VirtualCompositeConfig {
+    pub version: u32,
+    pub kind: CompositeKind,
+    pub family: String,
+    pub fallback: Vec<String>,
+    pub sources: Vec<VirtualSourceRef>,
+    pub recipe: Recipe,
+    pub license_requirements: VirtualLicenseSummary,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct VirtualSourceRef {
+    pub id: String,
+    pub sha256: String,
+    pub face: u32,
+    pub origin: Origin,
+    pub family: String,
+    pub style: String,
+    pub license_kind: Option<LicenseKind>,
+}
+
 /// Checks the release conditions for the requested composition without writing files.
 pub fn preflight(recipe: &Recipe, sources: &[Source<'_>]) -> Result<PreflightReport> {
+    preflight_with_mode(recipe, sources, ComposeMode::Materialized)
+}
+
+/// Checks the release conditions for the requested composition mode without writing files.
+pub fn preflight_with_mode(
+    recipe: &Recipe,
+    sources: &[Source<'_>],
+    mode: ComposeMode,
+) -> Result<PreflightReport> {
     recipe.validate()?;
     Ok(preflight_sources(
         recipe,
         sources,
         SourceIntegrity::Unchecked,
+        mode,
     ))
 }
 
@@ -300,10 +364,16 @@ impl<'a> ManagedPreflight<'a> {
     }
 }
 
-pub(crate) fn prepare_managed(
+pub(crate) fn prepare_managed_with_mode(
     input: crate::library::ManagedComposition<'_>,
+    mode: ComposeMode,
 ) -> ManagedPreflight<'_> {
-    let report = preflight_sources(input.recipe(), input.sources(), SourceIntegrity::Verified);
+    let report = preflight_sources(
+        input.recipe(),
+        input.sources(),
+        SourceIntegrity::Verified,
+        mode,
+    );
     ManagedPreflight { input, report }
 }
 
@@ -311,6 +381,7 @@ fn preflight_sources(
     recipe: &Recipe,
     sources: &[Source<'_>],
     integrity: SourceIntegrity,
+    mode: ComposeMode,
 ) -> PreflightReport {
     let mut report = PreflightReport {
         allowed: false,
@@ -340,6 +411,7 @@ fn preflight_sources(
                 &recipe.family,
                 &mut report.issues,
                 integrity,
+                mode,
             ));
         } else {
             report.issues.push(issue(
@@ -348,6 +420,20 @@ fn preflight_sources(
                 "The recipe source is unavailable.",
             ));
         }
+    }
+
+    if mode == ComposeMode::Virtual {
+        let mut seen_kinds = Vec::new();
+        for kind in report.fonts.iter().filter_map(|font| font.license_kind) {
+            if !seen_kinds.contains(&kind) {
+                seen_kinds.push(kind);
+                report.references.extend(license_references(kind));
+            }
+        }
+        if report.issues.is_empty() {
+            report.allowed = true;
+        }
+        return report;
     }
 
     let candidate = report.fonts.first().and_then(|font| font.license_kind);
@@ -378,7 +464,13 @@ pub(crate) fn inspect_source(
     family: &str,
     issues: &mut Vec<Issue>,
 ) -> FontPreflight {
-    inspect_source_with_integrity(source, family, issues, SourceIntegrity::Unchecked)
+    inspect_source_with_integrity(
+        source,
+        family,
+        issues,
+        SourceIntegrity::Unchecked,
+        ComposeMode::Materialized,
+    )
 }
 
 fn inspect_source_with_integrity(
@@ -386,6 +478,7 @@ fn inspect_source_with_integrity(
     family: &str,
     issues: &mut Vec<Issue>,
     integrity: SourceIntegrity,
+    mode: ComposeMode,
 ) -> FontPreflight {
     let font = source.font;
     let id = Some(font.id.as_str());
@@ -403,25 +496,43 @@ fn inspect_source_with_integrity(
             "The selected edition is unavailable.",
         ));
     }
-    if font
-        .source
-        .as_ref()
-        .is_none_or(|value| value.trim().is_empty())
-        || font
-            .version
-            .as_ref()
-            .is_none_or(|value| value.trim().is_empty())
-        || font.license_unconfirmed
-        || !font
-            .license_kind
-            .and_then(crate::license::policy)
-            .is_some_and(|policy| policy.allows_modification)
-    {
-        issues.push(issue(
-            id,
-            "font_license_unverified",
-            "The source, edition, and composition license must be verified.",
-        ));
+    let is_macos_bundled_system =
+        font.origin == Origin::System && crate::system::is_macos_bundled(&font.path);
+    match mode {
+        ComposeMode::Materialized => {
+            if font
+                .source
+                .as_ref()
+                .is_none_or(|value| value.trim().is_empty())
+                || font
+                    .version
+                    .as_ref()
+                    .is_none_or(|value| value.trim().is_empty())
+                || font.license_unconfirmed
+                || !font
+                    .license_kind
+                    .and_then(crate::license::policy)
+                    .is_some_and(|policy| policy.allows_modification)
+            {
+                issues.push(issue(
+                    id,
+                    "font_license_unverified",
+                    "The source, edition, and composition license must be verified.",
+                ));
+            }
+        }
+        ComposeMode::Virtual => {
+            if !is_macos_bundled_system
+                && (font.license_unconfirmed
+                    || font.license_kind.and_then(crate::license::policy).is_none())
+            {
+                issues.push(issue(
+                    id,
+                    "font_license_unverified",
+                    "The source license must be verified for virtual composition.",
+                ));
+            }
+        }
     }
     let fs_type = if integrity == SourceIntegrity::Unchecked && sha256(source.bytes) != font.sha256
     {
@@ -432,15 +543,24 @@ fn inspect_source_with_integrity(
         ));
         None
     } else {
-        inspect_fs_type(source, issues)
+        inspect_fs_type(source, issues, mode)
     };
 
-    let documents = inspect_documents(source, issues, integrity);
-    let reserved_font_names = if font.license_kind == Some(LicenseKind::Ofl11) {
-        inspect_reserved_names(source, family, issues)
-    } else {
-        Vec::new()
-    };
+    let documents = inspect_documents(
+        source,
+        issues,
+        integrity,
+        is_macos_bundled_system && mode == ComposeMode::Virtual,
+    );
+    let reserved_font_names =
+        if mode == ComposeMode::Materialized && font.license_kind == Some(LicenseKind::Ofl11) {
+            inspect_reserved_names(source, family, issues)
+        } else {
+            source
+                .reserved_font_names
+                .map(<[String]>::to_vec)
+                .unwrap_or_default()
+        };
     FontPreflight {
         id: font.id.clone(),
         source: font.source.clone(),
@@ -453,13 +573,15 @@ fn inspect_source_with_integrity(
     }
 }
 
-fn inspect_fs_type(source: &Source<'_>, issues: &mut Vec<Issue>) -> Option<u16> {
+fn inspect_fs_type(source: &Source<'_>, issues: &mut Vec<Issue>, mode: ComposeMode) -> Option<u16> {
     let id = Some(source.font.id.as_str());
+    let purpose = match mode {
+        ComposeMode::Materialized => crate::FontPurpose::Compose,
+        ComposeMode::Virtual => crate::FontPurpose::Project,
+    };
     match crate::purpose::metrics(source.bytes, source.font.face) {
         Some((version, flags)) => {
-            if let Some(reason) =
-                crate::purpose::embedding_restriction(version, flags, crate::FontPurpose::Compose)
-            {
+            if let Some(reason) = crate::purpose::embedding_restriction(version, flags, purpose) {
                 issues.push(issue(
                     id,
                     if reason == "embedding_unverified" {
@@ -489,13 +611,15 @@ fn inspect_documents(
     source: &Source<'_>,
     issues: &mut Vec<Issue>,
     integrity: SourceIntegrity,
+    skip_missing_license_text: bool,
 ) -> Vec<PreflightDocument> {
     let id = Some(source.font.id.as_str());
-    let requires_license_text = source
-        .font
-        .license_kind
-        .and_then(crate::license::policy)
-        .is_none_or(|policy| policy.requires_license_text);
+    let requires_license_text = !skip_missing_license_text
+        && source
+            .font
+            .license_kind
+            .and_then(crate::license::policy)
+            .is_none_or(|policy| policy.requires_license_text);
     if requires_license_text
         && !source
             .font

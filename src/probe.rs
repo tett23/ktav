@@ -1,8 +1,9 @@
 //! Inspect, validate, shape and render one font file (ADR 0033).
 
+use crate::compose::{CompositeKind, VirtualCompositeConfig};
 use crate::font_data::{Cmap, Face, Names, Subtable};
 use crate::{Error, Result, sfnt};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sofel_color::{PaintOptions, Palette, Scratch as ColorScratch, scaled_glyph_extents};
 use sofel_font::inspect::{self as sofel_inspect, FaceError, FontInspection};
 use sofel_font::read::{self as sofel_read, GlyphId};
@@ -20,7 +21,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::num::NonZeroU16;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
 mod core_text;
@@ -487,6 +488,231 @@ impl Image {
 
 fn render_failed(message: impl std::fmt::Display) -> Error {
     Error::new("render_failed", format!("Could not render: {message}"))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct CompositeInspection {
+    pub kind: CompositeKind,
+    pub source: PathBuf,
+    pub font: Option<PathBuf>,
+    pub virtual_config: Option<PathBuf>,
+    pub composition: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct CompositionHeader {
+    kind: Option<CompositeKind>,
+    font_sha256: Option<String>,
+}
+
+fn inconsistent_composite(message: impl Into<String>) -> Error {
+    Error::new("inconsistent_composite_artifact", message)
+}
+
+fn validate_virtual_config(path: &Path) -> Result<()> {
+    let text = fs::read_to_string(path).map_err(|error| {
+        inconsistent_composite(format!(
+            "Could not read virtual composite config {}: {error}",
+            path.display()
+        ))
+    })?;
+    let config: VirtualCompositeConfig = toml::from_str(&text).map_err(|error| {
+        inconsistent_composite(format!(
+            "Invalid virtual composite config {}: {error}",
+            path.display()
+        ))
+    })?;
+    if config.kind != CompositeKind::Virtual {
+        return Err(inconsistent_composite(format!(
+            "{} must declare kind = \"virtual\".",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn inspect_composite_dir(dir: &Path, source: PathBuf) -> Result<CompositeInspection> {
+    let font_ttf = dir.join("font.ttf");
+    let font_otf = dir.join("font.otf");
+    let has_ttf = font_ttf.is_file();
+    let has_otf = font_otf.is_file();
+    if has_ttf && has_otf {
+        return Err(inconsistent_composite(format!(
+            "Directory {} contains both font.ttf and font.otf.",
+            dir.display()
+        )));
+    }
+    let physical_font = if has_ttf {
+        Some(font_ttf)
+    } else if has_otf {
+        Some(font_otf)
+    } else {
+        None
+    };
+    let virtual_path = dir.join("virtual-composite.toml");
+    let has_virtual = virtual_path.is_file();
+    let composition_path = dir.join("composition.json");
+    let has_composition = composition_path.is_file();
+
+    if has_composition {
+        let bytes = fs::read(&composition_path).map_err(|error| {
+            inconsistent_composite(format!(
+                "Could not read {}: {error}",
+                composition_path.display()
+            ))
+        })?;
+        let header: CompositionHeader = serde_json::from_slice(&bytes).map_err(|error| {
+            inconsistent_composite(format!(
+                "Invalid composition metadata {}: {error}",
+                composition_path.display()
+            ))
+        })?;
+        return match header.kind {
+            Some(CompositeKind::Materialized) => {
+                if physical_font.is_none() || has_virtual {
+                    return Err(inconsistent_composite(format!(
+                        "{} declares materialized composite, but physical font or virtual-composite.toml is inconsistent.",
+                        composition_path.display()
+                    )));
+                }
+                Ok(CompositeInspection {
+                    kind: CompositeKind::Materialized,
+                    source,
+                    font: physical_font,
+                    virtual_config: None,
+                    composition: Some(composition_path),
+                })
+            }
+            Some(CompositeKind::Virtual) => {
+                if !has_virtual || physical_font.is_some() {
+                    return Err(inconsistent_composite(format!(
+                        "{} declares virtual composite, but physical font or virtual-composite.toml is inconsistent.",
+                        composition_path.display()
+                    )));
+                }
+                validate_virtual_config(&virtual_path)?;
+                Ok(CompositeInspection {
+                    kind: CompositeKind::Virtual,
+                    source,
+                    font: None,
+                    virtual_config: Some(virtual_path),
+                    composition: Some(composition_path),
+                })
+            }
+            None => {
+                if physical_font.is_some() && header.font_sha256.is_some() && !has_virtual {
+                    Ok(CompositeInspection {
+                        kind: CompositeKind::Materialized,
+                        source,
+                        font: physical_font,
+                        virtual_config: None,
+                        composition: Some(composition_path),
+                    })
+                } else {
+                    Err(inconsistent_composite(format!(
+                        "{} lacks kind and does not match a legacy materialized composite.",
+                        composition_path.display()
+                    )))
+                }
+            }
+        };
+    }
+
+    if has_virtual && physical_font.is_none() {
+        validate_virtual_config(&virtual_path)?;
+        Ok(CompositeInspection {
+            kind: CompositeKind::Virtual,
+            source,
+            font: None,
+            virtual_config: Some(virtual_path),
+            composition: None,
+        })
+    } else {
+        Err(inconsistent_composite(format!(
+            "Directory {} does not contain a consistent composite artifact.",
+            dir.display()
+        )))
+    }
+}
+
+/// Inspects a composite output directory, metadata file, virtual config, or single font file.
+pub fn inspect_composite(path: &Path) -> Result<CompositeInspection> {
+    if !path.exists() {
+        let mut error = Error::new(
+            "font_file_unreadable",
+            format!("Could not read {}: path does not exist", path.display()),
+        );
+        error.path = Some(path.to_path_buf());
+        return Err(error);
+    }
+    if path.is_dir() {
+        return inspect_composite_dir(path, path.to_path_buf());
+    }
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some("composition.json") => {
+            let dir = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            inspect_composite_dir(dir, path.to_path_buf())
+        }
+        Some("virtual-composite.toml") => {
+            validate_virtual_config(path)?;
+            let dir = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            if dir.join("font.ttf").is_file() || dir.join("font.otf").is_file() {
+                return Err(inconsistent_composite(format!(
+                    "Virtual composite config {} coexists with a physical font file.",
+                    path.display()
+                )));
+            }
+            let composition_path = dir.join("composition.json");
+            let composition = if composition_path.is_file() {
+                let bytes = fs::read(&composition_path).map_err(|error| {
+                    inconsistent_composite(format!(
+                        "Could not read {}: {error}",
+                        composition_path.display()
+                    ))
+                })?;
+                let header: CompositionHeader =
+                    serde_json::from_slice(&bytes).map_err(|error| {
+                        inconsistent_composite(format!(
+                            "Invalid composition metadata {}: {error}",
+                            composition_path.display()
+                        ))
+                    })?;
+                if header.kind != Some(CompositeKind::Virtual) {
+                    return Err(inconsistent_composite(format!(
+                        "{} does not declare kind = \"virtual\".",
+                        composition_path.display()
+                    )));
+                }
+                Some(composition_path)
+            } else {
+                None
+            };
+            Ok(CompositeInspection {
+                kind: CompositeKind::Virtual,
+                source: path.to_path_buf(),
+                font: None,
+                virtual_config: Some(path.to_path_buf()),
+                composition,
+            })
+        }
+        _ => {
+            let target = Target::from_file(path, None)?;
+            let _ = sofel_file(&target)?;
+            Ok(CompositeInspection {
+                kind: CompositeKind::Materialized,
+                source: path.to_path_buf(),
+                font: Some(path.to_path_buf()),
+                virtual_config: None,
+                composition: None,
+            })
+        }
+    }
 }
 
 pub fn inspect(target: &Target) -> Result<Inspection> {

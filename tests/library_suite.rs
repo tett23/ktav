@@ -4,6 +4,8 @@ mod adr0040_font_reading;
 mod adr0077_advanced_batch_and_var;
 #[path = "library_suite/adr0078_wasi_offline.rs"]
 mod adr0078_wasi_offline;
+#[path = "library_suite/adr0080_virtual_composite_fonts.rs"]
+mod adr0080_virtual_composite_fonts;
 #[path = "library_suite/aleph_integration.rs"]
 mod aleph_integration;
 #[path = "library_suite/architecture.rs"]

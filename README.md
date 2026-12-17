@@ -129,8 +129,9 @@ The result also carries the kerning, mark positioning, and proportional advances
 It also carries every glyph substitution feature (`GSUB`) of each font other than the emoji font, such as old forms (`jp78`), halfwidth forms (`hwid`), vertical kana (`vkna`), and ligatures, with the glyphs those features reach. Apart from the emoji sequences above, substitutions apply only between characters of the same font and adjustment, so there is no ligature between characters of different fonts. See [GSUB features](docs/adr/0035-carry-gsub-features-in-composite-fonts.md).
 
 The command creates a new directory containing `font.ttf` or `font.otf`, `composition.json`, and `notices/`.
+Add `--virtual` (`ktav compose recipe.toml --to ./virtual-composite --virtual`) to emit a virtual composite configuration (`virtual-composite.toml`, `composition.json`, and `notices/`) without generating a physical font file. Virtual mode allows non-modifiable (`ND`), macOS-bundled, and mixed-license sources while still verifying that each source is available and licensed for use. See [virtual composite fonts](docs/adr/0080-virtual-composite-fonts.md).
 It reports the affected source or character if a license, character assignment, or layout feature cannot be preserved.
-Rust clients can call `Library::compose_preflight` for the license report and `Library::compose` for the same export as the CLI.
+Rust clients can call `Library::compose_preflight` / `Library::compose_preflight_with_mode` for the license report and `Library::compose`, `Library::compose_with_mode`, or `Library::compose_virtual` for export.
 
 Managed composition reuses the verified source bytes through export. Each new composition opens and verifies its inputs. [Composition verification](docs/adr/0065-reuse-verified-composition-inputs.md)
 
@@ -258,7 +259,7 @@ ktav font batch apply "$font_id" edits.json --to ./edited --json
 
 ## Inspect font files
 
-Use `ktav font inspect`, `validate`, `shape`, or `render` to examine a single font file.
+Use `ktav font inspect`, `validate`, `shape`, or `render` to examine a single font file, or pass a composite output directory, `composition.json`, or `virtual-composite.toml` to `ktav font inspect --file` to distinguish `materialized` and `virtual` composite outputs.
 Pass a font ID from the library, or a file with `--file PATH` and optionally `--face N` for one face of a collection.
 
 ```sh

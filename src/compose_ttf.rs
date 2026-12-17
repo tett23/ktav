@@ -1,8 +1,9 @@
 //! Static OpenType writer for compositions with explicitly classified characters.
 
 use crate::compose::{
-    Adjustment, CharacterClass, ManagedPreflight, PreflightReport, Recipe, Source, emoji_18,
-    preflight,
+    Adjustment, CharacterClass, ComposeMode, CompositeKind, ManagedPreflight, PreflightReport,
+    Recipe, Source, SourceLicenseRequirement, VirtualCompositeConfig, VirtualLicenseSummary,
+    VirtualSourceRef, emoji_18, preflight_with_mode,
 };
 use crate::compose_cff::{self, CffGlyph};
 use crate::compose_color::{self, ColorFace, Placement};
@@ -20,7 +21,7 @@ use crate::font_data::{
     tag_text,
 };
 use crate::{Error, LicenseKind, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -323,12 +324,21 @@ fn nominal_glyph(font: &FontRef<'_>, codepoint: u32) -> Result<Option<GlyphId>> 
     Ok(font.cmap().map_err(read_error)?.map_codepoint(codepoint))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct Export {
-    pub font: PathBuf,
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ComposeResult {
+    pub kind: CompositeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_config: Option<PathBuf>,
     pub composition: PathBuf,
-    pub license: LicenseKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<LicenseKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_license: Option<VirtualLicenseSummary>,
 }
+
+pub type Export = ComposeResult;
 
 const REQUIRED: [[u8; 4]; 8] = [
     *b"OS/2", *b"cmap", *b"head", *b"hhea", *b"hmtx", *b"maxp", *b"name", *b"post",
@@ -343,18 +353,52 @@ pub fn export(
     sources: &[Source<'_>],
     allocations: &[Allocation],
     destination: &Path,
-) -> Result<Export> {
-    let report = preflight(recipe, sources)?;
-    export_with_report(recipe, sources, allocations, destination, report)
+) -> Result<ComposeResult> {
+    export_with_mode(
+        recipe,
+        sources,
+        allocations,
+        destination,
+        ComposeMode::Materialized,
+    )
 }
 
-pub(crate) fn export_managed(
+/// Exports a virtual composite configuration without generating a physical font file.
+pub fn export_virtual(
+    recipe: &Recipe,
+    sources: &[Source<'_>],
+    allocations: &[Allocation],
+    destination: &Path,
+) -> Result<ComposeResult> {
+    export_with_mode(
+        recipe,
+        sources,
+        allocations,
+        destination,
+        ComposeMode::Virtual,
+    )
+}
+
+/// Exports either a materialized or virtual composite font according to `mode`.
+pub fn export_with_mode(
+    recipe: &Recipe,
+    sources: &[Source<'_>],
+    allocations: &[Allocation],
+    destination: &Path,
+    mode: ComposeMode,
+) -> Result<ComposeResult> {
+    let report = preflight_with_mode(recipe, sources, mode)?;
+    export_with_report(recipe, sources, allocations, destination, report, mode)
+}
+
+pub(crate) fn export_managed_with_mode(
     checked: ManagedPreflight<'_>,
     allocations: &[Allocation],
     destination: &Path,
-) -> Result<Export> {
+    mode: ComposeMode,
+) -> Result<ComposeResult> {
     let (recipe, sources, report) = checked.into_parts();
-    export_with_report(recipe, sources, allocations, destination, report)
+    export_with_report(recipe, sources, allocations, destination, report, mode)
 }
 
 fn axes_by_font(recipe: &Recipe) -> Result<BTreeMap<&str, &BTreeMap<String, f64>>> {
@@ -400,7 +444,27 @@ fn export_with_report(
     allocations: &[Allocation],
     destination: &Path,
     report: PreflightReport,
-) -> Result<Export> {
+    mode: ComposeMode,
+) -> Result<ComposeResult> {
+    if !report.allowed {
+        let issue = &report.issues[0];
+        return Err(Error {
+            font_id: issue.font_id.clone(),
+            ..Error::new(issue.code, &issue.message)
+        });
+    }
+    let ordered = order_allocations(allocations)?;
+    if mode == ComposeMode::Virtual {
+        let virtual_license = publish_virtual(destination, recipe, sources, &ordered, report)?;
+        return Ok(ComposeResult {
+            kind: CompositeKind::Virtual,
+            font: None,
+            virtual_config: Some(destination.join("virtual-composite.toml")),
+            composition: destination.join("composition.json"),
+            license: None,
+            virtual_license: Some(virtual_license),
+        });
+    }
     let license = report.output_license.ok_or_else(|| {
         let issue = &report.issues[0];
         Error {
@@ -408,7 +472,6 @@ fn export_with_report(
             ..Error::new(issue.code, &issue.message)
         }
     })?;
-    let ordered = order_allocations(allocations)?;
     let axes_map = axes_by_font(recipe)?;
     let mut instantiated_bytes: Vec<Option<Vec<u8>>> = Vec::with_capacity(sources.len());
     let mut default_axes: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
@@ -454,10 +517,13 @@ fn export_with_report(
         color,
         &default_axes,
     )?;
-    Ok(Export {
-        font: destination.join(filename),
+    Ok(ComposeResult {
+        kind: CompositeKind::Materialized,
+        font: Some(destination.join(filename)),
+        virtual_config: None,
         composition: destination.join("composition.json"),
-        license,
+        license: Some(license),
+        virtual_license: None,
     })
 }
 
@@ -2607,6 +2673,7 @@ fn safe_offset(value: usize) -> Result<u32> {
 
 #[derive(Serialize)]
 struct Composition<'a> {
+    kind: CompositeKind,
     recipe: &'a Recipe,
     /// The Unicode version of the emoji class table, recorded with an emoji class.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2615,11 +2682,135 @@ struct Composition<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     color: Option<ColorRecord>,
     allocations: &'a [Allocation],
-    font_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font_sha256: Option<String>,
     preflight: PreflightReport,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     default_axes: &'a BTreeMap<String, BTreeMap<String, f64>>,
     notices: BTreeMap<String, PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    virtual_license: Option<&'a VirtualLicenseSummary>,
+}
+
+fn write_notices(
+    folder: &Path,
+    sources: &[Source<'_>],
+    report: &mut PreflightReport,
+) -> Result<BTreeMap<String, PathBuf>> {
+    fs::create_dir(folder.join("notices"))?;
+    let mut notices = BTreeMap::new();
+    for font in &mut report.fonts {
+        let source = sources
+            .iter()
+            .find(|source| source.font.id == font.id)
+            .unwrap();
+        for document in &mut font.documents {
+            let path = PathBuf::from("notices").join(format!("{}.txt", document.sha256));
+            let source_document = source
+                .documents
+                .iter()
+                .find(|supplied| supplied.path == document.path)
+                .unwrap();
+            fs::write(folder.join(&path), source_document.bytes)?;
+            document.path = path.clone();
+            notices.insert(document.sha256.clone(), path);
+        }
+    }
+    Ok(notices)
+}
+
+fn publish_virtual(
+    destination: &Path,
+    recipe: &Recipe,
+    sources: &[Source<'_>],
+    allocations: &[Allocation],
+    mut report: PreflightReport,
+) -> Result<VirtualLicenseSummary> {
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let staging = crate::tempfile::Builder::new()
+        .prefix(".ktav-compose-")
+        .tempdir_in(parent)?;
+    let folder = staging.path();
+    let notices = write_notices(folder, sources, &mut report)?;
+
+    let mut source_licenses = Vec::with_capacity(report.fonts.len());
+    let mut requires_attribution = false;
+    let mut requires_notice = !notices.is_empty();
+    let mut virtual_sources = Vec::with_capacity(report.fonts.len());
+    let mut fallback = Vec::with_capacity(report.fonts.len());
+
+    for font_report in &report.fonts {
+        let source = sources
+            .iter()
+            .find(|source| source.font.id == font_report.id)
+            .unwrap();
+        if let Some(policy) = font_report.license_kind.and_then(crate::license::policy) {
+            requires_attribution |= policy.requires_attribution;
+            requires_notice |= policy.requires_notice;
+        }
+        source_licenses.push(SourceLicenseRequirement {
+            font_id: font_report.id.clone(),
+            license_kind: font_report.license_kind,
+            notice_paths: font_report
+                .documents
+                .iter()
+                .map(|doc| doc.path.clone())
+                .collect(),
+        });
+        fallback.push(source.font.id.clone());
+        virtual_sources.push(VirtualSourceRef {
+            id: source.font.id.clone(),
+            sha256: source.font.sha256.clone(),
+            face: source.font.face,
+            origin: source.font.origin,
+            family: source.font.family.clone(),
+            style: source.font.style.clone(),
+            license_kind: source.font.license_kind,
+        });
+    }
+
+    let virtual_license = VirtualLicenseSummary {
+        source_licenses,
+        requires_attribution,
+        requires_notice,
+    };
+
+    let config = VirtualCompositeConfig {
+        version: 1,
+        kind: CompositeKind::Virtual,
+        family: recipe.family.clone(),
+        fallback,
+        sources: virtual_sources,
+        recipe: recipe.clone(),
+        license_requirements: virtual_license.clone(),
+    };
+    let config_toml = toml::to_string_pretty(&config)
+        .map_err(|error| Error::new("invalid_recipe", error.to_string()))?;
+    fs::write(folder.join("virtual-composite.toml"), config_toml)?;
+
+    let empty_axes = BTreeMap::new();
+    let composition = Composition {
+        kind: CompositeKind::Virtual,
+        recipe,
+        emoji_unicode_version: recipe.emoji.as_ref().map(|_| emoji_18::UNICODE_VERSION),
+        color: None,
+        allocations,
+        font_sha256: None,
+        preflight: report,
+        default_axes: &empty_axes,
+        notices,
+        virtual_license: Some(&virtual_license),
+    };
+    fs::write(
+        folder.join("composition.json"),
+        serde_json::to_vec_pretty(&composition)?,
+    )?;
+    publish_directory(folder, destination)?;
+    let _ = staging.keep();
+    Ok(virtual_license)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2642,34 +2833,18 @@ fn publish(
         .prefix(".ktav-compose-")
         .tempdir_in(parent)?;
     let folder = staging.path();
-    fs::create_dir(folder.join("notices"))?;
-    let mut notices = BTreeMap::new();
-    for font in &mut report.fonts {
-        let source = sources
-            .iter()
-            .find(|source| source.font.id == font.id)
-            .unwrap();
-        for document in &mut font.documents {
-            let path = PathBuf::from("notices").join(format!("{}.txt", document.sha256));
-            let source_document = source
-                .documents
-                .iter()
-                .find(|supplied| supplied.path == document.path)
-                .unwrap();
-            fs::write(folder.join(&path), source_document.bytes)?;
-            document.path = path.clone();
-            notices.insert(document.sha256.clone(), path);
-        }
-    }
+    let notices = write_notices(folder, sources, &mut report)?;
     let composition = Composition {
+        kind: CompositeKind::Materialized,
         recipe,
         emoji_unicode_version: recipe.emoji.as_ref().map(|_| emoji_18::UNICODE_VERSION),
         color,
         allocations,
-        font_sha256: crate::sha256(bytes),
+        font_sha256: Some(crate::sha256(bytes)),
         preflight: report,
         default_axes,
         notices,
+        virtual_license: None,
     };
     fs::write(folder.join(filename), bytes)?;
     fs::write(

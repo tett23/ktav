@@ -80,7 +80,7 @@ fn adr0065_i1_hashes_managed_input_bytes_once_through_export() {
         library.compose(&recipe, &state.path().join("composite"))
     });
     let exported = exported.unwrap();
-    assert!(exported.font.is_file());
+    assert!(exported.font.as_ref().unwrap().is_file());
     assert_eq!(counts, [1, 1]);
 }
 

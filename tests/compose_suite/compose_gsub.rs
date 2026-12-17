@@ -536,7 +536,7 @@ fn compose_both(recipe: &Recipe, faces: &[(&str, Vec<u8>)]) -> (Vec<u8>, Vec<u8>
         let out = temp.path().join("out");
         let report = export(recipe, sources, &allocations, &out).unwrap();
         (
-            std::fs::read(report.font).unwrap(),
+            std::fs::read(report.font.unwrap()).unwrap(),
             std::fs::read(report.composition).unwrap(),
         )
     })

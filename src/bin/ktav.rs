@@ -1,6 +1,6 @@
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use ktav_fonts::catalog;
-use ktav_fonts::compose::Recipe;
+use ktav_fonts::compose::{ComposeMode, CompositeKind, Recipe};
 use ktav_fonts::permissions::{self, Permission, PermissionUse, ProjectFont};
 use ktav_fonts::{
     CopyResult, EmbeddedText, Error, FontInfo, FontPurpose, FontSearchEntry, FontSelection,
@@ -8,7 +8,10 @@ use ktav_fonts::{
     default_state_dir,
     license::{Format, LicenseReport, Use},
     local::Registration,
-    probe::{self, Inspection, RenderRequest, ShapeRequest, Shaping, Subject, Target, Validation},
+    probe::{
+        self, CompositeInspection, Inspection, RenderRequest, ShapeRequest, Shaping, Subject,
+        Target, Validation,
+    },
 };
 use serde::Serialize;
 use std::{
@@ -106,12 +109,15 @@ enum Command {
     /// Report font license requirements for a deliverable.
     #[command(subcommand)]
     License(LicenseCommand),
-    /// Generate a composite font and its required license documents.
+    /// Generate a composite font and its required license documents
     Compose {
         #[arg(value_name = "RECIPE")]
         recipe: PathBuf,
         #[arg(long, value_name = "DIR")]
         to: PathBuf,
+        /// Emit virtual composite configuration without generating a physical font file
+        #[arg(long = "virtual")]
+        virtual_mode: bool,
     },
     /// Inspect, validate, shape, or render a font file.
     #[command(subcommand)]
@@ -860,14 +866,34 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
         Command::License(LicenseCommand::Permission(command)) => {
             execute_permission(&library, command, json)
         }
-        Command::Compose { recipe, to } => {
+        Command::Compose {
+            recipe,
+            to,
+            virtual_mode,
+        } => {
             let settings =
                 Recipe::parse(&std::fs::read_to_string(&recipe)?).map_err(|mut error| {
                     error.path = Some(recipe);
                     error
                 })?;
-            emit(json, &library.compose(&settings, &to)?, |export| {
-                format!("Generated {}", export.font.display())
+            let mode = if virtual_mode {
+                ComposeMode::Virtual
+            } else {
+                ComposeMode::Materialized
+            };
+            let result = library.compose_with_mode(&settings, &to, mode)?;
+            emit(json, &result, |result| match result.kind {
+                CompositeKind::Materialized => {
+                    let path = result.font.as_deref().unwrap_or(&result.composition);
+                    format!("Generated {}", path.display())
+                }
+                CompositeKind::Virtual => {
+                    let path = result
+                        .virtual_config
+                        .as_deref()
+                        .unwrap_or(&result.composition);
+                    format!("Generated virtual composite {}", path.display())
+                }
             })
         }
         Command::Font(_) => unreachable!("font commands do not open the library first"),
@@ -926,12 +952,24 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
             })?;
         }
         FontCommand::Inspect { target } => {
-            let (target, path) = load(target)?;
-            emit(
-                json,
-                &probe::inspect_at(&target, path.as_deref())?,
-                display_inspection,
-            )?;
+            if target.font.is_none()
+                && target.face.is_none()
+                && let Some(path) = target.file.as_deref()
+                && is_composite_inspect_path(path)
+            {
+                emit(
+                    json,
+                    &probe::inspect_composite(path)?,
+                    display_composite_inspection,
+                )?;
+            } else {
+                let (target, path) = load(target)?;
+                emit(
+                    json,
+                    &probe::inspect_at(&target, path.as_deref())?,
+                    display_inspection,
+                )?;
+            }
         }
         FontCommand::Validate { target } => {
             let (target, _) = load(FaceTarget {
@@ -1052,6 +1090,34 @@ fn or_none<T: ToString>(value: &Option<T>) -> String {
 /// A tag for the human-readable output, without trailing spaces (ADR 0037).
 fn tag(value: &str) -> &str {
     value.trim_end_matches(' ')
+}
+
+fn is_composite_inspect_path(path: &Path) -> bool {
+    (path.is_dir()
+        && (path.join("composition.json").is_file()
+            || path.join("virtual-composite.toml").is_file()))
+        || matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("composition.json" | "virtual-composite.toml")
+        )
+}
+
+fn display_composite_inspection(inspection: &CompositeInspection) -> String {
+    let kind = match inspection.kind {
+        CompositeKind::Materialized => "materialized",
+        CompositeKind::Virtual => "virtual",
+    };
+    let mut lines = vec![format!("composite_kind: {kind}")];
+    if let Some(font) = &inspection.font {
+        lines.push(format!("font: {}", font.display()));
+    }
+    if let Some(virtual_config) = &inspection.virtual_config {
+        lines.push(format!("virtual_config: {}", virtual_config.display()));
+    }
+    if let Some(composition) = &inspection.composition {
+        lines.push(format!("composition: {}", composition.display()));
+    }
+    lines.join("\n")
 }
 
 fn display_inspection(inspection: &Inspection) -> String {

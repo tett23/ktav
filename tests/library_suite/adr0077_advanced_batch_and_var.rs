@@ -781,7 +781,7 @@ axes = { wght = 900.0 }
             &dir.path().join("composed"),
         )
         .unwrap();
-        let out_bytes = fs::read(&exported.font).unwrap();
+        let out_bytes = fs::read(exported.font.as_ref().unwrap()).unwrap();
         let out_tables = read_tables(&out_bytes);
         assert!(!out_tables.contains_key(b"fvar"));
         assert!(!out_tables.contains_key(b"gvar"));

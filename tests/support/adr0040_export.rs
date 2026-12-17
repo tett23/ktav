@@ -73,7 +73,7 @@ pub fn export(
 ) -> ktav_fonts::Result<Export> {
     let result = ktav_fonts::compose_ttf::export(recipe, sources, allocations, destination);
     let value = match &result {
-        Ok(export) => ktav_fonts::sha256(&std::fs::read(&export.font).unwrap()),
+        Ok(export) => ktav_fonts::sha256(&std::fs::read(export.font.as_ref().unwrap()).unwrap()),
         Err(error) => format!("err:{}", error.code),
     };
     let call = CALLS.with(|calls| {
