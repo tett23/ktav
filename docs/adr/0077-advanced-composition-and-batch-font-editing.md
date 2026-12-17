@@ -1,6 +1,6 @@
 # ADR 0077: 合成と一括編集でクラスカーニング・縦組み・可変フォントに対応する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

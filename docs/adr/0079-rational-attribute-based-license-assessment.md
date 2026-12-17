@@ -1,6 +1,6 @@
 # ADR 0079: ライセンス性質モデルに基づく合理的で網羅的なライセンス判定を導入する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
