@@ -7,7 +7,7 @@ use ktav_fonts::{
     },
     sha256,
 };
-use std::{collections::BTreeMap, fs, ops::Range, path::Path};
+use std::{collections::BTreeMap, ops::Range, path::Path};
 
 fn font_bytes(family: &str) -> Vec<u8> {
     let name: Vec<_> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
@@ -215,6 +215,7 @@ fn adr0027_i2_selected_rows_precede_later_sources_and_unused_licenses() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn adr0073_i3_visit_search_for_rebuilds_missing_search_index() {
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
     let root = tempfile::tempdir().unwrap();
