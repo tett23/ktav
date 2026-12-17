@@ -158,6 +158,26 @@ fn link_and_remove(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Renames a staging directory to `to`, failing with `AlreadyExists` when `to` exists.
+#[cfg(not(target_os = "wasi"))]
+pub(crate) fn rename_dir_noclobber(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(io::Error::from)
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        if to.try_exists()? || fs::symlink_metadata(to).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "destination already exists",
+            ));
+        }
+        fs::rename(from, to)
+    }
+}
+
 impl Drop for NamedTempFile {
     fn drop(&mut self) {
         drop(self.file.take());

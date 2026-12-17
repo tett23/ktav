@@ -18,9 +18,10 @@ GITHUB_OUTPUT="$scratch/output"
 export PATH KTAV_CI_STARTED_AT RUNNER_TEMP GITHUB_OUTPUT
 
 write_timings() {
-  printf '75\n' > "$scratch/x86_64-unknown-linux-gnu.elapsed"
-  printf '75\n' > "$scratch/aarch64-unknown-linux-gnu.elapsed"
-  printf '75\n' > "$scratch/aarch64-apple-darwin.elapsed"
+  printf '60\n' > "$scratch/x86_64-unknown-linux-gnu.elapsed"
+  printf '60\n' > "$scratch/aarch64-unknown-linux-gnu.elapsed"
+  printf '60\n' > "$scratch/aarch64-apple-darwin.elapsed"
+  printf '60\n' > "$scratch/x86_64-pc-windows-msvc.elapsed"
   printf '%s\n' "$1" > "$scratch/wasm32-wasip1.elapsed"
 }
 
@@ -30,8 +31,8 @@ budget() {
 
 adr0056_i1_accepts_479_and_480_seconds() {
   for elapsed in 479 480; do
-    # Add the version job (5 s), three targets (75 s each), and the final job (10 s).
-    write_timings "$((elapsed - 240))"
+    # Add the version job (5 s), four targets (60 s each), and the final job (10 s).
+    write_timings "$((elapsed - 255))"
     : > "$GITHUB_OUTPUT"
     budget 5
     grep -Fxq 'report_ready=true' "$GITHUB_OUTPUT"

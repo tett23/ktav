@@ -1,9 +1,6 @@
 //! Composite font recipes and checks for redistribution of derived fonts.
 
-#[cfg_attr(
-    not(any(target_vendor = "apple", target_os = "linux")),
-    allow(dead_code)
-)]
+#[cfg_attr(target_os = "wasi", allow(dead_code))]
 pub(crate) mod emoji_18;
 mod indesign_2027;
 mod indesign_2027_emoji;
@@ -156,7 +153,7 @@ impl Recipe {
     }
 
     /// Whether only the emoji class selects the emoji face.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     pub(crate) fn emoji_face_is_dedicated(&self) -> bool {
         self.emoji.as_ref().is_some_and(|emoji| {
             self.classes()
@@ -287,7 +284,7 @@ pub(crate) struct ManagedPreflight<'a> {
 }
 
 impl<'a> ManagedPreflight<'a> {
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     pub(crate) fn report(&self) -> &PreflightReport {
         &self.report
     }
@@ -369,7 +366,7 @@ fn preflight_sources(
     report
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 pub(crate) fn inspect_source(
     source: &Source<'_>,
     family: &str,

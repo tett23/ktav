@@ -209,6 +209,77 @@ jobs:
           path: ${{ runner.temp }}/ktav-budget-report
           if-no-files-found: error
 
+  rust-windows:
+    needs: adr
+    if: needs.adr.outputs.rust_required == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        shell: bash
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      - name: Configure sccache
+        shell: bash
+        run: |
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_DIR=$(cygpath -w "$HOME/.cache/sccache")" >> "$GITHUB_ENV"
+      - name: Identify the Rust cache
+        id: rust_cache_key
+        shell: bash
+        env:
+          CARGO_LOCK_HASH: ${{ hashFiles('Cargo.lock') }}
+        run: |
+          target=$(rustc +stable --version --verbose | awk '/^host:/ { print $2 }')
+          compiler=$(rustc +stable --version | tr ' ' '-')
+          printf 'key=ktav-ci-v3-%s-%s-%s-%s\n' "$RUNNER_OS" "$target" "$compiler" "$CARGO_LOCK_HASH" >> "$GITHUB_OUTPUT"
+          printf 'restore_key=ktav-ci-v2-%s-%s-%s-%s\n' "$RUNNER_OS" "$target" "$compiler" "$CARGO_LOCK_HASH" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust build cache
+        id: rust_cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            ~/.cache/sccache
+            target
+          key: ${{ steps.rust_cache_key.outputs.key }}
+          restore-keys: ${{ steps.rust_cache_key.outputs.restore_key }}
+      - name: Run Clippy
+        shell: bash
+        run: cargo +stable clippy --workspace --locked --all-targets -- -D warnings
+      - name: Run Rust tests
+        shell: bash
+        run: cargo +stable test --workspace --locked --all-targets
+      - name: Prepare Rust dependency cache
+        id: prepare_rust_cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        run: cargo +stable clean --locked --package ktav-fonts
+      - name: Save Rust build cache
+        if: steps.prepare_rust_cache.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            ~/.cache/sccache
+            target
+          key: ${{ steps.rust_cache_key.outputs.key }}
+
   report-budget:
     needs: [adr, rust]
     if: >-

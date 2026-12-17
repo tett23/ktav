@@ -32,7 +32,7 @@ pub fn license(data: &[u8]) {
     crate::catalog::sync::fuzz_license(data);
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 pub fn edit_tables(data: &[u8]) {
     crate::glyphs::edit::fuzz_edit_tables(data);
 }
@@ -52,11 +52,11 @@ pub const TARGETS: &[Target] = &[
     ("upstream_record", upstream_record),
     #[cfg(not(target_os = "wasi"))]
     ("license", license),
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     ("manifest", manifest),
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     ("edit_tables", edit_tables),
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     ("compose_tables", compose_tables),
     ("roundtrip", roundtrip),
 ];
@@ -87,7 +87,7 @@ pub fn tar(data: &[u8]) {
         .for_each(drop);
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 pub fn manifest(data: &[u8]) {
     use crate::{
         compose::Recipe,
@@ -102,7 +102,7 @@ pub fn manifest(data: &[u8]) {
     let _ = Recipe::parse(&text);
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 pub fn compose_tables(data: &[u8]) {
     use crate::{compose_color, compose_emoji, compose_identity, compose_layout, font_data::Face};
 

@@ -1,9 +1,9 @@
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 #[cfg(not(target_os = "wasi"))]
 use ktav_fonts::catalog;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 use ktav_fonts::compose::Recipe;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 use ktav_fonts::permissions::{self, Permission, PermissionUse, ProjectFont};
 use ktav_fonts::{
     CopyResult, EmbeddedText, Error, FontInfo, FontPurpose, FontSearchEntry, FontSelection,
@@ -111,7 +111,7 @@ enum Command {
     #[command(subcommand)]
     License(LicenseCommand),
     /// Generate a composite font and its required license documents.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     Compose {
         #[arg(value_name = "RECIPE")]
         recipe: PathBuf,
@@ -126,7 +126,7 @@ enum Command {
 #[derive(Subcommand)]
 enum FontCommand {
     /// Build an OpenType font from SVG glyphs and a TOML manifest.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     Build {
         #[arg(value_name = "MANIFEST")]
         manifest: PathBuf,
@@ -134,7 +134,7 @@ enum FontCommand {
         to: PathBuf,
     },
     /// Edit the glyphs of a managed font with SVG glyphs and a TOML manifest.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     Edit {
         #[arg(value_name = "MANIFEST")]
         manifest: PathBuf,
@@ -142,7 +142,7 @@ enum FontCommand {
         to: PathBuf,
     },
     /// Read and edit managed font editions using a versioned change list.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     #[command(subcommand)]
     Batch(FontBatchCommand),
     /// Show the metadata of each face.
@@ -208,7 +208,7 @@ enum FontCommand {
     },
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 #[derive(Subcommand)]
 enum FontBatchCommand {
     /// Read glyphs and positioning data from a managed font edition.
@@ -320,7 +320,7 @@ enum Purpose {
     PdfEmbed,
     HtmlBundle,
     EpubBundle,
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     Compose,
 }
 
@@ -338,7 +338,7 @@ impl Purpose {
             Self::PdfEmbed => FontPurpose::PdfEmbed { whole_font },
             Self::HtmlBundle => FontPurpose::HtmlBundle,
             Self::EpubBundle => FontPurpose::EpubBundle,
-            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+            #[cfg(not(target_os = "wasi"))]
             Self::Compose => FontPurpose::Compose,
         })
     }
@@ -385,7 +385,7 @@ enum LocalCommand {
 #[derive(Subcommand)]
 enum CatalogCommand {
     /// Build the search index for the currently selected local catalog.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     Index,
     /// Build a snapshot and checksum from a pinned TOML definition.
     Build {
@@ -482,26 +482,26 @@ enum LicenseCommand {
         whole_font: bool,
         #[arg(value_name = "FONT_ID")]
         fonts: Vec<String>,
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         #[arg(long, requires_all = ["font_path", "face", "sha256"])]
         project: Option<PathBuf>,
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         #[arg(long, requires = "project")]
         font_path: Option<PathBuf>,
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         #[arg(long, requires = "project")]
         face: Option<u32>,
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         #[arg(long, requires = "project")]
         sha256: Option<String>,
     },
     /// Add, list, or revoke a permission in a Golem workspace.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     #[command(subcommand)]
     Permission(PermissionCommand),
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 #[derive(Subcommand)]
 enum PermissionCommand {
     /// Save an individually confirmed permission for a single edition and use.
@@ -535,7 +535,7 @@ enum PermissionCommand {
     },
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 #[derive(Clone, Copy, ValueEnum)]
 enum OutputPurpose {
     PdfSubset,
@@ -544,7 +544,7 @@ enum OutputPurpose {
     EpubBundle,
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 impl From<OutputPurpose> for PermissionUse {
     fn from(purpose: OutputPurpose) -> Self {
         match purpose {
@@ -631,16 +631,16 @@ fn main() -> ExitCode {
     if let Command::License(LicenseCommand::Check {
         font_use,
         fonts,
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         project,
         ..
     }) = &cli.command
         && !matches!(font_use, FontUse::Generic)
         && fonts.is_empty()
     {
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         let needs_font = project.is_none();
-        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+        #[cfg(target_os = "wasi")]
         let needs_font = true;
         if needs_font {
             Cli::command()
@@ -772,7 +772,7 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
             format!("Removed {count} cached bundles.")
         }),
         Command::Local(command) => execute_local(&library, command, json, license_text),
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         Command::Catalog(CatalogCommand::Index) => emit(
             json,
             &catalog::Catalog::build_search_index(&state_dir)?,
@@ -859,16 +859,16 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
             font_use,
             whole_font,
             fonts,
-            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+            #[cfg(not(target_os = "wasi"))]
             project,
-            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+            #[cfg(not(target_os = "wasi"))]
             font_path,
-            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+            #[cfg(not(target_os = "wasi"))]
             face,
-            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+            #[cfg(not(target_os = "wasi"))]
             sha256,
         }) => {
-            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+            #[cfg(not(target_os = "wasi"))]
             if let Some(project) = project {
                 if fonts.len() > 1 {
                     return Err(Error::new(
@@ -895,11 +895,11 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
                 library.check_licenses_for(format.into(), font_use.into(), &fonts, whole_font)?;
             emit(json, &report, display_license_report)
         }
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         Command::License(LicenseCommand::Permission(command)) => {
             execute_permission(&library, command, json)
         }
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         Command::Compose { recipe, to } => {
             let settings =
                 Recipe::parse(&std::fs::read_to_string(&recipe)?).map_err(|mut error| {
@@ -936,28 +936,28 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
         (None, None) => unreachable!("clap requires FONT_ID or --file"),
     };
     match command {
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         FontCommand::Build { manifest, to } => {
             let manifest = ktav_fonts::glyphs::Manifest::from_path(&manifest)?;
             emit(json, &ktav_fonts::glyphs::build(&manifest, &to)?, |build| {
                 format!("Built {}", build.font.display())
             })?;
         }
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         FontCommand::Edit { manifest, to } => {
             let manifest = ktav_fonts::glyphs::edit::EditManifest::from_path(&manifest)?;
             emit(json, &open_library()?.edit_font(&manifest, &to)?, |edit| {
                 format!("Edited {}", edit.font.display())
             })?;
         }
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         FontCommand::Batch(FontBatchCommand::Inspect { font }) => {
             let view = open_library()?.inspect_font_for_batch(&font)?;
             emit(json, &view, |view| {
                 format!("Read {} glyphs from face {}.", view.glyphs.len(), view.face)
             })?;
         }
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         FontCommand::Batch(FontBatchCommand::Apply { font, edits, to }) => {
             let with_path = |mut error: Error| {
                 error.path = Some(edits.clone());
@@ -1303,7 +1303,7 @@ fn display_shaping(shaping: &Shaping) -> String {
         .join("\n")
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 fn execute_permission(library: &Library, command: PermissionCommand, json: bool) -> Result<()> {
     match command {
         PermissionCommand::Add {
@@ -1349,7 +1349,7 @@ fn execute_permission(library: &Library, command: PermissionCommand, json: bool)
     }
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 fn display_permission(record: &Permission) -> String {
     format!(
         "{}  {} face {} ({:?})  {}",

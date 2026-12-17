@@ -23,13 +23,13 @@ mod multipart;
 pub(crate) mod sync;
 #[cfg(not(target_os = "wasi"))]
 pub use sync::{Publisher, sync, sync_all, sync_inventory};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 mod binary;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 mod search_index;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 pub(crate) use search_index::SearchIndex;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(not(target_os = "wasi"))]
 mod verified_index;
 
 const SCHEMA: u32 = 1;
@@ -124,7 +124,7 @@ pub(crate) struct Index {
 pub struct Catalog {
     index: Option<Index>,
     archive: Option<Mutex<ZipArchive<File>>>,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     fingerprint: Option<search_index::Fingerprint>,
 }
 
@@ -136,13 +136,13 @@ impl Catalog {
                 return Ok(Self {
                     index: None,
                     archive: None,
-                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    #[cfg(not(target_os = "wasi"))]
                     fingerprint: None,
                 });
             }
             Err(error) => return Err(error.into()),
         };
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(not(target_os = "wasi"))]
         {
             let fingerprint = file.metadata().ok().map(search_index::Fingerprint::from);
             if let Some(fingerprint) = fingerprint.as_ref()
@@ -163,7 +163,7 @@ impl Catalog {
             catalog.fingerprint = fingerprint;
             Ok(catalog)
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(target_os = "wasi")]
         {
             Self::from_file(file)
         }
@@ -175,18 +175,18 @@ impl Catalog {
         Ok(Self {
             index: Some(index),
             archive: Some(Mutex::new(archive)),
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(not(target_os = "wasi"))]
             fingerprint: None,
         })
     }
 
     /// Build an index for searching the currently selected catalog.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     pub fn build_search_index(state_dir: &Path) -> Result<usize> {
         search_index::build(state_dir)
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     pub(crate) fn rebuild_search_index(&self, state_dir: &Path) -> Result<()> {
         let (Some(index), Some(opened)) = (self.index.as_ref(), self.fingerprint.as_ref()) else {
             return Ok(());
@@ -951,7 +951,7 @@ fn install_with(
     drop(archive);
     staging.as_file_mut().sync_all()?;
     let _installed = staging.persist(&target).map_err(|error| error.error)?;
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(not(target_os = "wasi"))]
     {
         if let Ok(metadata) = _installed.metadata() {
             let _ = verified_index::store(state_dir, &metadata.into(), &index);

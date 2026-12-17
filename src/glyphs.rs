@@ -1005,19 +1005,11 @@ fn publish(
         staging.path().join("build.json"),
         serde_json::to_vec_pretty(&record)?,
     )?;
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    renameat_with(
-        CWD,
-        staging.path(),
-        CWD,
-        destination,
-        RenameFlags::NOREPLACE,
-    )
-    .map_err(|error| {
-        if error == rustix::io::Errno::EXIST {
+    crate::tempfile::rename_dir_noclobber(staging.path(), destination).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
             destination_exists(destination)
         } else {
-            Error::from(std::io::Error::from(error))
+            Error::from(error)
         }
     })?;
     let _ = staging.keep();
