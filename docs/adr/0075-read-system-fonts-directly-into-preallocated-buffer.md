@@ -1,6 +1,6 @@
 # ADR 0075: システムフォント読み込み時の事前確保バッファへの直接読み出し
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

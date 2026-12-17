@@ -1,6 +1,6 @@
 # ADR 0073: カタログ指紋から `ctime` を除外し検索インデックスを自動再生成する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
