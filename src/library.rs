@@ -354,10 +354,15 @@ impl Library {
         id: &str,
     ) -> Result<(crate::probe::Target, Option<PathBuf>)> {
         let font = self.font(id)?;
-        let catalog = Catalog::open(&self.state_dir)?;
+        let bytes = if font.origin == Origin::Catalog {
+            let catalog = Catalog::open(&self.state_dir)?;
+            edition_bytes(&catalog, &font)?
+        } else {
+            checked_file(&font)?
+        };
         let target = crate::probe::Target {
             source: id.to_owned(),
-            bytes: edition_bytes(&catalog, &font)?,
+            bytes,
             face: Some(font.face),
         };
         Ok((
@@ -375,6 +380,17 @@ impl Library {
         }
         if id.starts_with("local-") {
             return self.local.font(id);
+        }
+        if !id.starts_with("catalog:") {
+            if let Ok(font) = self.local.font(id) {
+                return Ok(font);
+            }
+            if Path::new(id).is_file() {
+                return Err(Error::new(
+                    "file_target_requires_flag",
+                    format!("\"{id}\" is a file path; pass it with --file"),
+                ));
+            }
         }
         let catalog = Catalog::open(&self.state_dir)?;
         if let Some(font) = catalog.fonts().iter().find(|font| font.id == id) {

@@ -23,6 +23,8 @@ const INITIAL: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
+pub(crate) const STREAM_BUFFER_SIZE: usize = 128 * 1024;
+
 /// An incremental SHA-256 computation.
 #[derive(Clone, Debug)]
 pub struct Sha256 {
@@ -30,6 +32,7 @@ pub struct Sha256 {
     block: [u8; 64],
     filled: usize,
     length: u64,
+    backend: Backend,
 }
 
 impl Default for Sha256 {
@@ -45,11 +48,15 @@ impl Sha256 {
             block: [0; 64],
             filled: 0,
             length: 0,
+            backend: Backend::detect(),
         }
     }
 
     pub fn update(&mut self, bytes: impl AsRef<[u8]>) {
-        self.update_with(bytes.as_ref(), compress_blocks);
+        let backend = self.backend;
+        self.update_with(bytes.as_ref(), |state, blocks| {
+            compress_blocks(backend, state, blocks)
+        });
     }
 
     fn update_with(
@@ -76,7 +83,8 @@ impl Sha256 {
     }
 
     pub fn finalize(self) -> [u8; 32] {
-        self.finalize_with(compress_blocks)
+        let backend = self.backend;
+        self.finalize_with(|state, blocks| compress_blocks(backend, state, blocks))
     }
 
     fn finalize_with(mut self, compress: impl Fn([u32; 8], &[[u8; 64]]) -> [u32; 8]) -> [u8; 32] {
@@ -107,7 +115,13 @@ pub fn digest(bytes: impl AsRef<[u8]>) -> [u8; 32] {
 
 /// Returns `digest` as lowercase hexadecimal.
 pub fn hex(digest: [u8; 32]) -> String {
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0u8; 64];
+    for (i, byte) in digest.into_iter().enumerate() {
+        out[i * 2] = HEX[(byte >> 4) as usize];
+        out[i * 2 + 1] = HEX[(byte & 0x0f) as usize];
+    }
+    String::from_utf8(out.into()).expect("hex digits are ASCII")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,11 +161,11 @@ impl Backend {
     }
 }
 
-fn compress_blocks(state: [u32; 8], blocks: &[[u8; 64]]) -> [u32; 8] {
+fn compress_blocks(backend: Backend, state: [u32; 8], blocks: &[[u8; 64]]) -> [u32; 8] {
     if blocks.is_empty() {
         return state;
     }
-    match Backend::detect() {
+    match backend {
         Backend::Scalar => compress_scalar(state, blocks),
         #[cfg(any(
             all(target_arch = "aarch64", target_endian = "little"),
@@ -291,5 +305,96 @@ mod tests {
             target_arch = "x86_64"
         )))]
         assert_eq!(Backend::detect(), Backend::Scalar);
+    }
+
+    #[test]
+    fn adr0070_i1_hex_matches_lowercase_formatting() {
+        let reference = |bytes: [u8; 32]| -> String {
+            bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        };
+        assert_eq!(hex([0u8; 32]), reference([0u8; 32]));
+        assert_eq!(hex([0xffu8; 32]), reference([0xffu8; 32]));
+        for start in (0..=255u8).step_by(32) {
+            let sample = std::array::from_fn(|i| start.wrapping_add(i as u8));
+            assert_eq!(hex(sample), reference(sample));
+        }
+    }
+
+    #[test]
+    fn adr0072_i1_streamed_sha256_matches_oneshot() {
+        fn digest_reader(mut reader: impl std::io::Read) -> std::io::Result<[u8; 32]> {
+            let mut hash = Sha256::new();
+            let mut buffer = vec![0u8; STREAM_BUFFER_SIZE];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => return Ok(hash.finalize()),
+                    Ok(n) => hash.update(&buffer[..n]),
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+
+        struct ChunkedReader<'a> {
+            data: &'a [u8],
+            max_read: usize,
+        }
+
+        impl std::io::Read for ChunkedReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.data.is_empty() || buf.is_empty() {
+                    return Ok(0);
+                }
+                let take = self.data.len().min(buf.len()).min(self.max_read);
+                buf[..take].copy_from_slice(&self.data[..take]);
+                self.data = &self.data[take..];
+                Ok(take)
+            }
+        }
+
+        let max_len = STREAM_BUFFER_SIZE * 2 + 123;
+        let mut seed = 0x1357_9bdfu32;
+        let payload: Vec<u8> = (0..max_len)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            })
+            .collect();
+
+        for length in [
+            0,
+            1,
+            63,
+            64,
+            65,
+            STREAM_BUFFER_SIZE - 1,
+            STREAM_BUFFER_SIZE,
+            STREAM_BUFFER_SIZE + 1,
+            max_len,
+        ] {
+            let input = &payload[..length];
+            let expected = digest(input);
+            for chunk_size in [1, 64, STREAM_BUFFER_SIZE, max_len.max(1)] {
+                let mut hash = Sha256::new();
+                for chunk in input.chunks(chunk_size) {
+                    hash.update(chunk);
+                }
+                assert_eq!(
+                    hash.finalize(),
+                    expected,
+                    "length {length}, chunk_size {chunk_size}"
+                );
+            }
+            for max_read in [1, 64, STREAM_BUFFER_SIZE] {
+                let got = digest_reader(ChunkedReader {
+                    data: input,
+                    max_read,
+                })
+                .unwrap();
+                assert_eq!(got, expected, "reader length {length}, max_read {max_read}");
+            }
+        }
     }
 }

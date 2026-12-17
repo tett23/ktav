@@ -11,6 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 mod index;
 
@@ -122,8 +126,126 @@ impl Selection<'_> {
 fn visit_selected(
     paths: Vec<PathBuf>,
     index_use: IndexUse<'_>,
+    selection: Selection<'_>,
+    include_text: bool,
+    visit: impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
+) -> Result<()> {
+    let workers = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1);
+    visit_selected_with_workers(paths, index_use, selection, include_text, workers, visit)
+}
+
+enum PreparedItem {
+    Duplicate {
+        key: Option<String>,
+    },
+    CachedHit {
+        path: PathBuf,
+        key: String,
+    },
+    NeedsLoad {
+        path: PathBuf,
+        key: Option<String>,
+        normalized: bool,
+    },
+}
+
+enum LoadedItem {
+    Indexed {
+        entry: index::Entry,
+        bytes: Option<Vec<u8>>,
+    },
+    Unindexed {
+        bytes: Option<(Vec<u8>, String)>,
+    },
+}
+
+impl PreparedItem {
+    fn load(&self, has_index: bool, include_text: bool) -> LoadedItem {
+        let Self::NeedsLoad {
+            path, normalized, ..
+        } = self
+        else {
+            unreachable!("only NeedsLoad items are loaded");
+        };
+        let Ok(mut file) = fs::File::open(path) else {
+            return LoadedItem::Unindexed { bytes: None };
+        };
+        let Ok(metadata) = file.metadata() else {
+            return LoadedItem::Unindexed { bytes: None };
+        };
+        if !metadata.is_file() {
+            return LoadedItem::Unindexed { bytes: None };
+        }
+        let stamp = (has_index && *normalized)
+            .then(|| index::Stamp::of(&metadata))
+            .flatten();
+        let Some((bytes, digest)) = read_open_font_file(&mut file, metadata.len()) else {
+            return LoadedItem::Unindexed { bytes: None };
+        };
+        if let Some(stamp) = stamp
+            && let Some(entry) = inspect_for_index(stamp, &bytes, digest.clone())
+        {
+            return LoadedItem::Indexed {
+                entry,
+                bytes: include_text.then_some(bytes),
+            };
+        }
+        let valid = (FontInspection::new(&bytes).is_ok() && FontFile::new(&bytes).is_ok())
+            .then_some((bytes, digest));
+        LoadedItem::Unindexed { bytes: valid }
+    }
+}
+
+fn load_batch_parallel(
+    items: &[PreparedItem],
+    batch: &[usize],
+    workers: usize,
+    has_index: bool,
+    include_text: bool,
+) -> Vec<(usize, LoadedItem)> {
+    let worker_count = workers.min(batch.len()).max(1);
+    if worker_count <= 1 {
+        return batch
+            .iter()
+            .map(|&idx| (idx, items[idx].load(has_index, include_text)))
+            .collect();
+    }
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<LoadedItem>>> =
+        (0..batch.len()).map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                loop {
+                    let pos = next.fetch_add(1, Ordering::Relaxed);
+                    if pos >= batch.len() {
+                        break;
+                    }
+                    let loaded = items[batch[pos]].load(has_index, include_text);
+                    *slots[pos].lock().unwrap() = Some(loaded);
+                }
+            });
+        }
+    });
+    batch
+        .iter()
+        .copied()
+        .zip(
+            slots
+                .into_iter()
+                .map(|slot| slot.into_inner().unwrap().unwrap()),
+        )
+        .collect()
+}
+
+fn visit_selected_with_workers(
+    paths: Vec<PathBuf>,
+    index_use: IndexUse<'_>,
     mut selection: Selection<'_>,
     include_text: bool,
+    workers: usize,
     mut visit: impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
 ) -> Result<()> {
     if selection.range.is_empty() {
@@ -145,8 +267,11 @@ fn visit_selected(
         updated.retain(|key, _| listed.contains(key));
         changed = updated.len() != previous_len;
     }
+
     #[cfg(unix)]
     let mut files = BTreeSet::new();
+    let mut items = Vec::with_capacity(paths.len());
+    let mut needs_load_count = 0usize;
     for (path, normalized) in paths {
         let metadata = fs::metadata(&path).ok().filter(fs::Metadata::is_file);
         let key = index_path.map(|_| index::path_key(&path));
@@ -154,78 +279,164 @@ fn visit_selected(
         if let Some(metadata) = &metadata {
             use std::os::unix::fs::MetadataExt;
             if !files.insert((metadata.dev(), metadata.ino())) {
-                if let (Some(updated), Some(key)) = (&mut updated, &key) {
-                    changed |= updated.remove(key).is_some();
-                }
+                items.push(PreparedItem::Duplicate { key });
                 continue;
             }
         }
 
-        if let (Some(updated), Some(key)) = (&mut updated, key) {
+        if let (Some(updated_map), Some(key)) = (&updated, &key) {
             let stamp = metadata
                 .as_ref()
                 .filter(|_| normalized)
                 .and_then(index::Stamp::of);
             if matches!(index_use, IndexUse::Reuse(_))
-                && let Some(entry) = updated
-                    .get(&key)
-                    .filter(|entry| stamp.as_ref().is_some_and(|stamp| entry.matches(stamp)))
+                && updated_map
+                    .get(key)
+                    .is_some_and(|entry| stamp.as_ref().is_some_and(|stamp| entry.matches(stamp)))
             {
-                visit_indexed(&path, entry, None, &mut selection, include_text, &mut visit)?;
-            } else {
-                let bytes = metadata.and_then(|_| fs::read(&path).ok());
-                let replacement =
-                    stamp.and_then(|stamp| inspect_for_index(stamp, bytes.as_deref()?));
-                if let Some(entry) = replacement {
-                    visit_indexed(
-                        &path,
-                        &entry,
-                        bytes.as_deref(),
-                        &mut selection,
-                        include_text,
-                        &mut visit,
-                    )?;
-                    // Recheck before publishing a stamp for the bytes that were read.
-                    let still_matches = fs::metadata(&path)
-                        .ok()
-                        .and_then(|metadata| index::Stamp::of(&metadata))
-                        .is_some_and(|stamp| entry.matches(&stamp));
-                    if !still_matches {
-                        changed |= updated.remove(&key).is_some();
-                    } else if updated.get(&key) != Some(&entry) {
-                        updated.insert(key, entry);
-                        changed = true;
-                    }
-                } else {
-                    changed |= updated.remove(&key).is_some();
-                    visit_unindexed(
-                        &path,
-                        bytes.as_deref(),
-                        &mut selection,
-                        include_text,
-                        &mut visit,
-                    )?;
+                items.push(PreparedItem::CachedHit {
+                    path,
+                    key: key.clone(),
+                });
+                continue;
+            }
+            needs_load_count += 1;
+            items.push(PreparedItem::NeedsLoad {
+                path,
+                key: Some(key.clone()),
+                normalized,
+            });
+        } else {
+            needs_load_count += 1;
+            items.push(PreparedItem::NeedsLoad {
+                path,
+                key: None,
+                normalized,
+            });
+        }
+    }
+
+    let parallel =
+        workers > 1 && (matches!(index_use, IndexUse::Refresh(_)) || needs_load_count > 2);
+    let batch_limit = if !parallel {
+        1
+    } else if selection.range.end == usize::MAX && !include_text {
+        usize::MAX
+    } else {
+        workers.saturating_mul(4).max(4)
+    };
+    let mut loaded_slots: Vec<Option<LoadedItem>> = (0..items.len()).map(|_| None).collect();
+
+    for idx in 0..items.len() {
+        match &items[idx] {
+            PreparedItem::Duplicate { key } => {
+                if let (Some(updated_map), Some(key)) = (&mut updated, key) {
+                    changed |= updated_map.remove(key).is_some();
+                }
+                continue;
+            }
+            PreparedItem::CachedHit { path, key } => {
+                if let Some(entry) = updated.as_ref().and_then(|map| map.get(key)) {
+                    visit_indexed(path, entry, None, &mut selection, include_text, &mut visit)?;
                 }
             }
-        } else {
-            let bytes = metadata.and_then(|_| fs::read(&path).ok());
-            visit_unindexed(
-                &path,
-                bytes.as_deref(),
-                &mut selection,
-                include_text,
-                &mut visit,
-            )?;
+            PreparedItem::NeedsLoad { path, key, .. } => {
+                if loaded_slots[idx].is_none() {
+                    let has_index = updated.is_some();
+                    if batch_limit == 1 {
+                        loaded_slots[idx] = Some(items[idx].load(has_index, include_text));
+                    } else {
+                        let batch: Vec<usize> = (idx..items.len())
+                            .filter(|&i| {
+                                matches!(items[i], PreparedItem::NeedsLoad { .. })
+                                    && loaded_slots[i].is_none()
+                            })
+                            .take(batch_limit)
+                            .collect();
+                        for (slot_idx, loaded) in
+                            load_batch_parallel(&items, &batch, workers, has_index, include_text)
+                        {
+                            loaded_slots[slot_idx] = Some(loaded);
+                        }
+                    }
+                }
+                let loaded = loaded_slots[idx].take().unwrap();
+                match loaded {
+                    LoadedItem::Indexed { entry, bytes } => {
+                        visit_indexed(
+                            path,
+                            &entry,
+                            bytes.as_deref(),
+                            &mut selection,
+                            include_text,
+                            &mut visit,
+                        )?;
+                        if let (Some(updated_map), Some(key)) = (&mut updated, key) {
+                            // Recheck before publishing a stamp for the bytes that were read.
+                            let still_matches = fs::metadata(path)
+                                .ok()
+                                .and_then(|metadata| index::Stamp::of(&metadata))
+                                .is_some_and(|stamp| entry.matches(&stamp));
+                            if !still_matches {
+                                changed |= updated_map.remove(key).is_some();
+                            } else if updated_map.get(key) != Some(&entry) {
+                                updated_map.insert(key.clone(), entry);
+                                changed = true;
+                            }
+                        }
+                    }
+                    LoadedItem::Unindexed { bytes } => {
+                        if let (Some(updated_map), Some(key)) = (&mut updated, key) {
+                            changed |= updated_map.remove(key).is_some();
+                        }
+                        let loaded_ref = bytes
+                            .as_ref()
+                            .map(|(data, digest)| (data.as_slice(), digest.as_str()));
+                        visit_unindexed(
+                            path,
+                            loaded_ref,
+                            &mut selection,
+                            include_text,
+                            &mut visit,
+                        )?;
+                    }
+                }
+            }
         }
         if selection.range.end == 0 {
             break;
         }
     }
+
     if changed && let (Some(path), Some(updated)) = (index_path, updated) {
         // A read-only cache must not change the result.
         let _ = index::write(path, updated);
     }
     Ok(())
+}
+
+fn read_open_font_file(file: &mut fs::File, len: u64) -> Option<(Vec<u8>, String)> {
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    let mut hash = sha256::Sha256::new();
+    let mut buffer = vec![0u8; sha256::STREAM_BUFFER_SIZE];
+    loop {
+        match std::io::Read::read(file, &mut buffer) {
+            Ok(0) => return Some((bytes, sha256::hex(hash.finalize()))),
+            Ok(n) => {
+                let chunk = &buffer[..n];
+                hash.update(chunk);
+                bytes.extend_from_slice(chunk);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
+fn read_font_file(path: &Path) -> Option<(Vec<u8>, String)> {
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok().map_or(0, |metadata| metadata.len());
+    read_open_font_file(&mut file, len)
 }
 
 fn sfnt(file: FontFile<'_>, face: u32) -> Option<Sfnt<'_>> {
@@ -236,7 +447,7 @@ fn sfnt(file: FontFile<'_>, face: u32) -> Option<Sfnt<'_>> {
     }
 }
 
-fn inspect_for_index(stamp: index::Stamp, bytes: &[u8]) -> Option<index::Entry> {
+fn inspect_for_index(stamp: index::Stamp, bytes: &[u8], sha256: String) -> Option<index::Entry> {
     let inspection = FontInspection::new(bytes).ok()?;
     let file = FontFile::new(bytes).ok()?;
     let faces: Vec<_> = (0..inspection.face_count())
@@ -254,7 +465,7 @@ fn inspect_for_index(stamp: index::Stamp, bytes: &[u8]) -> Option<index::Entry> 
     }
     Some(index::Entry {
         stamp,
-        sha256: sha256(bytes),
+        sha256,
         faces,
     })
 }
@@ -281,9 +492,9 @@ fn visit_indexed(
             let bytes = read_bytes.or_else(|| {
                 loaded_bytes
                     .get_or_insert_with(|| {
-                        fs::read(path)
-                            .ok()
-                            .filter(|bytes| sha256(bytes) == entry.sha256)
+                        read_font_file(path)
+                            .filter(|(_, digest)| digest == &entry.sha256)
+                            .map(|(bytes, _)| bytes)
                     })
                     .as_deref()
             });
@@ -303,19 +514,20 @@ fn visit_indexed(
 
 fn visit_unindexed(
     path: &Path,
-    bytes: Option<&[u8]>,
+    loaded: Option<(&[u8], &str)>,
     selection: &mut Selection<'_>,
     include_text: bool,
     visit: &mut impl FnMut(FontInfo, EmbeddedLicense) -> Result<()>,
 ) -> Result<()> {
-    let parsed = bytes.and_then(|bytes| {
+    let parsed = loaded.and_then(|(bytes, digest)| {
         Some((
             bytes,
+            digest,
             FontInspection::new(bytes).ok()?,
             FontFile::new(bytes).ok()?,
         ))
     });
-    let Some((bytes, inspection, file)) = parsed else {
+    let Some((bytes, digest, inspection, file)) = parsed else {
         let mut font = row(path, 0, [None, None, None], false);
         font.id = identity(path, "", 0);
         if selection.take(&font) {
@@ -323,11 +535,10 @@ fn visit_unindexed(
         }
         return Ok(());
     };
-    let mut digest = None;
     for face in 0..inspection.face_count() {
         let mut id = String::new();
         if let Some(expected) = selection.id {
-            id = identity(path, digest.get_or_insert_with(|| sha256(bytes)), face);
+            id = identity(path, digest, face);
             if id != expected {
                 continue;
             }
@@ -338,7 +549,7 @@ fn visit_unindexed(
         if !selection.take(&font) {
             continue;
         }
-        font.sha256 = digest.get_or_insert_with(|| sha256(bytes)).clone();
+        font.sha256 = digest.to_owned();
         if font.id.is_empty() {
             font.id = identity(path, &font.sha256, face);
         }
@@ -980,9 +1191,11 @@ mod tests {
         };
         let entry = || {
             let metadata = fs::metadata(&path).unwrap();
+            let bytes = fs::read(&path).unwrap();
             inspect_for_index(
                 index::Stamp::of(&metadata).unwrap(),
-                &fs::read(&path).unwrap(),
+                &bytes,
+                crate::sha256(&bytes),
             )
             .unwrap()
         };
@@ -1316,5 +1529,179 @@ mod tests {
         assert_eq!(seen, ["First", "Second"]);
         assert_eq!(result.unwrap_err().code, "test_stop");
         assert_eq!(fs::read(&cache).unwrap(), before);
+    }
+
+    fn ttc_bytes(faces: &[Vec<u8>]) -> Vec<u8> {
+        let header_len = 12 + 4 * faces.len();
+        let mut collection = b"ttcf\0\x01\0\0".to_vec();
+        collection.extend((faces.len() as u32).to_be_bytes());
+        let mut offset = header_len as u32;
+        let mut offsets = Vec::with_capacity(faces.len());
+        for face in faces {
+            offset = offset.next_multiple_of(4);
+            offsets.push(offset);
+            collection.extend(offset.to_be_bytes());
+            offset += face.len() as u32;
+        }
+        for (offset, face) in offsets.into_iter().zip(faces) {
+            let mut adjusted = face.clone();
+            adjusted[20..24].copy_from_slice(&(offset + 28).to_be_bytes());
+            collection.resize(offset as usize, 0);
+            collection.extend(adjusted);
+        }
+        collection
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0072_i2_parallel_refresh_matches_serial_order_and_index() {
+        let temp = crate::tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let a = root.join("01-alpha.ttf");
+        let b = root.join("02-collection.ttc");
+        let c = root.join("03-gamma.ttf");
+        let d = root.join("04-delta.ttf");
+        let e = root.join("05-epsilon.ttf");
+        fs::write(&a, font_bytes(&[(1, "Alpha"), (13, "MIT License")])).unwrap();
+        fs::write(
+            &b,
+            ttc_bytes(&[
+                font_bytes(&[(1, "Collection One"), (2, "Regular")]),
+                font_bytes(&[(1, "Collection Two"), (2, "Bold")]),
+            ]),
+        )
+        .unwrap();
+        fs::write(&c, font_bytes(&[(1, "Gamma"), (0, "Copyright Gamma")])).unwrap();
+        fs::write(&d, font_bytes(&[(1, "Delta")])).unwrap();
+        fs::write(&e, font_bytes(&[(1, "Epsilon")])).unwrap();
+        let paths = vec![e, c, a, d, b];
+        let query = SearchQuery::new(None, Some(Origin::System));
+
+        let collect =
+            |index_use: IndexUse<'_>, include_text: bool, range: Range<usize>, workers| {
+                let mut rows = Vec::new();
+                visit_selected_with_workers(
+                    paths.clone(),
+                    index_use,
+                    Selection {
+                        query: &query,
+                        id: None,
+                        range,
+                    },
+                    include_text,
+                    workers,
+                    |font, license| {
+                        rows.push((font, license));
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                rows
+            };
+
+        for include_text in [false, true] {
+            for range in [0..usize::MAX, 0..3, 1..4] {
+                let serial_cache = root.join("serial.json");
+                let parallel_cache = root.join("parallel.json");
+                let _ = fs::remove_file(&serial_cache);
+                let _ = fs::remove_file(&parallel_cache);
+
+                let serial_refresh = collect(
+                    IndexUse::Refresh(&serial_cache),
+                    include_text,
+                    range.clone(),
+                    1,
+                );
+                let parallel_refresh = collect(
+                    IndexUse::Refresh(&parallel_cache),
+                    include_text,
+                    range.clone(),
+                    4,
+                );
+                assert_eq!(
+                    serde_json::to_vec(&parallel_refresh).unwrap(),
+                    serde_json::to_vec(&serial_refresh).unwrap(),
+                );
+                assert_eq!(
+                    serde_json::to_vec(&index::read(&parallel_cache)).unwrap(),
+                    serde_json::to_vec(&index::read(&serial_cache)).unwrap(),
+                );
+
+                let serial_reuse = collect(
+                    IndexUse::Reuse(&serial_cache),
+                    include_text,
+                    range.clone(),
+                    1,
+                );
+                let parallel_reuse =
+                    collect(IndexUse::Reuse(&parallel_cache), include_text, range, 4);
+                assert_eq!(
+                    serde_json::to_vec(&parallel_reuse).unwrap(),
+                    serde_json::to_vec(&serial_refresh).unwrap(),
+                );
+                assert_eq!(
+                    serde_json::to_vec(&serial_reuse).unwrap(),
+                    serde_json::to_vec(&serial_refresh).unwrap(),
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0072_i3_unreadable_or_corrupt_files_do_not_break_index() {
+        let temp = crate::tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let valid_a = root.join("01-valid.ttf");
+        let corrupt = root.join("02-corrupt.ttf");
+        let missing = root.join("03-missing.ttf");
+        let valid_b = root.join("04-valid.ttf");
+        let cache = root.join("cache.json");
+
+        fs::write(&valid_a, font_bytes(&[(1, "Valid One")])).unwrap();
+        fs::write(&corrupt, b"not a valid font file").unwrap();
+        fs::write(&valid_b, font_bytes(&[(1, "Valid Two")])).unwrap();
+
+        let paths = vec![
+            valid_a.clone(),
+            corrupt.clone(),
+            missing.clone(),
+            valid_b.clone(),
+        ];
+        let query = SearchQuery::new(None, Some(Origin::System));
+        let mut rows = Vec::new();
+        visit_selected_with_workers(
+            paths,
+            IndexUse::Refresh(&cache),
+            Selection {
+                query: &query,
+                id: None,
+                range: 0..usize::MAX,
+            },
+            false,
+            4,
+            |font, _| {
+                rows.push((font.path, font.family, font.available));
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            rows,
+            vec![
+                (valid_a.clone(), "Valid One".into(), true),
+                (corrupt.clone(), "02-corrupt".into(), false),
+                (missing.clone(), "03-missing".into(), false),
+                (valid_b.clone(), "Valid Two".into(), true),
+            ]
+        );
+
+        let entries = index::read(&cache);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.contains_key(&index::path_key(&valid_a)));
+        assert!(entries.contains_key(&index::path_key(&valid_b)));
+        assert!(!entries.contains_key(&index::path_key(&corrupt)));
+        assert!(!entries.contains_key(&index::path_key(&missing)));
     }
 }
