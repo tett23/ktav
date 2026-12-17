@@ -1,6 +1,6 @@
 # ADR 0078: WASI Preview 1 (`wasm32-wasip1`) のオフライン機能拡張
 
-Status: accepted-pending {"depends":["docs/adr/0076-support-windows-and-ci-builds.md"]}
+Status: accepted {"depends":["docs/adr/0076-support-windows-and-ci-builds.md"]}
 
 ## 文脈
 

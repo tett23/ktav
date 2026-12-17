@@ -1,6 +1,6 @@
 # ADR 0076: Windows (`x86_64-pc-windows-msvc`) 対応と CI ビルド・配布の整備
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
