@@ -24,6 +24,8 @@ pub struct Batch {
     pub version: u32,
     pub sha256: String,
     pub face: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axes: Option<BTreeMap<String, f64>>,
     pub edits: Vec<Operation>,
 }
 
@@ -51,6 +53,15 @@ pub enum Operation {
         text: String,
     },
     SetPair {
+        left: Glyph,
+        right: Glyph,
+        value: i64,
+    },
+    SetVerticalAdvance {
+        glyph: Glyph,
+        value: i64,
+    },
+    SetVerticalPair {
         left: Glyph,
         right: Glyph,
         value: i64,
@@ -97,6 +108,8 @@ pub(super) struct Plan<'a> {
     pub(super) names: BTreeMap<u16, String>,
     pub(super) pairs: BTreeMap<(u16, u16), (i16, usize)>,
     pub(super) advance_operations: BTreeMap<u16, usize>,
+    pub(super) vertical_advances: BTreeMap<u16, (u16, usize)>,
+    pub(super) vertical_pairs: BTreeMap<(u16, u16), (i16, usize)>,
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -196,7 +209,10 @@ impl<'a> Plan<'a> {
             names: BTreeMap::new(),
             pairs: BTreeMap::new(),
             advance_operations: BTreeMap::new(),
+            vertical_advances: BTreeMap::new(),
+            vertical_pairs: BTreeMap::new(),
         };
+        let has_vertical = face.has(b"vhea") && face.has(b"vmtx");
         let mut declared = BTreeMap::new();
         let cmap = face.cmap().map_err(|error| invalid(error.to_string()))?;
         let advance_limit = if face.has(b"CFF ") {
@@ -313,6 +329,43 @@ impl<'a> Plan<'a> {
                         })?;
                         insert_new(&mut plan.pairs, pair, (value, index), "pair")?;
                     }
+                    Operation::SetVerticalAdvance { glyph, value } => {
+                        if batch.version < 2 {
+                            return Err(invalid("SetVerticalAdvance requires batch version 2."));
+                        }
+                        if !has_vertical {
+                            return Err(invalid(
+                                "The source font has no vhea/vmtx vertical metrics.",
+                            ));
+                        }
+                        let id = resolve(glyph, &declared)?;
+                        let value = u16::try_from(*value).map_err(|_| {
+                            invalid(format!("The vertical advance must be in 0..={}.", u16::MAX))
+                        })?;
+                        insert_new(
+                            &mut plan.vertical_advances,
+                            id,
+                            (value, index),
+                            "vertical advance",
+                        )?;
+                    }
+                    Operation::SetVerticalPair { left, right, value } => {
+                        if batch.version < 2 {
+                            return Err(invalid("SetVerticalPair requires batch version 2."));
+                        }
+                        let pair = (resolve(left, &declared)?, resolve(right, &declared)?);
+                        let value = i16::try_from(*value).map_err(|_| {
+                            invalid(
+                                "The vertical kerning value is outside the signed 16-bit range.",
+                            )
+                        })?;
+                        insert_new(
+                            &mut plan.vertical_pairs,
+                            pair,
+                            (value, index),
+                            "vertical pair",
+                        )?;
+                    }
                 }
                 Ok(())
             })();
@@ -333,11 +386,14 @@ impl<'a> Plan<'a> {
 
 /// Applies a batch to an exact source and publishes the edited edition.
 pub fn edit(batch: &Batch, source: &Source<'_>, destination: &Path) -> Result<Edit> {
-    if batch.version != 1 {
+    if !matches!(batch.version, 1 | 2) {
         return Err(invalid(format!(
             "Batch version {} is not supported.",
             batch.version
         )));
+    }
+    if batch.version == 1 && batch.axes.is_some() {
+        return Err(invalid("Batch version 1 does not support variation axes."));
     }
     if batch.face != source.font.face
         || batch.sha256 != source.font.sha256
@@ -347,8 +403,16 @@ pub fn edit(batch: &Batch, source: &Source<'_>, destination: &Path) -> Result<Ed
             "The font SHA-256 or face does not match the batch.",
         ));
     }
-    let face =
-        Face::from_index(source.bytes, batch.face).map_err(|error| invalid(error.to_string()))?;
+    let instantiated = if batch.version >= 2 {
+        crate::var_instance::instantiate(source.bytes, batch.face, batch.axes.as_ref())?
+    } else {
+        None
+    };
+    let effective_bytes = instantiated
+        .as_ref()
+        .map_or(source.bytes, |inst| inst.bytes.as_slice());
+    let face = Face::from_index(effective_bytes, batch.face)
+        .map_err(|error| invalid(error.to_string()))?;
     let plan = Plan::new(batch, source, &face)?;
-    edit::apply_batch(&plan, source, destination)
+    edit::apply_batch(&plan, source, instantiated, destination)
 }

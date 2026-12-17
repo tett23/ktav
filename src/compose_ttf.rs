@@ -39,6 +39,17 @@ pub struct Allocation {
 /// measurements, and the kanji class when the six classes are equal. A
 /// dedicated emoji face contributes only characters of the emoji class.
 pub fn allocate(recipe: &Recipe, sources: &[Source<'_>]) -> Result<Vec<Allocation>> {
+    let axes_by_font = axes_by_font(recipe)?;
+    for source in sources {
+        let face = crate::font_data::Face::from_index(source.bytes, source.font.face)
+            .map_err(|error| attributed_error(read_error(error), &source.font.id, None))?;
+        let axes = axes_by_font
+            .get(source.font.id.as_str())
+            .copied()
+            .filter(|map| !map.is_empty());
+        crate::var_instance::resolve_axes(&face, axes)
+            .map_err(|error| attributed_error(error, &source.font.id, None))?;
+    }
     let emoji_font = recipe.emoji.as_ref().map(|emoji| emoji.font.as_str());
     let dedicated = recipe.emoji_face_is_dedicated();
     let mut characters = BTreeSet::new();
@@ -346,6 +357,43 @@ pub(crate) fn export_managed(
     export_with_report(recipe, sources, allocations, destination, report)
 }
 
+fn axes_by_font(recipe: &Recipe) -> Result<BTreeMap<&str, &BTreeMap<String, f64>>> {
+    let adjustments = [
+        &recipe.kanji,
+        &recipe.kana,
+        &recipe.fullwidth_punctuation,
+        &recipe.fullwidth_symbols,
+        &recipe.halfwidth_latin,
+        &recipe.halfwidth_digits,
+    ]
+    .into_iter()
+    .chain(recipe.emoji.iter())
+    .chain(&recipe.special);
+    let mut map: BTreeMap<&str, &BTreeMap<String, f64>> = BTreeMap::new();
+    for adjustment in adjustments {
+        match map.get(adjustment.font.as_str()) {
+            Some(&existing) if existing != &adjustment.axes => {
+                if existing.is_empty() {
+                    map.insert(adjustment.font.as_str(), &adjustment.axes);
+                } else if !adjustment.axes.is_empty() {
+                    return Err(Error::new(
+                        "invalid_recipe",
+                        format!(
+                            "Font {:?} is assigned conflicting variation axes.",
+                            adjustment.font
+                        ),
+                    ));
+                }
+            }
+            Some(_) => {}
+            None => {
+                map.insert(adjustment.font.as_str(), &adjustment.axes);
+            }
+        }
+    }
+    Ok(map)
+}
+
 fn export_with_report(
     recipe: &Recipe,
     sources: &[Source<'_>],
@@ -361,13 +409,38 @@ fn export_with_report(
         }
     })?;
     let ordered = order_allocations(allocations)?;
-    let identity = match sources {
+    let axes_map = axes_by_font(recipe)?;
+    let mut instantiated_bytes: Vec<Option<Vec<u8>>> = Vec::with_capacity(sources.len());
+    let mut default_axes: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
+    for source in sources {
+        let axes = axes_map
+            .get(source.font.id.as_str())
+            .copied()
+            .filter(|map| !map.is_empty());
+        let inst = crate::var_instance::instantiate(source.bytes, source.font.face, axes)
+            .map_err(|error| attributed_error(error, &source.font.id, None))?;
+        if let Some(ref inst) = inst
+            && !inst.default_axes.is_empty()
+        {
+            default_axes.insert(source.font.id.clone(), inst.default_axes.clone());
+        }
+        instantiated_bytes.push(inst.map(|inst| inst.bytes));
+    }
+    let effective_sources: Vec<Source<'_>> = sources
+        .iter()
+        .zip(&instantiated_bytes)
+        .map(|(source, bytes)| Source {
+            bytes: bytes.as_deref().unwrap_or(source.bytes),
+            ..*source
+        })
+        .collect();
+    let identity = match effective_sources.as_slice() {
         [source] => crate::compose_identity::try_build(recipe, source, &ordered)?,
         _ => None,
     };
     let (filename, font, color) = match identity {
         Some((filename, font)) => (filename, font, None),
-        None => build_composite(recipe, sources, &ordered)?,
+        None => build_composite(recipe, &effective_sources, &ordered)?,
     };
     validate_output(&font, &ordered, &report)?;
     publish(
@@ -379,6 +452,7 @@ fn export_with_report(
         &ordered,
         report,
         color,
+        &default_axes,
     )?;
     Ok(Export {
         font: destination.join(filename),
@@ -2543,6 +2617,8 @@ struct Composition<'a> {
     allocations: &'a [Allocation],
     font_sha256: String,
     preflight: PreflightReport,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    default_axes: &'a BTreeMap<String, BTreeMap<String, f64>>,
     notices: BTreeMap<String, PathBuf>,
 }
 
@@ -2556,6 +2632,7 @@ fn publish(
     allocations: &[Allocation],
     mut report: PreflightReport,
     color: Option<ColorRecord>,
+    default_axes: &BTreeMap<String, BTreeMap<String, f64>>,
 ) -> Result<()> {
     let parent = destination
         .parent()
@@ -2591,6 +2668,7 @@ fn publish(
         allocations,
         font_sha256: crate::sha256(bytes),
         preflight: report,
+        default_axes,
         notices,
     };
     fs::write(folder.join(filename), bytes)?;

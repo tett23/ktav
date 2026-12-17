@@ -2,7 +2,7 @@
 
 use super::{
     FontRef, KernPairs, LangSys, Members, Obj, OutLangSys, Reader, Result, Selection, SourceLayout,
-    SourceSubtable, Table, Value, Written, kern_subtables, read_gpos, read_layout_mode,
+    SourceSubtable, Table, Value, Written, pair_subtables, read_layout_bytes, read_layout_mode,
     unsupported, value_size, write_layout,
 };
 use serde::Serialize;
@@ -13,6 +13,7 @@ pub struct PairView {
     pub left: u16,
     pub right: u16,
     pub x_advance: i16,
+    pub y_advance: i16,
     pub lookup: u16,
     pub subtable: u16,
     pub first: PositionValue,
@@ -114,6 +115,7 @@ pub(crate) fn pairs(font: &FontRef<'_>) -> Result<(Vec<PairView>, Vec<PairCondit
                             left: *left,
                             right: *right,
                             x_advance: first.values[2],
+                            y_advance: first.values[3],
                             lookup,
                             subtable: subtable_index,
                             first: PositionValue::from(first),
@@ -161,6 +163,53 @@ pub(crate) fn pairs(font: &FontRef<'_>) -> Result<(Vec<PairView>, Vec<PairCondit
     }
     conditional.extend(feature_variations(font, &layout)?);
     Ok((fixed, conditional))
+}
+
+/// Returns the effective additive pair adjustment (`xAdvance` or `yAdvance`)
+/// across all lookups in `kern` (or `vkrn`), if at least one lookup matches.
+pub(crate) fn effective_pair(
+    font: &FontRef<'_>,
+    left: u16,
+    right: u16,
+    vertical: bool,
+) -> Result<Option<i32>> {
+    let Some(layout) = read_layout_mode(font, Table::Gpos, true)? else {
+        return Ok(None);
+    };
+    let mode = if vertical {
+        PairMode::Vertical
+    } else {
+        PairMode::Horizontal
+    };
+    let feature_tag = mode.feature_tag();
+    let idx = mode.value_index();
+    let feature_lookups: BTreeSet<u16> = layout
+        .features
+        .iter()
+        .filter(|(tag, _)| *tag == feature_tag)
+        .flat_map(|(_, indices)| indices.iter().copied())
+        .collect();
+    let mut total = 0i32;
+    let mut matched_any = false;
+    for lookup_index in feature_lookups {
+        let lookup = &layout.lookups[usize::from(lookup_index)];
+        for subtable in &lookup.subtables {
+            if let Some(adj) = class_adjustment(subtable, left, right, mode)? {
+                total += adj;
+                matched_any = true;
+                break;
+            }
+            if let SourceSubtable::PairGlyphs { sets, .. } = subtable
+                && let Some((_, pairs)) = sets.iter().find(|(l, _)| *l == left)
+                && let Some((_, first, second)) = pairs.iter().find(|(r, _, _)| *r == right)
+            {
+                total += i32::from(first.values[idx]) + i32::from(second.values[idx]);
+                matched_any = true;
+                break;
+            }
+        }
+    }
+    Ok(matched_any.then_some(total))
 }
 
 /// The axis ranges and feature substitutions of GPOS 1.1, in record order.
@@ -368,12 +417,46 @@ struct PairSite {
     advance: AdvanceField,
 }
 
-/// The first xAdvance field of a particular PairPos format 1 record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PairMode {
+    Horizontal,
+    Vertical,
+}
+
+impl PairMode {
+    const fn feature_tag(self) -> [u8; 4] {
+        match self {
+            Self::Horizontal => *b"kern",
+            Self::Vertical => *b"vkrn",
+        }
+    }
+
+    const fn value_bit(self) -> u16 {
+        match self {
+            Self::Horizontal => 0x0004,
+            Self::Vertical => 0x0008,
+        }
+    }
+
+    const fn value_index(self) -> usize {
+        match self {
+            Self::Horizontal => 2,
+            Self::Vertical => 3,
+        }
+    }
+
+    fn subtables(self, pairs: &KernPairs) -> Result<Vec<(u16, Vec<u8>)>> {
+        pair_subtables(pairs, self.value_bit(), self.value_index())
+    }
+}
+
+/// The first advance field of a particular PairPos format 1 record.
 fn find_advance(
     r: &Reader<'_>,
     table: usize,
     left: u16,
     right: u16,
+    mode: PairMode,
 ) -> Result<Option<AdvanceField>> {
     if r.u16(table)? != 1 {
         return Ok(None);
@@ -389,13 +472,17 @@ fn find_advance(
     let left_format = r.u16(table + 4)?;
     let right_format = r.u16(table + 6)?;
     let size = 2 + value_size(left_format) + value_size(right_format);
+    let bit = mode.value_bit();
+    let preceding_mask = bit - 1;
     for index in 0..usize::from(r.u16(pairset)?) {
         let record = pairset + 2 + index * size;
         if r.u16(record)? == right {
-            let advance = if left_format & 4 == 0 {
+            let advance = if left_format & bit == 0 {
                 AdvanceField::Missing
             } else {
-                AdvanceField::Fixed(record + 2 + 2 * (left_format & 3).count_ones() as usize)
+                AdvanceField::Fixed(
+                    record + 2 + 2 * (left_format & preceding_mask).count_ones() as usize,
+                )
             };
             return Ok(Some(advance));
         }
@@ -435,10 +522,11 @@ fn copy_pair_value(
     pairset: usize,
     mut at: usize,
     format: u16,
+    value_bit: u16,
     advance: Option<i16>,
 ) -> Result<Obj> {
     for bit in [1, 2, 4, 8, 16, 32, 64, 128] {
-        if bit == 4
+        if bit == value_bit
             && let Some(value) = advance
         {
             out = out.i16(value);
@@ -460,8 +548,13 @@ fn copy_pair_value(
     Ok(out)
 }
 
-/// Rewrites a PairPos format 1 subtable with a fixed first xAdvance field.
-fn rewrite_pair_subtable(r: &Reader<'_>, table: usize, changes: &KernPairs) -> Result<Vec<u8>> {
+/// Rewrites a PairPos format 1 subtable with a fixed first advance field.
+fn rewrite_pair_subtable(
+    r: &Reader<'_>,
+    table: usize,
+    changes: &KernPairs,
+    mode: PairMode,
+) -> Result<Vec<u8>> {
     let firsts = r.coverage(r.required(table, table + 2)?)?;
     let left_format = r.u16(table + 4)?;
     let right_format = r.u16(table + 6)?;
@@ -471,10 +564,11 @@ fn rewrite_pair_subtable(r: &Reader<'_>, table: usize, changes: &KernPairs) -> R
     if firsts.len() != usize::from(count) {
         return Err(r.malformed());
     }
+    let bit = mode.value_bit();
     let mut out = Obj::new()
         .u16(1)
         .link(Some(super::coverage(firsts.iter().copied())))
-        .words(&[left_format | 4, right_format, count]);
+        .words(&[left_format | bit, right_format, count]);
     for (index, left) in firsts.into_iter().enumerate() {
         let source_set = r.required(table, table + 10 + index * 2)?;
         let count = r.u16(source_set)?;
@@ -486,9 +580,25 @@ fn rewrite_pair_subtable(r: &Reader<'_>, table: usize, changes: &KernPairs) -> R
                 .get(&left)
                 .and_then(|rights| rights.get(&right))
                 .copied()
-                .or_else(|| (left_format & 4 == 0).then_some(0));
-            set = copy_pair_value(set.u16(right), r, source_set, at + 2, left_format, advance)?;
-            set = copy_pair_value(set, r, source_set, at + 2 + left_size, right_format, None)?;
+                .or_else(|| (left_format & bit == 0).then_some(0));
+            set = copy_pair_value(
+                set.u16(right),
+                r,
+                source_set,
+                at + 2,
+                left_format,
+                bit,
+                advance,
+            )?;
+            set = copy_pair_value(
+                set,
+                r,
+                source_set,
+                at + 2 + left_size,
+                right_format,
+                bit,
+                None,
+            )?;
         }
         out = out.link(Some(set));
     }
@@ -496,36 +606,79 @@ fn rewrite_pair_subtable(r: &Reader<'_>, table: usize, changes: &KernPairs) -> R
         .ok_or_else(|| unsupported("The edited PairPos exceeds its 16-bit offset limits."))
 }
 
+fn class_adjustment(
+    subtable: &SourceSubtable,
+    left: u16,
+    right: u16,
+    mode: PairMode,
+) -> Result<Option<i32>> {
+    let SourceSubtable::PairClasses {
+        coverage,
+        class1,
+        class2,
+        counts,
+        records,
+        ..
+    } = subtable
+    else {
+        return Ok(None);
+    };
+    if !coverage.contains(&left) {
+        return Ok(None);
+    }
+    let c1 = class1.get(&left).copied().unwrap_or(0);
+    let c2 = class2.get(&right).copied().unwrap_or(0);
+    if c1 >= counts.0 || c2 >= counts.1 {
+        return Ok(None);
+    }
+    let (first, second) = &records[usize::from(c1)][usize::from(c2)];
+    let idx = mode.value_index();
+    if first.variations[idx].is_some() || second.variations[idx].is_some() {
+        return Err(unsupported("A variation rule overlaps the requested pair."));
+    }
+    Ok(Some(
+        i32::from(first.values[idx]) + i32::from(second.values[idx]),
+    ))
+}
+
 fn fixed_edit(
     layout: &SourceLayout,
     raw: &[Lookup],
     r: &Reader<'_>,
-    kern: &BTreeSet<u16>,
+    feature_lookups: &BTreeSet<u16>,
     left: u16,
     right: u16,
-) -> Result<Option<PairSite>> {
+    mode: PairMode,
+) -> Result<(Option<PairSite>, i32)> {
     let mut site = None;
-    for &index in kern {
+    let mut class_total = 0i32;
+    let tag = mode.feature_tag();
+    for &index in feature_lookups {
         let lookup = &layout.lookups[usize::from(index)];
         let lookup_raw = &raw[usize::from(index)];
+        let mut matched_in_lookup = false;
         for (part, (subtable, &(kind, bytes))) in
             lookup.subtables.iter().zip(&lookup_raw.parts).enumerate()
         {
-            if class_covers(subtable, left, right)
-                || contextual_pair(layout, subtable, left, right, &mut BTreeSet::new())
-            {
+            if contextual_pair(layout, subtable, left, right, &mut BTreeSet::new()) {
                 return Err(unsupported(
                     "A class or contextual rule overlaps the requested pair.",
                 ));
             }
+            if !matched_in_lookup && let Some(adj) = class_adjustment(subtable, left, right, mode)?
+            {
+                class_total += adj;
+                matched_in_lookup = true;
+                continue;
+            }
             if kind != 2 {
                 continue;
             }
-            if let Some(advance) = find_advance(r, bytes, left, right)? {
+            if let Some(advance) = find_advance(r, bytes, left, right, mode)? {
                 let shared = layout
                     .features
                     .iter()
-                    .any(|(tag, refs)| tag != b"kern" && refs.contains(&index));
+                    .any(|(feature_tag, refs)| *feature_tag != tag && refs.contains(&index));
                 if shared
                     || site
                         .replace(PairSite {
@@ -539,19 +692,20 @@ fn fixed_edit(
                         "The requested pair is in shared or overlapping lookups.",
                     ));
                 }
+                matched_in_lookup = true;
             }
         }
     }
-    Ok(site)
+    Ok((site, class_total))
 }
 
-fn selection(layout: &SourceLayout, index: u16) -> Selection {
+fn selection(layout: &SourceLayout, index: u16, feature_tag: [u8; 4]) -> Selection {
     let language = |language: &LangSys| {
         let mut lang = super::edit::out_lang(layout, language);
         match &mut lang.required {
-            Some((tag, refs)) if tag == b"kern" => refs.push(index),
+            Some((tag, refs)) if *tag == feature_tag => refs.push(index),
             _ => {
-                lang.features.entry(*b"kern").or_default().insert(index);
+                lang.features.entry(feature_tag).or_default().insert(index);
             }
         }
         lang
@@ -710,42 +864,49 @@ fn append(
     layout: &SourceLayout,
     added: &KernPairs,
     widened: &BTreeMap<(u16, usize), Vec<u8>>,
+    mode: PairMode,
 ) -> Result<Vec<u8>> {
-    let new = kern_subtables(added)?;
+    let new = mode.subtables(added)?;
     if layout.scripts.is_empty() {
         return Err(unsupported(
             "The original GPOS has lookups but no script systems.",
         ));
     }
-    let mut out = write_layout(&selection(layout, short(lookups.len())?), &[], Table::Gpos)?;
+    let mut out = write_layout(
+        &selection(layout, short(lookups.len())?, mode.feature_tag()),
+        &[],
+        Table::Gpos,
+    )?;
     out.truncate(out.len() - 2);
     write_lookup_area(&mut out, raw, lookups, widened, &new)?;
     Ok(out)
 }
 
-pub(crate) fn edit(
-    font: &FontRef<'_>,
+fn edit_mode(
+    gpos_data: Option<&[u8]>,
     changes: &BTreeMap<(u16, u16), (i16, usize)>,
+    mode: PairMode,
 ) -> Result<Vec<u8>> {
     let mut added = KernPairs::new();
-    let Some(reader) = Reader::of(font, b"GPOS", "GPOS") else {
+    let Some(data) = gpos_data else {
         for (&(left, right), &(value, _)) in changes {
             added.entry(left).or_default().insert(right, value);
         }
         let lookups = [Written {
             flag: 0,
             mark_set: None,
-            parts: kern_subtables(&added)?,
+            parts: mode.subtables(&added)?,
         }];
+        let tag = mode.feature_tag();
         let selection = [*b"DFLT", *b"latn"]
             .into_iter()
-            .map(|tag| {
+            .map(|script| {
                 (
-                    tag,
+                    script,
                     (
                         OutLangSys {
                             required: None,
-                            features: BTreeMap::from([(*b"kern", BTreeSet::from([0]))]),
+                            features: BTreeMap::from([(tag, BTreeSet::from([0]))]),
                         },
                         BTreeMap::new(),
                     ),
@@ -754,20 +915,40 @@ pub(crate) fn edit(
             .collect();
         return write_layout(&selection, &lookups, Table::Gpos);
     };
-    let layout = read_gpos(font)?.ok_or_else(|| reader.malformed())?;
+    let reader = Reader {
+        data,
+        name: "GPOS",
+        allow_variations: false,
+    };
+    let layout = read_layout_bytes(data, Table::Gpos, false)?;
     let lookups = raw_lookups(&reader)?;
-    let kern = layout
+    let feature_tag = mode.feature_tag();
+    let feature_lookups = layout
         .features
         .iter()
-        .filter(|(tag, _)| tag == b"kern")
+        .filter(|(tag, _)| *tag == feature_tag)
         .flat_map(|(_, indices)| indices.iter().copied())
         .collect();
     let mut raw = reader.data.to_vec();
     let mut rewrites = BTreeMap::<(u16, usize), KernPairs>::new();
     for (&(left, right), &(value, index)) in changes {
-        match fixed_edit(&layout, &lookups, &reader, &kern, left, right)
-            .map_err(|error| crate::glyphs::batch::at_operation(error, index))?
-        {
+        let (site, class_total) = fixed_edit(
+            &layout,
+            &lookups,
+            &reader,
+            &feature_lookups,
+            left,
+            right,
+            mode,
+        )
+        .map_err(|error| crate::glyphs::batch::at_operation(error, index))?;
+        let effective = i16::try_from(i32::from(value) - class_total).map_err(|_| {
+            crate::glyphs::batch::at_operation(
+                unsupported("The kerning delta exceeds the signed 16-bit range."),
+                index,
+            )
+        })?;
+        match site {
             Some(site) => {
                 let table = lookups[usize::from(site.lookup)].parts[site.subtable].1;
                 let shared = lookups
@@ -780,18 +961,18 @@ pub(crate) fn edit(
                 if let AdvanceField::Fixed(at) = site.advance
                     && !shared
                 {
-                    raw[at..at + 2].copy_from_slice(&value.to_be_bytes());
+                    raw[at..at + 2].copy_from_slice(&effective.to_be_bytes());
                 } else {
                     rewrites
                         .entry((site.lookup, site.subtable))
                         .or_default()
                         .entry(left)
                         .or_default()
-                        .insert(right, value);
+                        .insert(right, effective);
                 }
             }
             None => {
-                added.entry(left).or_default().insert(right, value);
+                added.entry(left).or_default().insert(right, effective);
             }
         }
     }
@@ -801,7 +982,7 @@ pub(crate) fn edit(
             let table = lookups[usize::from(lookup)].parts[part].1;
             Ok((
                 (lookup, part),
-                rewrite_pair_subtable(&reader, table, &changes)?,
+                rewrite_pair_subtable(&reader, table, &changes, mode)?,
             ))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
@@ -822,7 +1003,26 @@ pub(crate) fn edit(
             }
         }
     }
-    append(&raw, &lookups, &layout, &added, &widened)
+    append(&raw, &lookups, &layout, &added, &widened, mode)
+}
+
+pub(crate) fn edit(
+    font: &FontRef<'_>,
+    horizontal: &BTreeMap<(u16, u16), (i16, usize)>,
+    vertical: &BTreeMap<(u16, u16), (i16, usize)>,
+) -> Result<Vec<u8>> {
+    let mut gpos = font.table_data(b"GPOS").map(<[u8]>::to_vec);
+    if !horizontal.is_empty() {
+        gpos = Some(edit_mode(
+            gpos.as_deref(),
+            horizontal,
+            PairMode::Horizontal,
+        )?);
+    }
+    if !vertical.is_empty() {
+        gpos = Some(edit_mode(gpos.as_deref(), vertical, PairMode::Vertical)?);
+    }
+    Ok(gpos.unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -875,7 +1075,7 @@ mod tests {
     }
 
     #[test]
-    fn adr0055_i2_a_class_adjustment_cannot_be_edited_as_an_individual_pair() {
+    fn adr0077_i2_class_adjustment_reads_existing_delta_without_rejecting() {
         let class = SourceSubtable::PairClasses {
             formats: (4, 0),
             coverage: vec![1],
@@ -896,8 +1096,18 @@ mod tests {
             name: "GPOS",
             allow_variations: false,
         };
-        let error = fixed_edit(&layout, &raw, &reader, &BTreeSet::from([0]), 1, 2).unwrap_err();
-        assert!(error.message.contains("class or contextual"));
+        let (site, class_total) = fixed_edit(
+            &layout,
+            &raw,
+            &reader,
+            &BTreeSet::from([0]),
+            1,
+            2,
+            PairMode::Horizontal,
+        )
+        .unwrap();
+        assert_eq!(site, None);
+        assert_eq!(class_total, -10);
     }
 
     #[test]
@@ -915,11 +1125,12 @@ mod tests {
             allow_variations: false,
         };
         let kern = BTreeSet::from([0]);
-        let error = fixed_edit(&layout, &raw, &reader, &kern, 1, 2).unwrap_err();
+        let error =
+            fixed_edit(&layout, &raw, &reader, &kern, 1, 2, PairMode::Horizontal).unwrap_err();
         assert!(error.message.contains("class or contextual"));
         assert_eq!(
-            fixed_edit(&layout, &raw, &reader, &kern, 1, 3).unwrap(),
-            None
+            fixed_edit(&layout, &raw, &reader, &kern, 1, 3, PairMode::Horizontal).unwrap(),
+            (None, 0)
         );
     }
 
@@ -950,7 +1161,12 @@ mod tests {
         let gpos = write_built_gpos(&[*b"DFLT"], &vec![(vec![(2, pair)], vec![*b"kern"])]).unwrap();
         let font = crate::compose_ttf::sfnt([0, 1, 0, 0], vec![(*b"GPOS", gpos)]).unwrap();
         let font = FontRef::new(&font).unwrap();
-        let edited = edit(&font, &BTreeMap::from([((1, 2), (-75, 0))])).unwrap();
+        let edited = edit(
+            &font,
+            &BTreeMap::from([((1, 2), (-75, 0))]),
+            &BTreeMap::new(),
+        )
+        .unwrap();
 
         let reader = Reader {
             data: &edited,
@@ -1002,7 +1218,7 @@ mod tests {
             allow_variations: true,
         };
         let changes = BTreeMap::from([(1, BTreeMap::from([(2, 83)]))]);
-        let edited = rewrite_pair_subtable(&reader, 0, &changes).unwrap();
+        let edited = rewrite_pair_subtable(&reader, 0, &changes, PairMode::Horizontal).unwrap();
         let reader = Reader {
             data: &edited,
             ..reader
