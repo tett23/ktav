@@ -1,12 +1,11 @@
 //! ADR 0035: GSUB features of composite fonts. Every face is assembled in
 //! the test.
 
-#[path = "support/layout_faces.rs"]
-mod layout_faces;
+use crate::layout_faces;
 use ktav_fonts::tempfile;
 
-#[path = "support/adr0040_export.rs"]
-mod adr0040_export;
+use crate::adr0040_export;
+use crate::sofel_reader;
 use adr0040_export::export;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
@@ -18,8 +17,6 @@ use layout_faces::{
     LayoutFace, Lookup, Obj, coverage, japanese_face, lang, latin_face, layout, lookup, script,
     table, words,
 };
-#[path = "support/sofel_reader.rs"]
-mod sofel_reader;
 use sofel_reader::{
     FontRef, Glyph, GlyphId, coverages,
     sofel::{

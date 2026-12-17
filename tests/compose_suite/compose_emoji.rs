@@ -1,20 +1,17 @@
 //! ADR 0031: the emoji class, Unicode variation sequences and sequence
 //! substitutions of composite fonts. Every face is assembled in the test.
 
-use ktav_fonts::tempfile;
-#[path = "support/adr0040_export.rs"]
-mod adr0040_export;
+use crate::adr0040_export;
+use crate::color_faces;
+use crate::sofel_reader;
 use adr0040_export::export;
-#[path = "support/color_faces.rs"]
-mod color_faces;
+use ktav_fonts::tempfile;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
     compose::{CharacterClass, Recipe, Source, SourceDocument},
     compose_ttf::{Allocation, allocate},
     sha256,
 };
-#[path = "support/sofel_reader.rs"]
-mod sofel_reader;
 use sofel_reader::{
     Cmap, FontRef, Glyph, GlyphId, MapVariant, coverages, covered,
     sofel::{

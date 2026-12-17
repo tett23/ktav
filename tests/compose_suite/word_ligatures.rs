@@ -11,8 +11,7 @@ use ktav_fonts::tempfile::{self, TempDir};
 use std::collections::BTreeSet;
 use std::fs;
 
-#[path = "support/sofel_reader.rs"]
-mod sofel_reader;
+use crate::sofel_reader;
 use sofel_reader::sofel::{gsub::SubstSubtable, layout::ChainedSequenceContext};
 use sofel_reader::{FontRef, coverages, covered};
 

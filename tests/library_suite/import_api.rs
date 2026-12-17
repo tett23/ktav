@@ -22,7 +22,7 @@ fn adr0042_i12_public_api_validates_metadata_before_mutation() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
     let font = temp.path().join("Local.ttf");
-    fs::write(&font, include_bytes!("fixtures/adr0047/edit.ttf")).unwrap();
+    fs::write(&font, include_bytes!("../fixtures/adr0047/edit.ttf")).unwrap();
     let library = Library::open(&state).unwrap();
     let initial = library.imports().import(&font, &[], &[]).unwrap();
     let id = &initial[0].id;

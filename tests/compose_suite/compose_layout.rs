@@ -1,12 +1,11 @@
 //! ADR 0034: BASE, GDEF and GPOS of composite fonts. Every face is
 //! assembled in the test.
 
-#[path = "support/layout_faces.rs"]
-mod layout_faces;
+use crate::layout_faces;
 use ktav_fonts::tempfile;
 
-#[path = "support/adr0040_export.rs"]
-mod adr0040_export;
+use crate::adr0040_export;
+use crate::sofel_reader;
 use adr0040_export::export;
 use ktav_fonts::{
     DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin,
@@ -19,8 +18,6 @@ use layout_faces::{
     latin_gdef, layout, lookup, pair1, plain_face, script, single1, single2, single2_with, table,
     words,
 };
-#[path = "support/sofel_reader.rs"]
-mod sofel_reader;
 use sofel_reader::{FontRef, covered, features, sofel::gsub::SubstSubtable, subtables};
 use std::collections::{BTreeMap, BTreeSet};
 

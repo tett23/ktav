@@ -12,8 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-#[path = "support/sofel_reader.rs"]
-mod sofel_reader;
+use crate::sofel_reader;
 use sofel_reader::sofel::gsub::SubstSubtable;
 use sofel_reader::{Cmap, FontRef, GlyphId, MapVariant, covered};
 

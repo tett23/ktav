@@ -6,7 +6,7 @@ use ktav_fonts::{DocumentRole, FontInfo, LicenseDocument, LicenseKind, Origin, s
 use serde_json::{Value, json};
 use std::fs;
 
-const FONT: &[u8] = include_bytes!("fixtures/adr0047/edit.ttf");
+const FONT: &[u8] = include_bytes!("../fixtures/adr0047/edit.ttf");
 const LICENSE: &[u8] = b"Copyright 2026 The Edit Fixture Authors.\n";
 
 fn with_font(test: impl FnOnce(&Source<'_>)) {
