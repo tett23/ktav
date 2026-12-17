@@ -1,6 +1,6 @@
 # ADR 0074: カタログキャッシュのコンパクトなバイナリ形式への移行
 
-Status: accepted-pending {"depends":["docs/adr/0073-exclude-ctime-from-catalog-fingerprint-and-rebuild-search-index.md"]}
+Status: accepted {"depends":["docs/adr/0073-exclude-ctime-from-catalog-fingerprint-and-rebuild-search-index.md"]}
 
 ## 文脈
 
