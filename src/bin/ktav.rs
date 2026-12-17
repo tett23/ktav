@@ -1,9 +1,6 @@
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
-#[cfg(not(target_os = "wasi"))]
 use ktav_fonts::catalog;
-#[cfg(not(target_os = "wasi"))]
 use ktav_fonts::compose::Recipe;
-#[cfg(not(target_os = "wasi"))]
 use ktav_fonts::permissions::{self, Permission, PermissionUse, ProjectFont};
 use ktav_fonts::{
     CopyResult, EmbeddedText, Error, FontInfo, FontPurpose, FontSearchEntry, FontSelection,
@@ -104,14 +101,12 @@ enum Command {
     #[command(subcommand)]
     Local(LocalCommand),
     /// Build and select font catalog snapshots.
-    #[cfg(not(target_os = "wasi"))]
     #[command(subcommand)]
     Catalog(CatalogCommand),
     /// Report font license requirements for a deliverable.
     #[command(subcommand)]
     License(LicenseCommand),
     /// Generate a composite font and its required license documents.
-    #[cfg(not(target_os = "wasi"))]
     Compose {
         #[arg(value_name = "RECIPE")]
         recipe: PathBuf,
@@ -126,7 +121,6 @@ enum Command {
 #[derive(Subcommand)]
 enum FontCommand {
     /// Build an OpenType font from SVG glyphs and a TOML manifest.
-    #[cfg(not(target_os = "wasi"))]
     Build {
         #[arg(value_name = "MANIFEST")]
         manifest: PathBuf,
@@ -134,7 +128,6 @@ enum FontCommand {
         to: PathBuf,
     },
     /// Edit the glyphs of a managed font with SVG glyphs and a TOML manifest.
-    #[cfg(not(target_os = "wasi"))]
     Edit {
         #[arg(value_name = "MANIFEST")]
         manifest: PathBuf,
@@ -142,7 +135,6 @@ enum FontCommand {
         to: PathBuf,
     },
     /// Read and edit managed font editions using a versioned change list.
-    #[cfg(not(target_os = "wasi"))]
     #[command(subcommand)]
     Batch(FontBatchCommand),
     /// Show the metadata of each face.
@@ -208,7 +200,6 @@ enum FontCommand {
     },
 }
 
-#[cfg(not(target_os = "wasi"))]
 #[derive(Subcommand)]
 enum FontBatchCommand {
     /// Read glyphs and positioning data from a managed font edition.
@@ -320,7 +311,6 @@ enum Purpose {
     PdfEmbed,
     HtmlBundle,
     EpubBundle,
-    #[cfg(not(target_os = "wasi"))]
     Compose,
 }
 
@@ -338,7 +328,6 @@ impl Purpose {
             Self::PdfEmbed => FontPurpose::PdfEmbed { whole_font },
             Self::HtmlBundle => FontPurpose::HtmlBundle,
             Self::EpubBundle => FontPurpose::EpubBundle,
-            #[cfg(not(target_os = "wasi"))]
             Self::Compose => FontPurpose::Compose,
         })
     }
@@ -381,11 +370,9 @@ enum LocalCommand {
     },
 }
 
-#[cfg(not(target_os = "wasi"))]
 #[derive(Subcommand)]
 enum CatalogCommand {
     /// Build the search index for the currently selected local catalog.
-    #[cfg(not(target_os = "wasi"))]
     Index,
     /// Build a snapshot and checksum from a pinned TOML definition.
     Build {
@@ -408,6 +395,7 @@ enum CatalogCommand {
         jsonl: bool,
     },
     /// Build a local snapshot from upstream font lists and print its SHA-256.
+    #[cfg(not(target_os = "wasi"))]
     Sync {
         /// Read every registered publisher at the head of its list, and the distributions
         /// pinned in ktav by URL and SHA-256.
@@ -452,7 +440,6 @@ enum SyncPublisher {
 }
 
 /// A local catalog ZIP and the SHA-256 it must have.
-#[cfg(not(target_os = "wasi"))]
 #[derive(Args)]
 struct LocalSnapshot {
     /// Read this catalog ZIP instead of the published one.
@@ -482,26 +469,20 @@ enum LicenseCommand {
         whole_font: bool,
         #[arg(value_name = "FONT_ID")]
         fonts: Vec<String>,
-        #[cfg(not(target_os = "wasi"))]
         #[arg(long, requires_all = ["font_path", "face", "sha256"])]
         project: Option<PathBuf>,
-        #[cfg(not(target_os = "wasi"))]
         #[arg(long, requires = "project")]
         font_path: Option<PathBuf>,
-        #[cfg(not(target_os = "wasi"))]
         #[arg(long, requires = "project")]
         face: Option<u32>,
-        #[cfg(not(target_os = "wasi"))]
         #[arg(long, requires = "project")]
         sha256: Option<String>,
     },
     /// Add, list, or revoke a permission in a Golem workspace.
-    #[cfg(not(target_os = "wasi"))]
     #[command(subcommand)]
     Permission(PermissionCommand),
 }
 
-#[cfg(not(target_os = "wasi"))]
 #[derive(Subcommand)]
 enum PermissionCommand {
     /// Save an individually confirmed permission for a single edition and use.
@@ -535,7 +516,6 @@ enum PermissionCommand {
     },
 }
 
-#[cfg(not(target_os = "wasi"))]
 #[derive(Clone, Copy, ValueEnum)]
 enum OutputPurpose {
     PdfSubset,
@@ -544,7 +524,6 @@ enum OutputPurpose {
     EpubBundle,
 }
 
-#[cfg(not(target_os = "wasi"))]
 impl From<OutputPurpose> for PermissionUse {
     fn from(purpose: OutputPurpose) -> Self {
         match purpose {
@@ -612,13 +591,11 @@ fn parse_search_range(value: &str) -> std::result::Result<Range<usize>, &'static
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let jsonl = matches!(cli.command, Command::Search { jsonl: true, .. });
-    #[cfg(not(target_os = "wasi"))]
-    let jsonl = jsonl
-        || matches!(
-            cli.command,
-            Command::Catalog(CatalogCommand::List { jsonl: true, .. })
-        );
+    let jsonl = matches!(
+        cli.command,
+        Command::Search { jsonl: true, .. }
+            | Command::Catalog(CatalogCommand::List { jsonl: true, .. })
+    );
     // Validate after clap propagates the global flag to the subcommand.
     if cli.json && jsonl {
         Cli::command()
@@ -631,25 +608,19 @@ fn main() -> ExitCode {
     if let Command::License(LicenseCommand::Check {
         font_use,
         fonts,
-        #[cfg(not(target_os = "wasi"))]
         project,
         ..
     }) = &cli.command
         && !matches!(font_use, FontUse::Generic)
         && fonts.is_empty()
+        && project.is_none()
     {
-        #[cfg(not(target_os = "wasi"))]
-        let needs_font = project.is_none();
-        #[cfg(target_os = "wasi")]
-        let needs_font = true;
-        if needs_font {
-            Cli::command()
-                .error(
-                    ErrorKind::MissingRequiredArgument,
-                    "Specify a FONT_ID for embedded or bundled fonts.",
-                )
-                .exit();
-        }
+        Cli::command()
+            .error(
+                ErrorKind::MissingRequiredArgument,
+                "Specify a FONT_ID for embedded or bundled fonts.",
+            )
+            .exit();
     }
     let json = cli.json;
     let result = match cli.command {
@@ -772,13 +743,11 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
             format!("Removed {count} cached bundles.")
         }),
         Command::Local(command) => execute_local(&library, command, json, license_text),
-        #[cfg(not(target_os = "wasi"))]
         Command::Catalog(CatalogCommand::Index) => emit(
             json,
             &catalog::Catalog::build_search_index(&state_dir)?,
             |count| format!("Indexed {count} catalog faces."),
         ),
-        #[cfg(not(target_os = "wasi"))]
         Command::Catalog(CatalogCommand::Build { definition, to }) => {
             emit(json, &catalog::build_from(&definition, &to)?, |snapshot| {
                 format!(
@@ -789,7 +758,6 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
                 )
             })
         }
-        #[cfg(not(target_os = "wasi"))]
         Command::Catalog(CatalogCommand::List {
             version,
             no_cache,
@@ -842,7 +810,6 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
             };
             emit(json, &snapshot, |snapshot| snapshot.sha256.clone())
         }
-        #[cfg(not(target_os = "wasi"))]
         Command::Catalog(CatalogCommand::Update { version, local }) => {
             let selected = match (local.from, local.sha256) {
                 (Some(path), Some(digest)) => {
@@ -859,16 +826,11 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
             font_use,
             whole_font,
             fonts,
-            #[cfg(not(target_os = "wasi"))]
             project,
-            #[cfg(not(target_os = "wasi"))]
             font_path,
-            #[cfg(not(target_os = "wasi"))]
             face,
-            #[cfg(not(target_os = "wasi"))]
             sha256,
         }) => {
-            #[cfg(not(target_os = "wasi"))]
             if let Some(project) = project {
                 if fonts.len() > 1 {
                     return Err(Error::new(
@@ -895,11 +857,9 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
                 library.check_licenses_for(format.into(), font_use.into(), &fonts, whole_font)?;
             emit(json, &report, display_license_report)
         }
-        #[cfg(not(target_os = "wasi"))]
         Command::License(LicenseCommand::Permission(command)) => {
             execute_permission(&library, command, json)
         }
-        #[cfg(not(target_os = "wasi"))]
         Command::Compose { recipe, to } => {
             let settings =
                 Recipe::parse(&std::fs::read_to_string(&recipe)?).map_err(|mut error| {
@@ -914,7 +874,6 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
     }
 }
 
-#[cfg(not(target_os = "wasi"))]
 fn download_notice(version: &str, size: Option<u64>) -> String {
     match size {
         Some(bytes) => format!("Downloading the catalog {version} ZIP: {bytes} bytes."),
@@ -936,28 +895,24 @@ fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) ->
         (None, None) => unreachable!("clap requires FONT_ID or --file"),
     };
     match command {
-        #[cfg(not(target_os = "wasi"))]
         FontCommand::Build { manifest, to } => {
             let manifest = ktav_fonts::glyphs::Manifest::from_path(&manifest)?;
             emit(json, &ktav_fonts::glyphs::build(&manifest, &to)?, |build| {
                 format!("Built {}", build.font.display())
             })?;
         }
-        #[cfg(not(target_os = "wasi"))]
         FontCommand::Edit { manifest, to } => {
             let manifest = ktav_fonts::glyphs::edit::EditManifest::from_path(&manifest)?;
             emit(json, &open_library()?.edit_font(&manifest, &to)?, |edit| {
                 format!("Edited {}", edit.font.display())
             })?;
         }
-        #[cfg(not(target_os = "wasi"))]
         FontCommand::Batch(FontBatchCommand::Inspect { font }) => {
             let view = open_library()?.inspect_font_for_batch(&font)?;
             emit(json, &view, |view| {
                 format!("Read {} glyphs from face {}.", view.glyphs.len(), view.face)
             })?;
         }
-        #[cfg(not(target_os = "wasi"))]
         FontCommand::Batch(FontBatchCommand::Apply { font, edits, to }) => {
             let with_path = |mut error: Error| {
                 error.path = Some(edits.clone());
@@ -1303,7 +1258,6 @@ fn display_shaping(shaping: &Shaping) -> String {
         .join("\n")
 }
 
-#[cfg(not(target_os = "wasi"))]
 fn execute_permission(library: &Library, command: PermissionCommand, json: bool) -> Result<()> {
     match command {
         PermissionCommand::Add {
@@ -1349,7 +1303,6 @@ fn execute_permission(library: &Library, command: PermissionCommand, json: bool)
     }
 }
 
-#[cfg(not(target_os = "wasi"))]
 fn display_permission(record: &Permission) -> String {
     format!(
         "{}  {} face {} ({:?})  {}",

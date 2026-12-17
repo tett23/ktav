@@ -4,24 +4,17 @@ pub mod base64;
 pub mod cache;
 pub mod catalog;
 pub mod compose;
-#[cfg(not(target_os = "wasi"))]
 mod compose_cff;
-#[cfg(not(target_os = "wasi"))]
 mod compose_color;
-#[cfg(not(target_os = "wasi"))]
 mod compose_emoji;
-#[cfg(not(target_os = "wasi"))]
 mod compose_identity;
-#[cfg(not(target_os = "wasi"))]
 mod compose_layout;
-#[cfg(not(target_os = "wasi"))]
 pub mod compose_ttf;
 pub mod deflate;
 mod embedded_license;
 mod font_data;
 #[doc(hidden)]
 pub mod fuzzing;
-#[cfg(not(target_os = "wasi"))]
 pub mod glyphs;
 pub mod gzip;
 pub mod imports;
@@ -30,7 +23,6 @@ pub mod license;
 pub mod local;
 pub mod matching;
 mod model;
-#[cfg(not(target_os = "wasi"))]
 pub mod permissions;
 mod platform;
 pub mod probe;
@@ -40,7 +32,6 @@ pub mod sha256;
 mod system;
 pub mod tar;
 pub mod tempfile;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 mod var_instance;
 pub mod zip;
 

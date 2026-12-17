@@ -7,7 +7,6 @@ use std::{
 };
 use zip_reader::{ZipArchive, ZipWriter, write::FileOptions};
 
-#[cfg(not(target_os = "wasi"))]
 pub fn catalog_index(data: &[u8]) {
     let _ = crate::catalog::parse_index(data, "1");
 }
@@ -32,7 +31,6 @@ pub fn license(data: &[u8]) {
     crate::catalog::sync::fuzz_license(data);
 }
 
-#[cfg(not(target_os = "wasi"))]
 pub fn edit_tables(data: &[u8]) {
     crate::glyphs::edit::fuzz_edit_tables(data);
 }
@@ -44,7 +42,6 @@ pub const TARGETS: &[Target] = &[
     ("tar", tar),
     #[cfg(not(target_os = "wasi"))]
     ("deb", deb),
-    #[cfg(not(target_os = "wasi"))]
     ("catalog_index", catalog_index),
     #[cfg(not(target_os = "wasi"))]
     ("debian_text", debian_text),
@@ -52,11 +49,8 @@ pub const TARGETS: &[Target] = &[
     ("upstream_record", upstream_record),
     #[cfg(not(target_os = "wasi"))]
     ("license", license),
-    #[cfg(not(target_os = "wasi"))]
     ("manifest", manifest),
-    #[cfg(not(target_os = "wasi"))]
     ("edit_tables", edit_tables),
-    #[cfg(not(target_os = "wasi"))]
     ("compose_tables", compose_tables),
     ("roundtrip", roundtrip),
 ];
@@ -87,7 +81,6 @@ pub fn tar(data: &[u8]) {
         .for_each(drop);
 }
 
-#[cfg(not(target_os = "wasi"))]
 pub fn manifest(data: &[u8]) {
     use crate::{
         compose::Recipe,
@@ -102,7 +95,6 @@ pub fn manifest(data: &[u8]) {
     let _ = Recipe::parse(&text);
 }
 
-#[cfg(not(target_os = "wasi"))]
 pub fn compose_tables(data: &[u8]) {
     use crate::{compose_color, compose_emoji, compose_identity, compose_layout, font_data::Face};
 

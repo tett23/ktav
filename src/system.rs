@@ -137,6 +137,7 @@ fn visit_selected(
 }
 
 enum PreparedItem {
+    #[cfg_attr(target_os = "wasi", allow(dead_code))]
     Duplicate {
         key: Option<String>,
     },

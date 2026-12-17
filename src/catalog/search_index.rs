@@ -245,6 +245,7 @@ pub(super) fn build(state: &Path) -> Result<usize> {
     write_index(state, fingerprint, catalog.fonts())
 }
 
+#[cfg_attr(target_os = "wasi", allow(dead_code))]
 pub(super) fn refresh(state: &Path, installed: &File, fonts: &[FontInfo]) -> Result<usize> {
     write_index(state, installed.metadata()?.into(), fonts)
 }

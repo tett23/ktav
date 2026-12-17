@@ -633,7 +633,6 @@ pub(crate) fn set_selections(report: &mut LicenseReport, decisions: Vec<OutputDe
     refresh_summary(report);
 }
 
-#[cfg(not(target_os = "wasi"))]
 pub(crate) fn apply_manual_permission(
     report: &mut LicenseReport,
     permission: &crate::permissions::Permission,

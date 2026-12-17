@@ -159,7 +159,6 @@ fn link_and_remove(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Renames a staging directory to `to`, failing with `AlreadyExists` when `to` exists.
-#[cfg(not(target_os = "wasi"))]
 pub(crate) fn rename_dir_noclobber(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     {

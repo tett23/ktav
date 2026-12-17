@@ -172,6 +172,28 @@ jobs:
           printf '%s  %s\n' c6645ad948358398181ad2814e738151bb0bcd7b866e7e8cf907924efc251275 "$catalog" | sha256sum -c -
           "$wasmtime" run --dir . "$wasm" --state-dir state --json search --source catalog |
             jq -e 'type == "array" and length == 3'
+
+          cat > a.svg <<'EOF'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+            <path d="M100 100 L900 100 L900 900 L100 900 Z"/>
+          </svg>
+          EOF
+          cat > font.toml <<'EOF'
+          [font]
+          family = "WASI Smoke"
+          version = "1.000"
+
+          [[glyph]]
+          name = "a"
+          svg = "a.svg"
+          codepoint = "U+0041"
+          EOF
+          "$wasmtime" run --dir . "$wasm" --json font build font.toml --to out |
+            jq -e '.font == "out/font.otf" and .record == "out/build.json"'
+          test -s out/font.otf
+          test -s out/build.json
+          "$wasmtime" run --dir . "$wasm" --json font inspect --file out/font.otf |
+            jq -e '.faces[0].family == "WASI Smoke" and .faces[0].character_count == 1'
       - name: Package and checksum the CLI
         shell: bash
         run: |
