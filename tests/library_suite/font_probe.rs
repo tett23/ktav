@@ -1947,3 +1947,141 @@ fn adr0057_i2_core_text_requires_every_run_to_use_the_system_face() {
     assert_eq!(failure(state.path(), &render("😀A")), "render_failed");
     assert_eq!(fs::read(output).unwrap(), b"existing");
 }
+
+#[test]
+fn adr0071_i1_non_catalog_probe_skips_catalog_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let local_path = write(temp.path(), "LocalProbe.ttf", &glyph_font("Local Probe"));
+    let import_path = write(temp.path(), "ImportProbe.ttf", &glyph_font("Import Probe"));
+    let license_path = write(temp.path(), "LICENSE.txt", b"MIT fixture license");
+
+    let _ = json(&state, &["local", "register", text(&local_path)]);
+    let local_id = library_font(&state, "Local Probe", Origin::Local).id;
+    assert!(local_id.starts_with("local-"), "{local_id}");
+
+    let _ = json(
+        &state,
+        &[
+            "import",
+            text(&import_path),
+            "--license",
+            text(&license_path),
+        ],
+    );
+    let import_id = library_font(&state, "Import Probe", Origin::Import).id;
+    assert!(import_id.starts_with("import-"), "{import_id}");
+
+    fs::create_dir_all(state.join("catalog")).unwrap();
+    fs::write(state.join("catalog/current.zip"), b"corrupt catalog zip").unwrap();
+
+    let library = Library::open(&state).unwrap();
+    let mut ids = vec![local_id, import_id];
+    if let Ok(system_fonts) = library.search(None, Some(Origin::System))
+        && let Some(system_font) = system_fonts.into_iter().next()
+    {
+        assert!(system_font.id.starts_with("system-"));
+        ids.push(system_font.id);
+    }
+
+    for id in &ids {
+        let (target, path) = library.probe_target_with_path(id).unwrap();
+        assert_eq!(target.source, *id);
+        assert!(path.is_some(), "{id}");
+        let inspected = json(&state, &["font", "inspect", id]);
+        assert!(!inspected["faces"].as_array().unwrap().is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn adr0071_i2_unprefixed_local_id_takes_precedence_over_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let work = temp.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let local_path = write(&work, "Sample.ttf", &glyph_font("Local Unprefixed"));
+
+    let _ = json(&state, &["local", "register", text(&local_path)]);
+    let original_id = library_font(&state, "Local Unprefixed", Origin::Local).id;
+
+    let references_path = state.join("local/references.json");
+    let references = fs::read_to_string(&references_path).unwrap();
+    assert!(references.contains(&original_id));
+    fs::write(
+        &references_path,
+        references.replace(&original_id, "Sample.ttf"),
+    )
+    .unwrap();
+
+    fs::create_dir_all(state.join("catalog")).unwrap();
+    fs::write(state.join("catalog/current.zip"), b"corrupt catalog zip").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ktav"))
+        .current_dir(&work)
+        .arg("--state-dir")
+        .arg(&state)
+        .args(["--json", "font", "inspect", "Sample.ttf"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let inspected: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(inspected["faces"][0]["family"], "Local Unprefixed");
+}
+
+#[test]
+fn adr0071_i3_existing_file_positional_arg_fails_without_catalog_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let work = temp.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let file_path = write(&work, "Sample.ttf", &glyph_font("File Target"));
+
+    fs::create_dir_all(state.join("catalog")).unwrap();
+    fs::write(state.join("catalog/current.zip"), b"corrupt catalog zip").unwrap();
+
+    for subcommand in ["inspect", "validate"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ktav"))
+            .current_dir(&work)
+            .arg("--state-dir")
+            .arg(&state)
+            .args(["--json", "font", subcommand, "Sample.ttf"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let error: Value =
+            serde_json::from_str(String::from_utf8_lossy(&output.stderr).trim()).unwrap();
+        assert_eq!(error["code"], "file_target_requires_flag");
+        assert!(
+            error["message"].as_str().unwrap().contains("--file"),
+            "{error}"
+        );
+    }
+
+    let library = Library::open(&state).unwrap();
+    let err = library.font(text(&file_path)).unwrap_err();
+    assert_eq!(err.code, "file_target_requires_flag");
+}
+
+#[test]
+fn adr0071_i4_explicit_file_and_catalog_id_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let catalog_bytes = glyph_font("Catalog Probe");
+    install_catalog(&state, &[("CatalogProbe.ttf", &catalog_bytes)]);
+    let catalog_font = library_font(&state, "Catalog Probe", Origin::Catalog);
+    assert!(catalog_font.id.starts_with("catalog:"));
+
+    let catalog_inspected = json(&state, &["font", "inspect", &catalog_font.id]);
+    assert_eq!(catalog_inspected["faces"][0]["family"], "Catalog Probe");
+
+    let file_path = write(temp.path(), "FileProbe.ttf", &glyph_font("File Probe"));
+    let file_inspected = json(&state, &["font", "inspect", "--file", text(&file_path)]);
+    assert_eq!(file_inspected["faces"][0]["family"], "File Probe");
+}
