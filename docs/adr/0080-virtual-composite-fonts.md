@@ -1,6 +1,6 @@
 # ADR 0080: 仮想合成フォントの出力と実体・仮想の判定を導入する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
