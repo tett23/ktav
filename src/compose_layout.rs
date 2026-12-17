@@ -660,11 +660,19 @@ fn read_layout_mode(
     table: Table,
     allow_variations: bool,
 ) -> Result<Option<SourceLayout>> {
-    let name = table.name();
-    let Some(mut r) = Reader::of(font, table.tag(), name) else {
+    let Some(data) = font.table_data(table.tag()) else {
         return Ok(None);
     };
-    r.allow_variations = allow_variations;
+    read_layout_bytes(data, table, allow_variations).map(Some)
+}
+
+fn read_layout_bytes(data: &[u8], table: Table, allow_variations: bool) -> Result<SourceLayout> {
+    let name = table.name();
+    let r = Reader {
+        data,
+        name,
+        allow_variations,
+    };
     let (major, minor) = (r.u16(0)?, r.u16(2)?);
     if major != 1 || minor > 1 {
         return Err(unsupported(format!(
@@ -733,11 +741,11 @@ fn read_layout_mode(
             }
         }
     }
-    Ok(Some(SourceLayout {
+    Ok(SourceLayout {
         scripts,
         features,
         lookups,
-    }))
+    })
 }
 
 fn read_scripts(r: &Reader<'_>, at: usize) -> Result<BTreeMap<[u8; 4], Script>> {
@@ -2828,15 +2836,23 @@ pub(crate) type KernPairs = BTreeMap<u16, BTreeMap<u16, i16>>;
 /// (ADR 0050, GPOS): the first ValueFormat is XAdvance and the second is
 /// 0, and the left and right glyphs ascend. A subtable that overflows its
 /// offsets is split by `subtable_bytes`.
-pub(crate) fn kern_subtables(pairs: &KernPairs) -> Result<Vec<(u16, Vec<u8>)>> {
+pub(crate) fn pair_subtables(
+    pairs: &KernPairs,
+    format_bit: u16,
+    value_index: usize,
+) -> Result<Vec<(u16, Vec<u8>)>> {
     let subtable = OutSubtable::PairGlyphs {
-        formats: (KERN_FORMAT, 0),
+        formats: (format_bit, 0),
         sets: pairs
             .iter()
             .map(|(left, rights)| {
                 let set = rights
                     .iter()
-                    .map(|(right, value)| (*right, [0, 0, *value, 0], [0; 4]))
+                    .map(|(right, value)| {
+                        let mut first = [0i16; 4];
+                        first[value_index] = *value;
+                        (*right, first, [0; 4])
+                    })
                     .collect();
                 (*left, set)
             })
@@ -2846,6 +2862,10 @@ pub(crate) fn kern_subtables(pairs: &KernPairs) -> Result<Vec<(u16, Vec<u8>)>> {
         .into_iter()
         .map(|bytes| (2, bytes))
         .collect())
+}
+
+pub(crate) fn kern_subtables(pairs: &KernPairs) -> Result<Vec<(u16, Vec<u8>)>> {
+    pair_subtables(pairs, KERN_FORMAT, 2)
 }
 
 /// The ValueFormat XAdvance.

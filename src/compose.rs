@@ -64,6 +64,8 @@ pub struct Adjustment {
     pub horizontal_scale: f64,
     #[serde(default)]
     pub scale_from_center: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub axes: BTreeMap<String, f64>,
 }
 
 const fn hundred() -> f64 {
@@ -205,6 +207,13 @@ fn validate_adjustment(name: &str, adjustment: &Adjustment, center_allowed: bool
         return Err(invalid_recipe(format!(
             "{name} cannot scale from the center with this class or baseline."
         )));
+    }
+    for (tag, &value) in &adjustment.axes {
+        if tag.len() != 4 || !tag.is_ascii() || !value.is_finite() {
+            return Err(invalid_recipe(format!(
+                "{name} has an invalid variation axis {tag:?}."
+            )));
+        }
     }
     Ok(())
 }

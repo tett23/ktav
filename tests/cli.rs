@@ -1943,6 +1943,7 @@ fn managed_batch_fixture(state: &Path) -> (Library, String, ktav_fonts::glyphs::
         version: 1,
         sha256: original.sha256,
         face: original.face,
+        axes: None,
         edits: vec![
             Operation::SetAdvance {
                 glyph: Glyph::Existing(u32::from(pair.left)),

@@ -1,5 +1,7 @@
 #[path = "library_suite/adr0040_font_reading.rs"]
 mod adr0040_font_reading;
+#[path = "library_suite/adr0077_advanced_batch_and_var.rs"]
+mod adr0077_advanced_batch_and_var;
 #[path = "library_suite/aleph_integration.rs"]
 mod aleph_integration;
 #[path = "library_suite/architecture.rs"]

@@ -40,6 +40,8 @@ pub mod sha256;
 mod system;
 pub mod tar;
 pub mod tempfile;
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+mod var_instance;
 pub mod zip;
 
 pub use embedded_license::{
