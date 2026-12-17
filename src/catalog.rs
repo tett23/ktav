@@ -122,6 +122,8 @@ pub(crate) struct Index {
 pub struct Catalog {
     index: Option<Index>,
     archive: Option<Mutex<ZipArchive<File>>>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fingerprint: Option<search_index::Fingerprint>,
 }
 
 impl Catalog {
@@ -132,6 +134,8 @@ impl Catalog {
                 return Ok(Self {
                     index: None,
                     archive: None,
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    fingerprint: None,
                 });
             }
             Err(error) => return Err(error.into()),
@@ -146,13 +150,15 @@ impl Catalog {
                 return Ok(Self {
                     index: Some(index),
                     archive: Some(Mutex::new(archive)),
+                    fingerprint: Some(fingerprint.clone()),
                 });
             }
-            let catalog = Self::from_file(file)?;
+            let mut catalog = Self::from_file(file)?;
             if let (Some(fingerprint), Some(index)) = (fingerprint.as_ref(), catalog.index.as_ref())
             {
                 let _ = verified_index::store(state_dir, fingerprint, index);
             }
+            catalog.fingerprint = fingerprint;
             Ok(catalog)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -167,6 +173,8 @@ impl Catalog {
         Ok(Self {
             index: Some(index),
             archive: Some(Mutex::new(archive)),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            fingerprint: None,
         })
     }
 
@@ -174,6 +182,19 @@ impl Catalog {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn build_search_index(state_dir: &Path) -> Result<usize> {
         search_index::build(state_dir)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn rebuild_search_index(&self, state_dir: &Path) -> Result<()> {
+        let (Some(index), Some(opened)) = (self.index.as_ref(), self.fingerprint.as_ref()) else {
+            return Ok(());
+        };
+        let current = search_index::Fingerprint::from(fs::metadata(active_path(state_dir))?);
+        if opened != &current {
+            return Ok(());
+        }
+        search_index::write_index(state_dir, current, &index.fonts)?;
+        Ok(())
     }
 
     pub fn fonts(&self) -> &[FontInfo] {

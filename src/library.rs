@@ -259,6 +259,10 @@ impl Library {
             };
             if !used_index {
                 let current = Catalog::open(&self.state_dir)?;
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                if purpose == FontPurpose::Project && !license_text {
+                    let _ = current.rebuild_search_index(&self.state_dir);
+                }
                 for font in current.fonts().iter().filter(|font| filter.matches(font)) {
                     if take_search_match(&mut range) {
                         let texts = catalog_license_texts(&current, font, license_text)?;
