@@ -107,7 +107,13 @@ pub fn digest(bytes: impl AsRef<[u8]>) -> [u8; 32] {
 
 /// Returns `digest` as lowercase hexadecimal.
 pub fn hex(digest: [u8; 32]) -> String {
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0u8; 64];
+    for (i, byte) in digest.into_iter().enumerate() {
+        out[i * 2] = HEX[(byte >> 4) as usize];
+        out[i * 2 + 1] = HEX[(byte & 0x0f) as usize];
+    }
+    String::from_utf8(out.into()).expect("hex digits are ASCII")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,5 +297,18 @@ mod tests {
             target_arch = "x86_64"
         )))]
         assert_eq!(Backend::detect(), Backend::Scalar);
+    }
+
+    #[test]
+    fn adr0070_i1_hex_matches_lowercase_formatting() {
+        let reference = |bytes: [u8; 32]| -> String {
+            bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        };
+        assert_eq!(hex([0u8; 32]), reference([0u8; 32]));
+        assert_eq!(hex([0xffu8; 32]), reference([0xffu8; 32]));
+        for start in (0..=255u8).step_by(32) {
+            let sample = std::array::from_fn(|i| start.wrapping_add(i as u8));
+            assert_eq!(hex(sample), reference(sample));
+        }
     }
 }
