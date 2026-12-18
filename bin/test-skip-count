@@ -1,0 +1,53 @@
+#!/bin/sh
+set -eu
+
+count_from_file() {
+  awk '
+    /test result:/ {
+      rows++
+      if (match($0, /;[ \t]*[0-9]+[ \t]+ignored;/)) {
+        s = substr($0, RSTART, RLENGTH)
+        gsub(/[^0-9]/, "", s)
+        total += s + 0
+      } else {
+        invalid = 1
+      }
+    }
+    END {
+      if (invalid || rows == 0) {
+        printf "bin/test-skip-count: missing or invalid test result summary\n" > "/dev/stderr"
+        exit 1
+      }
+      printf "%d\n", total
+    }
+  ' "$1"
+}
+
+if [ -n "${KTAV_TEST_OUTPUT_FILE:-}" ]; then
+  if [ ! -f "$KTAV_TEST_OUTPUT_FILE" ] || [ ! -r "$KTAV_TEST_OUTPUT_FILE" ]; then
+    printf 'bin/test-skip-count: cannot read KTAV_TEST_OUTPUT_FILE: %s\n' "$KTAV_TEST_OUTPUT_FILE" >&2
+    exit 1
+  fi
+  count_from_file "$KTAV_TEST_OUTPUT_FILE"
+  exit 0
+fi
+
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  printf 'bin/test-skip-count: KTAV_TEST_OUTPUT_FILE is required when GITHUB_ACTIONS=true\n' >&2
+  exit 1
+fi
+
+if ! command -v cargo >/dev/null 2>&1; then
+  printf 'bin/test-skip-count: cargo is not available and KTAV_TEST_OUTPUT_FILE is unset\n' >&2
+  exit 1
+fi
+
+tmpfile=$(mktemp)
+trap 'rm -f "$tmpfile"' EXIT
+
+if ! cargo +stable test --workspace --locked --all-targets > "$tmpfile"; then
+  printf 'bin/test-skip-count: cargo test failed\n' >&2
+  exit 1
+fi
+
+count_from_file "$tmpfile"

@@ -5,7 +5,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/fixture/docs" "$scratch/fixture/.dotfiles/bin" "$scratch/fixture/bin"
 cp .dotfiles/bin/budget-check "$scratch/fixture/.dotfiles/bin/"
-cp bin/check-ci-budget bin/ci-elapsed-seconds "$scratch/fixture/bin/"
+cp bin/check-ci-budget bin/ci-elapsed-seconds bin/test-skip-count "$scratch/fixture/bin/"
 git -C "$scratch/fixture" init -q
 cd "$scratch/fixture"
 
@@ -58,8 +58,10 @@ export PATH RUNNER_TEMP GITHUB_OUTPUT GITHUB_SHA GITHUB_SERVER_URL GITHUB_REPOSI
 
 normal='GitHub Actions CI'
 release='GitHub Actions Release CI'
+skips='Test Skips'
 normal_row='| GitHub Actions CI | seconds | <= | 300 | `bin/ci-elapsed-seconds` | ADR 0013 |'
 release_row='| GitHub Actions Release CI | seconds | <= | 300 | `bin/ci-elapsed-seconds` | ADR 0029 |'
+skips_row='| Test Skips | テストの skip 件数（件） | <= | 0 | `bin/test-skip-count` | ADR 0081 A1 |'
 
 write_budgets() {
   {
@@ -150,6 +152,46 @@ adr0030_a2_issue_api_failure_preserves_the_measurement_log() {
   grep -Fq "$normal: 301 <= 300" "$scratch/measurement-log"
 }
 
+adr0081_i3_a1_reports_test_skips_alongside_other_budgets() {
+  write_budgets "$normal_row" "$release_row" "$skips_row"
+  reset_issues
+
+  cat > "$scratch/test-ok.log" <<'LOG'
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+LOG
+  (
+    unset KTAV_CI_STARTED_AT
+    KTAV_TEST_OUTPUT_FILE="$scratch/test-ok.log" sh bin/check-ci-budget "$skips" 2> "$scratch/measurement-log"
+  )
+  grep -Fq "$skips: 0 <= 0" "$scratch/measurement-log"
+  report
+  expect_writes 0
+
+  cat > "$scratch/test-skip.log" <<'LOG'
+test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+LOG
+  if (
+    unset KTAV_CI_STARTED_AT
+    KTAV_TEST_OUTPUT_FILE="$scratch/test-skip.log" sh bin/check-ci-budget "$skips" 2> "$scratch/measurement-log"
+  ); then
+    printf '%s\n' 'Expected Test Skips budget measurement to fail.' >&2
+    return 1
+  fi
+  grep -Fq "$skips: 2 <= 0" "$scratch/measurement-log"
+  report
+  expect_writes 1
+  test "$(jq -r . "$GH_STUB_DIR/title.json")" = "予算違反: $skips (docs/budgets.md)"
+  jq -r . "$GH_STUB_DIR/body.json" | grep -Fq https://github.com/example/ktav/actions/runs/123
+
+  (
+    unset KTAV_CI_STARTED_AT
+    KTAV_TEST_OUTPUT_FILE="$scratch/test-ok.log" sh bin/check-ci-budget "$skips" 2> "$scratch/measurement-log"
+  )
+  report
+  expect_writes 2
+}
+
 adr0030_i1_i2_i4_a1_reports_only_the_selected_budget
 adr0030_i2_rejects_missing_duplicate_and_invalid_measurements
 adr0030_a2_issue_api_failure_preserves_the_measurement_log
+adr0081_i3_a1_reports_test_skips_alongside_other_budgets

@@ -1,6 +1,6 @@
 # ADR 0081: Rust テストの skip 件数 0 を予算に追加する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
