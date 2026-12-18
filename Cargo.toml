@@ -9,16 +9,16 @@ description = "Font catalog and project font management"
 clap = { version = "4.6", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sofel-color = { git = "https://github.com/tett23/sofel.git", tag = "v1.0.0-rc5" }
-sofel-font = { git = "https://github.com/tett23/sofel.git", tag = "v1.0.0-rc5" }
-sofel-glyph-render = { git = "https://github.com/tett23/sofel.git", tag = "v1.0.0-rc5" }
-sofel-inflate = { git = "https://github.com/tett23/sofel.git", tag = "v1.0.0-rc5" }
-sofel-outline = { git = "https://github.com/tett23/sofel.git", tag = "v1.0.0-rc5" }
-sofel-png = { git = "https://github.com/tett23/sofel.git", tag = "v1.0.0-rc5" }
-sofel-raster = { git = "https://github.com/tett23/sofel.git", tag = "v1.0.0-rc5" }
-sofel-shape = { git = "https://github.com/tett23/sofel.git", tag = "v1.0.0-rc5" }
-sofel-svg = { git = "https://github.com/tett23/sofel.git", tag = "v1.0.0-rc5" }
-sofel-validate = { git = "https://github.com/tett23/sofel.git", tag = "v1.0.0-rc5" }
+sofel-color = { git = "https://github.com/tett23/sofel.git", rev = "0eea5aab015ed6974aec20f01a591c868075f49c" }
+sofel-font = { git = "https://github.com/tett23/sofel.git", rev = "0eea5aab015ed6974aec20f01a591c868075f49c" }
+sofel-glyph-render = { git = "https://github.com/tett23/sofel.git", rev = "0eea5aab015ed6974aec20f01a591c868075f49c" }
+sofel-inflate = { git = "https://github.com/tett23/sofel.git", rev = "0eea5aab015ed6974aec20f01a591c868075f49c" }
+sofel-outline = { git = "https://github.com/tett23/sofel.git", rev = "0eea5aab015ed6974aec20f01a591c868075f49c" }
+sofel-png = { git = "https://github.com/tett23/sofel.git", rev = "0eea5aab015ed6974aec20f01a591c868075f49c" }
+sofel-raster = { git = "https://github.com/tett23/sofel.git", rev = "0eea5aab015ed6974aec20f01a591c868075f49c" }
+sofel-shape = { git = "https://github.com/tett23/sofel.git", rev = "0eea5aab015ed6974aec20f01a591c868075f49c" }
+sofel-svg = { git = "https://github.com/tett23/sofel.git", rev = "0eea5aab015ed6974aec20f01a591c868075f49c" }
+sofel-validate = { git = "https://github.com/tett23/sofel.git", rev = "0eea5aab015ed6974aec20f01a591c868075f49c" }
 toml = "1.2"
 
 [target.'cfg(not(target_os = "wasi"))'.dependencies]
