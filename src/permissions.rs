@@ -271,14 +271,35 @@ fn project_file(root: &Path, relative: &Path) -> Result<File> {
 }
 
 fn validate_relative(path: &Path) -> Result<()> {
-    let normalized = path
-        .components()
-        .filter_map(|part| match part {
-            Component::Normal(segment) => Some(segment),
-            _ => None,
-        })
-        .collect::<PathBuf>();
-    if normalized.as_os_str().is_empty() || normalized.as_os_str() != path.as_os_str() {
+    let mut parts = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(segment) => parts.push(segment),
+            _ => {
+                return Err(Error::new(
+                    "invalid_project_path",
+                    "Expected a normalized workspace-relative path.",
+                ));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(Error::new(
+            "invalid_project_path",
+            "Expected a normalized workspace-relative path.",
+        ));
+    }
+    let normalized = parts.iter().collect::<PathBuf>();
+    let matches = if let (Some(raw), Some(norm)) = (path.to_str(), normalized.to_str()) {
+        if cfg!(windows) {
+            raw.replace('/', "\\") == norm
+        } else {
+            raw == norm
+        }
+    } else {
+        normalized.as_os_str() == path.as_os_str()
+    };
+    if !matches {
         return Err(Error::new(
             "invalid_project_path",
             "Expected a normalized workspace-relative path.",
@@ -448,7 +469,15 @@ mod store {
             let rel = if verified_rel.as_os_str().is_empty() {
                 PathBuf::from(name)
             } else {
-                verified_rel.join(name)
+                let mut parts: Vec<String> = verified_rel
+                    .components()
+                    .filter_map(|c| match c {
+                        std::path::Component::Normal(s) => s.to_str().map(ToOwned::to_owned),
+                        _ => None,
+                    })
+                    .collect();
+                parts.push(name.to_owned());
+                PathBuf::from(parts.join("/"))
             };
             found.push((rel, text));
         }
@@ -647,7 +676,15 @@ mod store {
             let rel = if verified_rel.as_os_str().is_empty() {
                 PathBuf::from(name)
             } else {
-                verified_rel.join(name)
+                let mut parts: Vec<String> = verified_rel
+                    .components()
+                    .filter_map(|c| match c {
+                        std::path::Component::Normal(s) => s.to_str().map(ToOwned::to_owned),
+                        _ => None,
+                    })
+                    .collect();
+                parts.push(name.to_owned());
+                PathBuf::from(parts.join("/"))
             };
             found.push((rel, text));
         }
