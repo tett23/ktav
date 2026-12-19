@@ -362,6 +362,24 @@ macOS の検索では、Core Text が列挙した通常ファイルの実パス�
 出力側は文書が出力計画に含まれることを確かめ、公開前に同じ許可を照合する。
 [ADR 0022](adr/0022-distinguish-license-confirmation-from-output-restrictions.md)
 
+### 埋め込み OFL 短縮告知文と同梱ライセンス文書
+
+埋め込み `name` テーブルの判定では、`nameID 14` のすべての有効レコードが既知の OFL 1.1 URL に一致し、`nameID 13` のすべての有効レコードが引用符と空白の正規化後に既知の標準 OFL 1.1 短縮告知文（基本形または FAQ 付き形）と完全一致し、かつ `nameID 0` に空でない著作権表示がある場合に限り `OFL-1.1` として確認済みとする。
+この経路で仮想の添付文書 `OFL-{digest}.txt` を組み立てるときは、短縮告知文の代わりに `nameID 0` と組み込みの OFL 1.1 全文を連結する。
+既知の OFL 1.1 URL を欠く場合や、短縮告知文に独自の文面が混ざる場合は `OFL-1.1` と判定しない。
+[ADR 0084](adr/0084-embedded-ofl-short-notice-and-project-license-documents.md)
+
+プロジェクト検査（`ktav license check --project` および `Library::check_project_license`）では、カタログ一致と macOS 同梱フォント解決に該当しない場合、対象フォントと同じディレクトリ直下の同梱ライセンス文書を照合する。
+探索対象はプロジェクト境界内の通常ファイルに限り、親ディレクトリへの遡り、サブディレクトリへの再帰、シンボリックリンク、1 MiB を超えるファイル、および非 UTF-8 ファイルを拒否する。
+汎用名（`LICENSE`、`LICENCE`、`OFL`、`COPYING`、`UFL`）は同一ディレクトリ内の全フォントに適用し、個別対応名（`LICENSE-<KEY>` や `<KEY>-LICENSE` など）は正規化したキーが対象フォントのファイル名またはファミリー名と一致する場合だけ候補に含める。
+本文にフォルダ適用宣言が含まれる場合でも、個別対応名を持つ文書はファイル名一致を優先する。
+[ADR 0084](adr/0084-embedded-ofl-short-notice-and-project-license-documents.md)
+
+候補文書の種別は全文一致（`Ubuntu-font-1.0` を `UFL-1.0` として識別する規則を含む）と `SPDX-License-Identifier:` で特定し、全文と SPDX の矛盾、複数候補文書間の矛盾、埋め込み `Unreadable` や内部矛盾、未知または矛盾する埋め込み SPDX、既知の埋め込み種別との不一致、および必要な著作権表示（文書側または `nameID 0`）の欠落があれば `review` かつ `manual_confirmation_eligible: false` とする。
+`OS/2.fsType` およびコレクション同梱制限は、埋め込み短縮告知文と同梱文書のいずれの結果よりも常に優先する。
+同梱文書で判定が確定したときは、すべての出力形式で `selection_basis` に `project_document`、`evidence_documents` にプロジェクト相対パスと SHA-256 を返し、本文や帰属表示の同梱が必要な `html` と `epub` では同じ実ファイルを `documents` に `required: true` および UTF-8 本文付きで含める。
+[ADR 0084](adr/0084-embedded-ofl-short-notice-and-project-license-documents.md)
+
 ## Rust ライブラリと Aleph
 
 `Library` は、CLI と同じ管理データから検索、コピー、フォントと文書の照合、配布条件の判定を行う。

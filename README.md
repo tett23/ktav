@@ -123,6 +123,8 @@ Commit the permission file so that another checkout can use it with the same fon
 
 A permission applies only to the selected bytes, face, and use. ktav still checks embedding flags and required documents. When project-mode JSON reports `manual_permission_id`, the caller can recheck that same permission before publishing.
 
+In project mode, ktav also verifies standard OFL 1.1 short embedded notices (when paired with a known OFL 1.1 URL and non-empty copyright notice) and matching license documents in the same directory as the font file. When a project license document establishes the license terms, JSON reports `selection_basis: "project_document"` with `evidence_documents` (relative path and SHA-256), and `html` / `epub` bundle checks attach that real file in `documents` with `required: true` and its UTF-8 `text`. Symlinks, parent directories, subdirectories, files larger than 1 MiB, non-UTF-8 files, and conflicting notices are rejected.
+
 ## Compose fonts
 
 On macOS and Linux, `ktav compose recipe.toml --to ./composite` combines static TrueType and CFF fonts from verified editions and saves the required license documents alongside the result.

@@ -1627,7 +1627,7 @@ fn adr0017_i1_i4_reads_google_fonts_families_by_license_directory() {
         BTreeMap::from([
             ("ABeeZee", LicenseKind::Ofl11),
             ("Roboto", LicenseKind::Apache20),
-            ("Ubuntu", LicenseKind::Other),
+            ("Ubuntu", LicenseKind::Ufl10),
         ])
     );
 }

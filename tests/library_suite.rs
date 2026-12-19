@@ -8,6 +8,8 @@ mod adr0078_wasi_offline;
 mod adr0080_virtual_composite_fonts;
 #[path = "library_suite/adr0082_catalog_dir.rs"]
 mod adr0082_catalog_dir;
+#[path = "library_suite/adr0084_ofl_short_and_project_docs.rs"]
+mod adr0084_ofl_short_and_project_docs;
 #[path = "library_suite/aleph_integration.rs"]
 mod aleph_integration;
 #[path = "library_suite/architecture.rs"]

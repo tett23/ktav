@@ -52,6 +52,7 @@ impl Serialize for FontPurpose {
 pub enum FontSelectionBasis {
     MacosSla,
     ManualPermission,
+    ProjectDocument,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

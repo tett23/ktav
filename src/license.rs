@@ -65,6 +65,8 @@ pub struct FontReport {
     pub reason: Option<String>,
     pub references: Vec<Reference>,
     pub documents: Vec<RequiredDocument>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence_documents: Vec<LicenseDocument>,
     pub body_credit_required: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<FontSelection>,
@@ -395,6 +397,7 @@ fn assess(font: &FontInfo, usage: Use, supported: bool) -> FontReport {
         reason: None,
         references: Vec::new(),
         documents: Vec::new(),
+        evidence_documents: Vec::new(),
         body_credit_required: None,
         selection: None,
         selection_basis: None,
@@ -593,6 +596,8 @@ pub(crate) struct OutputDecision {
     pub selection: Option<FontSelection>,
     pub selection_basis: Option<FontSelectionBasis>,
     pub attachment: Option<(PathBuf, Vec<u8>)>,
+    pub attachments: Vec<(PathBuf, Vec<u8>)>,
+    pub evidence_documents: Vec<LicenseDocument>,
     pub manual_confirmation_eligible: bool,
 }
 
@@ -603,6 +608,8 @@ pub(crate) fn set_selections(report: &mut LicenseReport, decisions: Vec<OutputDe
             selection,
             selection_basis,
             attachment,
+            attachments,
+            evidence_documents,
             manual_confirmation_eligible,
         },
     ) in report.fonts.iter_mut().zip(decisions)
@@ -623,11 +630,12 @@ pub(crate) fn set_selections(report: &mut LicenseReport, decisions: Vec<OutputDe
         }
         font.selection = selection;
         font.selection_basis = selection_basis;
+        font.evidence_documents = evidence_documents;
         font.manual_confirmation_eligible = manual_confirmation_eligible;
-        if let Some((path, bytes)) = attachment
-            && let Some(doc) = font.documents.iter_mut().find(|doc| doc.path == path)
-        {
-            doc.text = String::from_utf8(bytes).ok();
+        for (path, bytes) in attachment.into_iter().chain(attachments) {
+            if let Some(doc) = font.documents.iter_mut().find(|doc| doc.path == path) {
+                doc.text = String::from_utf8(bytes).ok();
+            }
         }
     }
     refresh_summary(report);
