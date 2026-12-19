@@ -1,6 +1,6 @@
 # ADR 0083: `ktav help` コマンドによる人間向けと AI 向けの構造化 JSON ヘルプ出力および引数なし起動時の案内
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
