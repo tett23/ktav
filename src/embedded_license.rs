@@ -95,6 +95,10 @@ pub struct EmbeddedLicense {
     pub(crate) reserved_names_known: bool,
     #[serde(skip)]
     pub(crate) multiple_faces: bool,
+    #[serde(skip)]
+    pub(crate) internal_conflict: bool,
+    #[serde(skip)]
+    pub(crate) invalid_spdx: bool,
 }
 
 impl EmbeddedLicense {
@@ -136,13 +140,18 @@ impl EmbeddedLicense {
             return None;
         }
         let text = self.description.iter().find_map(embedded_text)?;
+        let body = if is_ofl_short_notice(text) {
+            include_str!("catalog/ofl-1.1.txt")
+        } else {
+            text
+        };
         let mut statements = Vec::new();
         for statement in self.copyright.iter().filter_map(embedded_text) {
             if !statements.contains(&statement) {
                 statements.push(statement);
             }
         }
-        (!statements.is_empty()).then(|| format!("{}\n\n{text}", statements.join("\n")))
+        (!statements.is_empty()).then(|| format!("{}\n\n{body}", statements.join("\n")))
     }
 
     pub(crate) fn unreadable() -> Self {
@@ -156,6 +165,8 @@ impl EmbeddedLicense {
             os2_version: None,
             reserved_names_known: false,
             multiple_faces: false,
+            internal_conflict: false,
+            invalid_spdx: false,
         }
     }
 
@@ -165,7 +176,12 @@ impl EmbeddedLicense {
         os2_version: Option<u16>,
         multiple_faces: bool,
     ) -> Self {
-        let (status, kind) = assess(&info);
+        let Assessment {
+            status,
+            kind,
+            internal_conflict,
+            invalid_spdx,
+        } = assess_detail(&info);
         let fs_type = match info.fs_type {
             FsType::Missing => EmbeddingFlags::Missing,
             FsType::Unreadable => EmbeddingFlags::Unreadable,
@@ -187,6 +203,8 @@ impl EmbeddedLicense {
             os2_version,
             reserved_names_known,
             multiple_faces,
+            internal_conflict,
+            invalid_spdx,
         }
     }
 }
@@ -213,8 +231,27 @@ fn decoded(record: &NameEntry) -> Option<&str> {
     }
 }
 
+struct Assessment {
+    status: LicenseStatus,
+    kind: Option<LicenseKind>,
+    internal_conflict: bool,
+    invalid_spdx: bool,
+}
+
+#[cfg(test)]
 fn assess(info: &LicenseInfo) -> (LicenseStatus, Option<LicenseKind>) {
+    let result = assess_detail(info);
+    (result.status, result.kind)
+}
+
+fn assess_detail(info: &LicenseInfo) -> Assessment {
     use LicenseStatus::*;
+    let out = |status, kind, internal_conflict, invalid_spdx| Assessment {
+        status,
+        kind,
+        internal_conflict,
+        invalid_spdx,
+    };
     if info.name_table == NameTable::Unreadable
         || info
             .description
@@ -222,12 +259,15 @@ fn assess(info: &LicenseInfo) -> (LicenseStatus, Option<LicenseKind>) {
             .chain(&info.url)
             .any(|record| !matches!(record.text, NameText::Decoded(_)))
     {
-        return (Unreadable, None);
+        return out(Unreadable, None, false, false);
     }
     let raw_descriptions: Vec<&str> = info.description.iter().filter_map(decoded).collect();
     let descriptions: Vec<String> = raw_descriptions.iter().map(|s| normalize(s)).collect();
     let urls: Vec<&str> = info.url.iter().filter_map(decoded).collect();
     let has_url = !urls.is_empty();
+    let urls_conflict = urls
+        .first()
+        .is_some_and(|first| urls.iter().any(|url| !url.eq_ignore_ascii_case(first)));
 
     let mut url_kinds = Vec::new();
     for url in &urls {
@@ -236,7 +276,7 @@ fn assess(info: &LicenseInfo) -> (LicenseStatus, Option<LicenseKind>) {
         }
     }
     let url_kind = match unique_kind(&url_kinds) {
-        UniqueKind::Conflict => return (Unverified, None),
+        UniqueKind::Conflict => return out(Unverified, None, true, false),
         UniqueKind::Single(kind) => Some(kind),
         UniqueKind::None => None,
     };
@@ -245,13 +285,18 @@ fn assess(info: &LicenseInfo) -> (LicenseStatus, Option<LicenseKind>) {
         if let Some(kind) = url_kind
             && url_kinds.len() == urls.len()
         {
-            return (Verified, Some(kind));
+            return out(Verified, Some(kind), urls_conflict, false);
         }
-        return (if has_url { Incomplete } else { Missing }, None);
+        return out(
+            if has_url { Incomplete } else { Missing },
+            None,
+            urls_conflict,
+            false,
+        );
     };
 
     if descriptions.iter().any(|text| text != first) {
-        return (Unverified, None);
+        return out(Unverified, None, true, false);
     }
 
     // Check SPDX-License-Identifier lines across descriptions.
@@ -261,48 +306,89 @@ fn assess(info: &LicenseInfo) -> (LicenseStatus, Option<LicenseKind>) {
                 if let Some(u_kind) = url_kind
                     && u_kind != kind
                 {
-                    (Unverified, None)
+                    out(Unverified, None, true, false)
                 } else {
-                    (Verified, Some(kind))
+                    out(Verified, Some(kind), urls_conflict, false)
                 }
             }
-            None => (Unverified, None),
+            None => out(Unverified, None, urls_conflict, true),
         };
     }
 
+    let has_copyright = info
+        .copyright
+        .iter()
+        .any(|notice| decoded(notice).is_some());
+
     let canonical = normalize(include_str!("catalog/ofl-1.1.txt"));
-    if first == &canonical
-        && info
-            .copyright
-            .iter()
-            .any(|notice| decoded(notice).is_some())
-    {
+    if first == &canonical && has_copyright {
         return if url_kind.is_some_and(|u| u != LicenseKind::Ofl11) {
-            (Unverified, None)
+            out(Unverified, None, true, false)
         } else {
-            (Verified, Some(LicenseKind::Ofl11))
+            out(Verified, Some(LicenseKind::Ofl11), urls_conflict, false)
         };
+    }
+
+    // ADR 0084: Strict matching for known standard OFL 1.1 short notices.
+    if !urls.is_empty()
+        && url_kind == Some(LicenseKind::Ofl11)
+        && url_kinds.len() == urls.len()
+        && has_copyright
+        && is_ofl_short_notice(raw_descriptions[0])
+    {
+        return out(Verified, Some(LicenseKind::Ofl11), urls_conflict, false);
     }
 
     if let Some(kind) = identify_canonical_text(first) {
         return if url_kind.is_some_and(|u| u != kind) {
-            (Unverified, None)
+            out(Unverified, None, true, false)
         } else {
-            (Verified, Some(kind))
+            out(Verified, Some(kind), urls_conflict, false)
         };
     }
 
     if let Some(kind) = kind_from_url(first) {
         return if url_kind.is_some_and(|u| u != kind) {
-            (Unverified, None)
+            out(Unverified, None, true, false)
         } else {
-            (Verified, Some(kind))
+            out(Verified, Some(kind), urls_conflict, false)
         };
     }
 
     let incomplete =
         first.starts_with("http://") || first.starts_with("https://") || first.len() < 350;
-    (if incomplete { Incomplete } else { Unverified }, None)
+    out(
+        if incomplete { Incomplete } else { Unverified },
+        None,
+        urls_conflict,
+        false,
+    )
+}
+
+const OFL_SHORT_NOTICES: &[&str] = &[
+    "This Font Software is licensed under the SIL Open Font License, Version 1.1. This Font Software is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.",
+    "This Font Software is licensed under the SIL Open Font License, Version 1.1. This Font Software is distributed on an 'AS IS' BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.",
+    "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: http://scripts.sil.org/OFL. This Font Software is distributed on an 'AS IS' BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.",
+    "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: http://scripts.sil.org/OFL. This Font Software is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.",
+    "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: https://scripts.sil.org/OFL. This Font Software is distributed on an 'AS IS' BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.",
+    "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: https://scripts.sil.org/OFL. This Font Software is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.",
+];
+
+fn normalize_short_notice(text: &str) -> String {
+    let replaced: String = text
+        .chars()
+        .map(|ch| match ch {
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201c}' | '\u{201d}' => '"',
+            other => other,
+        })
+        .collect();
+    normalize(&replaced)
+}
+
+pub(crate) fn is_ofl_short_notice(text: &str) -> bool {
+    let normalized = normalize_short_notice(text);
+    OFL_SHORT_NOTICES.contains(&normalized.as_str())
 }
 
 enum UniqueKind {
@@ -325,7 +411,7 @@ fn unique_kind(kinds: &[LicenseKind]) -> UniqueKind {
 /// Returns `Some(Some(kind))` when `SPDX-License-Identifier:` lines unambiguously
 /// resolve to one known `LicenseKind`, `Some(None)` when an SPDX line is present
 /// but unknown/conflicting, or `None` when no SPDX line is present.
-fn identify_spdx(text: &str) -> Option<Option<LicenseKind>> {
+pub(crate) fn identify_spdx(text: &str) -> Option<Option<LicenseKind>> {
     let mut found = Vec::new();
     for line in text.lines() {
         let trimmed = line
@@ -351,7 +437,7 @@ fn identify_spdx(text: &str) -> Option<Option<LicenseKind>> {
     }
 }
 
-fn identify_canonical_text(normalized: &str) -> Option<LicenseKind> {
+pub(crate) fn identify_canonical_text(normalized: &str) -> Option<LicenseKind> {
     let candidates: &[(&str, LicenseKind)] = &[
         (include_str!("catalog/licenses/MIT.txt"), LicenseKind::Mit),
         (
@@ -416,7 +502,7 @@ pub(crate) fn kind_from_url(raw: &str) -> Option<LicenseKind> {
     }
 }
 
-fn normalize(text: &str) -> String {
+pub(crate) fn normalize(text: &str) -> String {
     text.trim_start_matches('\u{feff}')
         .lines()
         .map(str::trim)

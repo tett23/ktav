@@ -769,6 +769,8 @@ impl Library {
                 selection,
                 selection_basis,
                 attachment: contents,
+                attachments: Vec::new(),
+                evidence_documents: Vec::new(),
                 manual_confirmation_eligible,
             });
             fonts.push(font);
@@ -847,8 +849,10 @@ impl Library {
                 usage,
                 font,
                 FontSelection::Disabled(reason.to_owned()),
-                false,
                 None,
+                false,
+                Vec::new(),
+                Vec::new(),
             )
         };
         let bytes = match permissions::project_bytes(root, &expected.path) {
@@ -905,6 +909,48 @@ impl Library {
         {
             return Ok(deny(font, reason));
         }
+        match crate::project_license::assess(root, &font, &embedded) {
+            crate::project_license::ProjectDocOutcome::Matched {
+                kind,
+                documents,
+                attachments,
+            } => {
+                font.license_kind = Some(kind);
+                font.license_unconfirmed = false;
+                font.licenses = documents.clone();
+                let metrics = match (embedded.os2_version, embedded.fs_type) {
+                    (Some(version), crate::EmbeddingFlags::Value(flags)) => Some((version, flags)),
+                    _ => None,
+                };
+                let selection = crate::purpose::select(&font, None, metrics, purpose);
+                return Ok(project_report(
+                    format,
+                    usage,
+                    font,
+                    selection,
+                    Some(FontSelectionBasis::ProjectDocument),
+                    false,
+                    documents,
+                    attachments,
+                ));
+            }
+            crate::project_license::ProjectDocOutcome::Rejected {
+                reason,
+                evidence_documents,
+            } => {
+                return Ok(project_report(
+                    format,
+                    usage,
+                    font,
+                    FontSelection::Disabled(reason.to_owned()),
+                    None,
+                    false,
+                    evidence_documents,
+                    Vec::new(),
+                ));
+            }
+            crate::project_license::ProjectDocOutcome::None => {}
+        }
         let selection = crate::purpose::select(&font, Some(&embedded), None, purpose);
         let eligible =
             crate::purpose::manual_confirmation_eligible(&font, &embedded, purpose, &selection);
@@ -914,8 +960,10 @@ impl Library {
             usage,
             source.font,
             selection,
+            None,
             eligible,
-            source.documents.into_iter().next(),
+            Vec::new(),
+            source.documents,
         ))
     }
 
@@ -1099,13 +1147,16 @@ fn project_font(font: &ProjectFont, id: Option<&str>) -> FontInfo {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn project_report(
     format: Format,
     usage: Use,
     font: FontInfo,
     selection: FontSelection,
+    selection_basis: Option<FontSelectionBasis>,
     eligible: bool,
-    attachment: Option<(PathBuf, Vec<u8>)>,
+    evidence_documents: Vec<LicenseDocument>,
+    attachments: Vec<(PathBuf, Vec<u8>)>,
 ) -> LicenseReport {
     let path = font.path.clone();
     let mut report = license::check(format, usage, &[font]);
@@ -1114,8 +1165,10 @@ fn project_report(
         &mut report,
         vec![license::OutputDecision {
             selection: Some(selection),
-            selection_basis: None,
-            attachment,
+            selection_basis,
+            attachment: None,
+            attachments,
+            evidence_documents,
             manual_confirmation_eligible: eligible,
         }],
     );

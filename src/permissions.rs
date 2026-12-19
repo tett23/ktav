@@ -14,6 +14,7 @@ use std::{
 
 const STORE_DIR: &str = ".ktav";
 const STORE_FILE: &str = "font-permissions.json";
+pub(crate) const MAX_LICENSE_DOCUMENT_BYTES: usize = 1_048_576;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -235,6 +236,32 @@ pub(crate) fn project_bytes(root: &Path, relative: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub(crate) fn project_dir_files(
+    root: &Path,
+    relative_dir: &Path,
+    keep: impl Fn(&str) -> bool,
+    max_bytes: usize,
+) -> Result<Vec<(PathBuf, String)>> {
+    if !relative_dir.as_os_str().is_empty() {
+        validate_relative(relative_dir)?;
+    }
+    store::project_dir_files(root, relative_dir, keep, max_bytes)
+}
+
+fn read_utf8_capped(file: File, max_bytes: usize) -> Option<String> {
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 pub(crate) fn font_permissions(root: &Path) -> Result<Vec<Permission>> {
     store::font_permissions(root)
 }
@@ -309,7 +336,7 @@ mod store {
     use std::{
         fs::File,
         io::{self, Write},
-        path::Path,
+        path::{Path, PathBuf},
         sync::atomic::{AtomicU64, Ordering},
     };
 
@@ -362,6 +389,71 @@ mod store {
             "invalid_project_path",
             "Expected a regular file inside the workspace.",
         ))
+    }
+
+    pub(super) fn project_dir_files(
+        root: &Path,
+        relative_dir: &Path,
+        keep: impl Fn(&str) -> bool,
+        max_bytes: usize,
+    ) -> Result<Vec<(PathBuf, String)>> {
+        let dir_path = if relative_dir.as_os_str().is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(relative_dir)
+        };
+        let canonical_dir = match dir_path.canonicalize() {
+            Ok(path) => path,
+            Err(_) => return Ok(Vec::new()),
+        };
+        let Ok(verified_rel) = canonical_dir.strip_prefix(root) else {
+            return Ok(Vec::new());
+        };
+        let mut directory = match open(root, DIRECTORY, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(_) => return Ok(Vec::new()),
+        };
+        for part in verified_rel.iter() {
+            directory = match openat(&directory, part, DIRECTORY, Mode::empty()) {
+                Ok(fd) => fd,
+                Err(_) => return Ok(Vec::new()),
+            };
+        }
+        let entries = match std::fs::read_dir(&canonical_dir) {
+            Ok(entries) => entries,
+            Err(_) => return Ok(Vec::new()),
+        };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if !keep(name) {
+                continue;
+            }
+            let Ok(fd) = openat(&directory, name, REGULAR, Mode::empty()) else {
+                continue;
+            };
+            let canonical_file = match canonical_dir.join(name).canonicalize() {
+                Ok(path) => path,
+                Err(_) => continue,
+            };
+            if canonical_file.strip_prefix(root).is_err() {
+                continue;
+            }
+            let Some(text) = super::read_utf8_capped(File::from(fd), max_bytes) else {
+                continue;
+            };
+            let rel = if verified_rel.as_os_str().is_empty() {
+                PathBuf::from(name)
+            } else {
+                verified_rel.join(name)
+            };
+            found.push((rel, text));
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(found)
     }
 
     fn store_directory(root: &Path, create: bool) -> Result<Option<File>> {
@@ -490,6 +582,77 @@ mod store {
             "invalid_project_path",
             "Expected a regular file inside the workspace.",
         ))
+    }
+
+    pub(super) fn project_dir_files(
+        root: &Path,
+        relative_dir: &Path,
+        keep: impl Fn(&str) -> bool,
+        max_bytes: usize,
+    ) -> Result<Vec<(PathBuf, String)>> {
+        let dir_path = if relative_dir.as_os_str().is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(relative_dir)
+        };
+        let canonical_dir = match dir_path.canonicalize() {
+            Ok(path) => path,
+            Err(_) => return Ok(Vec::new()),
+        };
+        let Ok(verified_rel) = canonical_dir.strip_prefix(root) else {
+            return Ok(Vec::new());
+        };
+        let mut current = PathBuf::from(root);
+        for part in verified_rel.iter() {
+            current.push(part);
+            let Ok(meta) = fs::symlink_metadata(&current) else {
+                return Ok(Vec::new());
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Ok(Vec::new());
+            }
+        }
+        let entries = match fs::read_dir(&current) {
+            Ok(entries) => entries,
+            Err(_) => return Ok(Vec::new()),
+        };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if !keep(name) {
+                continue;
+            }
+            let candidate = current.join(name);
+            let Ok(meta) = fs::symlink_metadata(&candidate) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                continue;
+            }
+            let Ok(canonical_file) = candidate.canonicalize() else {
+                continue;
+            };
+            if canonical_file.strip_prefix(root).is_err() {
+                continue;
+            }
+            let Ok(file) = File::open(&candidate) else {
+                continue;
+            };
+            let Some(text) = super::read_utf8_capped(file, max_bytes) else {
+                continue;
+            };
+            let rel = if verified_rel.as_os_str().is_empty() {
+                PathBuf::from(name)
+            } else {
+                verified_rel.join(name)
+            };
+            found.push((rel, text));
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(found)
     }
 
     fn ensure_store_directory(root: &Path) -> Result<PathBuf> {

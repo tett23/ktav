@@ -120,6 +120,8 @@ impl From<&License> for EmbeddedLicense {
             os2_version: license.os2_version,
             reserved_names_known: license.reserved_names_known,
             multiple_faces: license.multiple_faces,
+            internal_conflict: false,
+            invalid_spdx: false,
         }
     }
 }
