@@ -85,7 +85,7 @@ Adding a license document changes the ID when it changes the set of documents.
 
 Use `ktav local register PATH` to index a font file or directory in place.
 
-Run `ktav help` for the command list and `ktav help local register` for a command's arguments.
+Run `ktav` with no arguments or `ktav help` for the command list, `ktav help local register` for a command's arguments, and `ktav help [<SUBCOMMAND>...] --ai` for machine-readable JSON help. [ADR 0083](docs/adr/0083-cli-help-human-and-ai-json.md)
 Use `--json` for scripts, `--state-dir DIR` to choose a state directory, and `--catalog-dir DIR` to choose the directory that holds the active catalog and its indexes.
 Without `--state-dir`, the state directory is `ktav` under `$HOME/Library/Application Support` on macOS, and under `$XDG_DATA_HOME` (when it is an absolute path) or `$HOME/.local/share` on Linux. When `HOME` is unset or empty, pass `--state-dir`.
 Without `--catalog-dir`, the catalog directory defaults to `<state-dir>/catalog`.

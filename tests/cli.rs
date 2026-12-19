@@ -2925,3 +2925,135 @@ halfwidth-digits = {{ font = "{font_id}" }}
     );
     assert!(!state.join("catalog").exists());
 }
+
+#[test]
+fn adr0083_i1_help_defaults_to_human_and_rejects_conflicting_flags() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("unused");
+
+    let default_help = run(&state, &["help"]);
+    let human_help = run(&state, &["help", "--human"]);
+    assert!(default_help.status.success());
+    assert!(human_help.status.success());
+    assert_eq!(default_help.stdout, human_help.stdout);
+    assert!(default_help.stderr.is_empty());
+    assert!(human_help.stderr.is_empty());
+
+    let conflict = run(&state, &["help", "--human", "--ai"]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(conflict.stdout.is_empty());
+    assert!(!conflict.stderr.is_empty());
+    assert!(!state.exists());
+}
+
+#[test]
+fn adr0083_i2_help_ai_outputs_valid_json_for_root_and_nested_subcommands() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("unused");
+
+    let root_out = run(&state, &["help", "--ai"]);
+    assert!(
+        root_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&root_out.stderr)
+    );
+    assert!(root_out.stderr.is_empty());
+    let root_doc: Value = serde_json::from_slice(&root_out.stdout).unwrap();
+    assert_eq!(root_doc["schema_version"], "1");
+    assert_eq!(root_doc["command"], "ktav");
+    assert_eq!(root_doc["path"], serde_json::json!(["ktav"]));
+    assert!(root_doc["args"].is_array());
+    assert!(root_doc["options"].is_array());
+    assert!(root_doc["examples"].is_array());
+    let root_subs = root_doc["subcommands"].as_array().unwrap();
+    assert_eq!(root_subs.len(), 12);
+    assert!(root_subs.iter().any(|s| s["name"] == "help"));
+
+    let local_out = run(&state, &["help", "local", "--ai"]);
+    assert!(local_out.status.success());
+    let local_doc: Value = serde_json::from_slice(&local_out.stdout).unwrap();
+    assert_eq!(local_doc["schema_version"], "1");
+    assert_eq!(local_doc["path"], serde_json::json!(["ktav", "local"]));
+    assert!(
+        local_doc["subcommands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "register")
+    );
+
+    let register_out = run(&state, &["help", "local", "register", "--ai"]);
+    assert!(register_out.status.success());
+    let register_doc: Value = serde_json::from_slice(&register_out.stdout).unwrap();
+    assert_eq!(register_doc["schema_version"], "1");
+    assert_eq!(register_doc["command"], "register");
+    assert_eq!(
+        register_doc["path"],
+        serde_json::json!(["ktav", "local", "register"])
+    );
+    assert!(!register_doc["args"].as_array().unwrap().is_empty());
+    assert!(!register_doc["examples"].as_array().unwrap().is_empty());
+
+    let batch_inspect_out = run(&state, &["help", "font", "batch", "inspect", "--ai"]);
+    assert!(batch_inspect_out.status.success());
+    let batch_inspect_doc: Value = serde_json::from_slice(&batch_inspect_out.stdout).unwrap();
+    assert_eq!(batch_inspect_doc["schema_version"], "1");
+    assert_eq!(batch_inspect_doc["command"], "inspect");
+    assert_eq!(
+        batch_inspect_doc["path"],
+        serde_json::json!(["ktav", "font", "batch", "inspect"])
+    );
+    assert!(!batch_inspect_doc["args"].as_array().unwrap().is_empty());
+    assert!(!state.exists());
+}
+
+#[test]
+fn adr0083_i3_help_unknown_subcommand_fails_with_nonzero_exit() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("unused");
+
+    for args in [
+        &["help", "unknown", "--ai"][..],
+        &["help", "local", "unknown", "--ai"][..],
+    ] {
+        let output = run(&state, args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+    }
+    assert!(!state.exists());
+}
+
+#[test]
+fn adr0083_i4_no_args_prints_human_help_with_ai_guidance() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("unused");
+
+    let no_args_with_state = run(&state, &[]);
+    assert!(
+        no_args_with_state.status.success(),
+        "{}",
+        String::from_utf8_lossy(&no_args_with_state.stderr)
+    );
+    assert!(no_args_with_state.stderr.is_empty());
+    let stdout = String::from_utf8_lossy(&no_args_with_state.stdout);
+    assert!(stdout.contains("Commands:"), "{stdout}");
+    assert!(stdout.contains("help"), "{stdout}");
+    assert!(stdout.contains("AI Help:"), "{stdout}");
+    assert!(
+        stdout.contains("ktav help [<SUBCOMMAND>...] --ai"),
+        "{stdout}"
+    );
+    assert!(!state.exists());
+
+    let cache_home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("system-font-cache-home");
+    let bare_no_args = Command::new(env!("CARGO_BIN_EXE_ktav"))
+        .env("HOME", &cache_home)
+        .env("XDG_CACHE_HOME", cache_home.join(".cache"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(bare_no_args.status.success());
+    assert!(bare_no_args.stderr.is_empty());
+    assert_eq!(bare_no_args.stdout, no_args_with_state.stdout);
+}

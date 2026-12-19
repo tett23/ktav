@@ -1,5 +1,13 @@
 # ktav の仕様
 
+## CLI のヘルプ
+
+`ktav` を引数なしで起動した場合、`ktav help`、または `ktav help --human` を実行した場合は、ルートの人間向けヘルプ（サブコマンド一覧と末尾の `AI Help:` 節）を標準出力に出して終了コード `0` で終了する。
+`ktav help [<SUBCOMMAND>...] [--human | --ai]` は任意の深さのサブコマンドパスを解決し、フラグ省略時は `--human` として動作し、`--human` と `--ai` の同時指定は終了コード `2` の排他エラーになる。
+`--ai` 指定時は、対象コマンドの `schema_version`（`"1"`）、`command`、`path`、`about`、`usage`、`args`、`options`、`subcommands`、`examples` を含む単一の JSON オブジェクトを標準出力に出し、存在しないサブコマンドパスでは標準出力を空のまま標準エラー出力にエラーを出して終了コード `2` で終了する。
+`ktav help` および引数なし起動は `state_dir` を参照・作成せずに実行する。
+[ADR 0083](adr/0083-cli-help-human-and-ai-json.md)
+
 ## カタログ
 
 `ktav catalog update CATALOG_VERSION` は、指定したカタログ版を取得し、フォントとライセンス文書の SHA-256 を確かめてから切り替える。
