@@ -25,7 +25,13 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(name = "ktav", version, about = "Find and manage project fonts")]
+#[command(
+    name = "ktav",
+    version,
+    about = "Find and manage project fonts",
+    disable_help_subcommand = true,
+    after_help = "AI Help:\n  ktav help [<SUBCOMMAND>...] --ai    Output structured JSON help for AI agents"
+)]
 struct Cli {
     /// Use this directory for the catalog and font index.
     #[arg(long, global = true, value_name = "DIR")]
@@ -34,7 +40,7 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -122,6 +128,8 @@ enum Command {
     /// Inspect, validate, shape, or render a font file.
     #[command(subcommand)]
     Font(FontCommand),
+    /// Show human-readable or AI-structured help for ktav commands
+    Help(help_cmd::HelpArgs),
 }
 
 #[derive(Subcommand)]
@@ -597,8 +605,13 @@ fn parse_search_range(value: &str) -> std::result::Result<Range<usize>, &'static
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let command = match cli.command {
+        None => return help_cmd::run_root_human_help(&mut Cli::command()),
+        Some(Command::Help(args)) => return help_cmd::run_help(&mut Cli::command(), args),
+        Some(command) => command,
+    };
     let jsonl = matches!(
-        cli.command,
+        command,
         Command::Search { jsonl: true, .. }
             | Command::Catalog(CatalogCommand::List { jsonl: true, .. })
     );
@@ -616,7 +629,7 @@ fn main() -> ExitCode {
         fonts,
         project,
         ..
-    }) = &cli.command
+    }) = &command
         && !matches!(font_use, FontUse::Generic)
         && fonts.is_empty()
         && project.is_none()
@@ -629,7 +642,7 @@ fn main() -> ExitCode {
             .exit();
     }
     let json = cli.json;
-    let result = match cli.command {
+    let result = match command {
         Command::Font(command) => execute_font(cli.state_dir, command, json),
         command => execute(cli.state_dir, json, command).map(|()| ExitCode::SUCCESS),
     };
@@ -657,6 +670,7 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
     let library = open_cli_library(&state_dir)?;
 
     match command {
+        Command::Help(_) => unreachable!("help is handled before execute"),
         Command::Search {
             query,
             source,
@@ -1726,4 +1740,277 @@ fn display_license_report(report: &LicenseReport) -> String {
         ));
     }
     lines.join("\n")
+}
+
+mod help_cmd {
+    use std::process::ExitCode;
+
+    use clap::{Arg, ArgAction, Args, Command};
+    use serde::Serialize;
+
+    /// Arguments for `ktav help [<SUBCOMMAND>...] [--human | --ai]`.
+    #[derive(Debug, Args)]
+    pub struct HelpArgs {
+        /// Target subcommand path (e.g. `local register` or `font batch inspect`)
+        #[arg(value_name = "SUBCOMMAND")]
+        pub subcommands: Vec<String>,
+
+        /// Output human-readable help text (default)
+        #[arg(long, conflicts_with = "ai")]
+        pub human: bool,
+
+        /// Output machine-readable JSON for AI agents
+        #[arg(long, conflicts_with = "human")]
+        pub ai: bool,
+    }
+
+    #[derive(Debug, Serialize, PartialEq, Eq)]
+    struct HelpAiDocument {
+        schema_version: &'static str,
+        command: String,
+        path: Vec<String>,
+        about: Option<String>,
+        usage: String,
+        args: Vec<HelpAiArg>,
+        options: Vec<HelpAiOption>,
+        subcommands: Vec<HelpAiSubcommand>,
+        examples: Vec<String>,
+    }
+
+    #[derive(Debug, Serialize, PartialEq, Eq)]
+    struct HelpAiArg {
+        name: String,
+        value_name: Option<String>,
+        required: bool,
+        multiple: bool,
+        help: Option<String>,
+        possible_values: Vec<String>,
+    }
+
+    #[derive(Debug, Serialize, PartialEq, Eq)]
+    struct HelpAiOption {
+        long: Option<String>,
+        short: Option<String>,
+        value_name: Option<String>,
+        required: bool,
+        takes_value: bool,
+        help: Option<String>,
+        possible_values: Vec<String>,
+        env: Option<String>,
+    }
+
+    #[derive(Debug, Serialize, PartialEq, Eq)]
+    struct HelpAiSubcommand {
+        name: String,
+        about: Option<String>,
+    }
+
+    /// Prints root human-readable help when `ktav` is invoked with no subcommand.
+    pub fn run_root_human_help(root: &mut Command) -> ExitCode {
+        run_help(
+            root,
+            HelpArgs {
+                subcommands: Vec::new(),
+                human: true,
+                ai: false,
+            },
+        )
+    }
+
+    /// Executes `ktav help [<SUBCOMMAND>...] [--human | --ai]`.
+    pub fn run_help(root: &mut Command, args: HelpArgs) -> ExitCode {
+        root.build();
+
+        let mut path = vec![root.get_name().to_string()];
+        let mut current = root;
+
+        for segment in &args.subcommands {
+            if let Some(next) = current.find_subcommand_mut(segment) {
+                path.push(next.get_name().to_string());
+                current = next;
+            } else {
+                let attempted = path
+                    .iter()
+                    .chain(std::iter::once(segment))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                eprintln!("ktav: error: unknown subcommand '{segment}' in `{attempted}`");
+                return ExitCode::from(2);
+            }
+        }
+
+        if args.ai {
+            let doc = build_ai_document(current, path);
+            match serde_json::to_string_pretty(&doc) {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("ktav: error: failed to serialize help JSON: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        } else {
+            let mut out = current.render_help().to_string();
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            print!("{out}");
+            ExitCode::SUCCESS
+        }
+    }
+
+    fn build_ai_document(cmd: &mut Command, path: Vec<String>) -> HelpAiDocument {
+        let raw_usage = cmd.render_usage().to_string();
+        let usage = raw_usage
+            .strip_prefix("Usage:")
+            .unwrap_or(&raw_usage)
+            .trim()
+            .to_string();
+
+        let args = cmd.get_positionals().map(build_ai_arg).collect();
+        let options = cmd
+            .get_arguments()
+            .filter(|arg| !arg.is_positional() && !arg.is_hide_set())
+            .map(build_ai_option)
+            .collect();
+        let subcommands = cmd
+            .get_subcommands()
+            .filter(|sub| !sub.is_hide_set())
+            .map(|sub| HelpAiSubcommand {
+                name: sub.get_name().to_string(),
+                about: sub.get_about().map(ToString::to_string),
+            })
+            .collect();
+        let examples = examples_for_path(&path)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+
+        HelpAiDocument {
+            schema_version: "1",
+            command: cmd.get_name().to_string(),
+            path,
+            about: cmd.get_about().map(ToString::to_string),
+            usage,
+            args,
+            options,
+            subcommands,
+            examples,
+        }
+    }
+
+    fn build_ai_arg(arg: &Arg) -> HelpAiArg {
+        let multiple = arg.get_num_args().is_some_and(|r| r.max_values() > 1)
+            || matches!(arg.get_action(), ArgAction::Append);
+        HelpAiArg {
+            name: arg.get_id().as_str().to_string(),
+            value_name: first_value_name(arg),
+            required: arg.is_required_set(),
+            multiple,
+            help: arg.get_help().map(ToString::to_string),
+            possible_values: possible_values(arg),
+        }
+    }
+
+    fn build_ai_option(arg: &Arg) -> HelpAiOption {
+        HelpAiOption {
+            long: arg.get_long().map(str::to_string),
+            short: arg.get_short().map(|c| c.to_string()),
+            value_name: first_value_name(arg),
+            required: arg.is_required_set(),
+            takes_value: arg.get_action().takes_values(),
+            help: arg.get_help().map(ToString::to_string),
+            possible_values: possible_values(arg),
+            env: None,
+        }
+    }
+
+    fn first_value_name(arg: &Arg) -> Option<String> {
+        arg.get_value_names()
+            .and_then(|names| names.first().map(|s| s.as_str().to_string()))
+    }
+
+    fn possible_values(arg: &Arg) -> Vec<String> {
+        arg.get_possible_values()
+            .into_iter()
+            .filter(|pv| !pv.is_hide_set())
+            .map(|pv| pv.get_name().to_string())
+            .collect()
+    }
+
+    fn examples_for_path(path: &[String]) -> Vec<&'static str> {
+        let key = path.join(" ");
+        match key.as_str() {
+            "ktav" => vec![
+                "ktav search",
+                "ktav local register path/to/font.ttf",
+                "ktav help local register --ai",
+            ],
+            "ktav help" => vec![
+                "ktav help",
+                "ktav help --ai",
+                "ktav help local register --ai",
+            ],
+            "ktav search" => vec![
+                "ktav search \"serif\"",
+                "ktav search --source catalog --json",
+            ],
+            "ktav show" => vec!["ktav show <FONT_ID>"],
+            "ktav copy" => vec!["ktav copy <FONT_ID> --to fonts/"],
+            "ktav import" => vec!["ktav import path/to/font.ttf --license path/to/LICENSE.txt"],
+            "ktav fetch" => vec!["ktav fetch <FONT_ID>"],
+            "ktav cache" => vec!["ktav cache clear"],
+            "ktav cache clear" => vec!["ktav cache clear"],
+            "ktav local" => vec!["ktav local register path/to/font.ttf", "ktav local list"],
+            "ktav local register" => vec!["ktav local register path/to/font.ttf"],
+            "ktav local list" => vec!["ktav local list"],
+            "ktav local rescan" => vec!["ktav local rescan"],
+            "ktav local unregister" => vec!["ktav local unregister <REGISTRATION_ID>"],
+            "ktav local set-license" => {
+                vec!["ktav local set-license <FONT_ID> path/to/LICENSE.txt"]
+            }
+            "ktav local set-source-url" => {
+                vec!["ktav local set-source-url <FONT_ID> https://example.com/font"]
+            }
+            "ktav local unset-source-url" => vec!["ktav local unset-source-url <FONT_ID>"],
+            "ktav catalog" => vec!["ktav catalog update 1", "ktav catalog list 1"],
+            "ktav catalog index" => vec!["ktav catalog index"],
+            "ktav catalog build" => vec!["ktav catalog build catalog.toml --to catalog.zip"],
+            "ktav catalog list" => vec!["ktav catalog list 1"],
+            "ktav catalog sync" => vec!["ktav catalog sync --all --version 1 --to catalog.zip"],
+            "ktav catalog update" => vec!["ktav catalog update 1"],
+            "ktav license" => vec!["ktav license check --format pdf --font-use embedded <FONT_ID>"],
+            "ktav license check" => {
+                vec!["ktav license check --format pdf --font-use embedded <FONT_ID>"]
+            }
+            "ktav license permission" => vec!["ktav license permission list --project ."],
+            "ktav license permission add" => vec![
+                "ktav license permission add --project . --font-path fonts/font.ttf --face 0 --sha256 <SHA256> --purpose pdf-subset --basis \"confirmed\"",
+            ],
+            "ktav license permission list" => vec!["ktav license permission list --project ."],
+            "ktav license permission revoke" => {
+                vec!["ktav license permission revoke --project . --id <PERMISSION_ID>"]
+            }
+            "ktav compose" => vec!["ktav compose recipe.toml --to out/"],
+            "ktav font" => vec![
+                "ktav font inspect path/to/font.ttf",
+                "ktav font validate path/to/font.ttf",
+            ],
+            "ktav font build" => vec!["ktav font build manifest.toml --to out/"],
+            "ktav font edit" => vec!["ktav font edit manifest.toml --to out/"],
+            "ktav font batch" => vec!["ktav font batch inspect <FONT_ID>"],
+            "ktav font batch inspect" => vec!["ktav font batch inspect <FONT_ID>"],
+            "ktav font batch apply" => vec!["ktav font batch apply <FONT_ID> edits.json --to out/"],
+            "ktav font inspect" => vec!["ktav font inspect --file path/to/font.ttf"],
+            "ktav font validate" => vec!["ktav font validate --file path/to/font.ttf"],
+            "ktav font shape" => vec!["ktav font shape --file path/to/font.ttf --text \"Hello\""],
+            "ktav font render" => vec![
+                "ktav font render --file path/to/font.ttf --ppem 64 --text \"Hello\" --output out.png",
+            ],
+            _ => Vec::new(),
+        }
+    }
 }
