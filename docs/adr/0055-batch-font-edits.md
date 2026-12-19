@@ -1,6 +1,6 @@
 # ADR 0055: 手動と Emet の変更列で字形とカーニングを一括編集する
 
-Status: superseded-pending [{"part":"Aleph の受けいれ確認に使う CLI","by":["docs/adr/0061-expose-font-batches-to-cli-clients.md"],"kind":"supplement"}]
+Status: superseded [{"part":"Aleph の受けいれ確認に使う CLI","by":["docs/adr/0061-expose-font-batches-to-cli-clients.md"],"kind":"supplement"}]
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0061: CLI からフォントの閲覧と変更列の適用を行う
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
