@@ -27,6 +27,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     name = "ktav",
+    bin_name = "ktav",
     version,
     about = "Find and manage project fonts",
     disable_help_subcommand = true,
