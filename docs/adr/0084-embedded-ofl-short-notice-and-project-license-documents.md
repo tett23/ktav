@@ -1,6 +1,6 @@
 # ADR 0084: 埋め込み OFL 短縮告知文の判定とプロジェクト同梱ライセンス文書の安全な照合を導入する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
