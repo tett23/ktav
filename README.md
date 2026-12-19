@@ -86,8 +86,12 @@ Adding a license document changes the ID when it changes the set of documents.
 Use `ktav local register PATH` to index a font file or directory in place.
 
 Run `ktav help` for the command list and `ktav help local register` for a command's arguments.
-Use `--json` for scripts and `--state-dir DIR` to choose a library directory.
-Without `--state-dir`, the library directory is `ktav` under `$HOME/Library/Application Support` on macOS, and under `$XDG_DATA_HOME` (when it is an absolute path) or `$HOME/.local/share` on Linux. When `HOME` is unset or empty, pass `--state-dir`.
+Use `--json` for scripts, `--state-dir DIR` to choose a state directory, and `--catalog-dir DIR` to choose the directory that holds the active catalog and its indexes.
+Without `--state-dir`, the state directory is `ktav` under `$HOME/Library/Application Support` on macOS, and under `$XDG_DATA_HOME` (when it is an absolute path) or `$HOME/.local/share` on Linux. When `HOME` is unset or empty, pass `--state-dir`.
+Without `--catalog-dir`, the catalog directory defaults to `<state-dir>/catalog`.
+When you pass `--catalog-dir DIR`, ktav reads and writes `current.zip`, `search-index.v2`, and `verified-index.v2` directly inside `DIR` without appending `/catalog`, while keeping `local/` and `cache/` under `--state-dir`.
+`--catalog-dir` rejects empty strings and existing non-directories with `invalid_catalog`.
+There is no `KTAV_CATALOG_DIR` environment variable.
 ktav exits with code 0 on success, 1 when an operation fails, 2 for invalid arguments, and 3 when `ktav font validate` finds an error in a font.
 
 ### WASI
@@ -99,7 +103,7 @@ Download a catalog ZIP and its SHA-256 file from [GitHub Releases](https://githu
 wasmtime run --dir . ktav.wasm --state-dir state search --source catalog
 ```
 
-Wasmtime's `--dir .` grants the CLI access to the current directory. The CLI uses `--state-dir state` to locate the catalog within it.
+Wasmtime's `--dir .` grants the CLI access to the current directory. The CLI uses `--state-dir state` to locate the catalog within it, or you can pass `--catalog-dir DIR` to point directly at a directory containing `current.zip`.
 Use a native build to download catalogs, find system fonts, compose fonts, or check and manage individual workspace permissions.
 
 ## Record a project font permission

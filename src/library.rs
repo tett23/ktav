@@ -34,6 +34,7 @@ pub fn default_system_font_index() -> Option<PathBuf> {
 
 pub struct Library {
     state_dir: PathBuf,
+    catalog_dir: PathBuf,
     system_font_index: Option<PathBuf>,
     refresh_system_font_index: bool,
     local: LocalStore,
@@ -110,11 +111,23 @@ impl Library {
     pub fn open(state_dir: &Path) -> Result<Self> {
         Ok(Self {
             state_dir: state_dir.to_path_buf(),
+            catalog_dir: state_dir.join("catalog"),
             system_font_index: None,
             refresh_system_font_index: false,
             local: LocalStore::open(state_dir)?,
             imports: Imports::open(state_dir)?,
         })
+    }
+
+    /// Overrides the directory holding `current.zip` and its sidecar indexes.
+    pub fn with_catalog_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.catalog_dir = dir.into();
+        self
+    }
+
+    /// Returns the directory holding the active catalog and its sidecar indexes.
+    pub fn catalog_dir(&self) -> &Path {
+        &self.catalog_dir
     }
 
     /// Opts into a system font index for searches and ID lookups.
@@ -240,7 +253,7 @@ impl Library {
         if matches!(origin, None | Some(Origin::Catalog)) {
             let used_index = if purpose == FontPurpose::Project
                 && !license_text
-                && let Some(mut index) = crate::catalog::SearchIndex::open(&self.state_dir)
+                && let Some(mut index) = crate::catalog::SearchIndex::open_dir(&self.catalog_dir)
             {
                 let consumed = index.visit(query, range.clone(), |font| {
                     emit(FontSearchEntry::new(font, None, Vec::new()))
@@ -252,9 +265,9 @@ impl Library {
                 false
             };
             if !used_index {
-                let current = Catalog::open(&self.state_dir)?;
+                let current = Catalog::open_dir(&self.catalog_dir)?;
                 if purpose == FontPurpose::Project && !license_text {
-                    let _ = current.rebuild_search_index(&self.state_dir);
+                    let _ = current.rebuild_search_index(&self.catalog_dir);
                 }
                 for font in current.fonts().iter().filter(|font| filter.matches(font)) {
                     if take_search_match(&mut range) {
@@ -281,7 +294,7 @@ impl Library {
                 if take_search_match(&mut range) {
                     let current = match &mut catalog {
                         Some(current) => current,
-                        None => catalog.insert(Catalog::open(&self.state_dir)?),
+                        None => catalog.insert(Catalog::open_dir(&self.catalog_dir)?),
                     };
                     let font = verified_license(&font, current.fonts()).unwrap_or(font);
                     emit(search_entry(current, font, Vec::new(), purpose))?;
@@ -352,7 +365,7 @@ impl Library {
     ) -> Result<(crate::probe::Target, Option<PathBuf>)> {
         let font = self.font(id)?;
         let bytes = if font.origin == Origin::Catalog {
-            let catalog = Catalog::open(&self.state_dir)?;
+            let catalog = Catalog::open_dir(&self.catalog_dir)?;
             edition_bytes(&catalog, &font)?
         } else {
             checked_file(&font)?
@@ -389,7 +402,7 @@ impl Library {
                 ));
             }
         }
-        let catalog = Catalog::open(&self.state_dir)?;
+        let catalog = Catalog::open_dir(&self.catalog_dir)?;
         if let Some(font) = catalog.fonts().iter().find(|font| font.id == id) {
             return Ok(font.clone());
         }
@@ -403,7 +416,7 @@ impl Library {
         if id.starts_with("local-") {
             return self.local.copy(id, destination);
         }
-        let catalog = Catalog::open(&self.state_dir)?;
+        let catalog = Catalog::open_dir(&self.catalog_dir)?;
         let Some(font) = catalog.fonts().iter().find(|font| font.id == id) else {
             return self.local.copy(id, destination);
         };
@@ -411,7 +424,7 @@ impl Library {
     }
 
     pub fn fetch(&self, id: &str) -> Result<FetchResult> {
-        let catalog = Catalog::open(&self.state_dir)?;
+        let catalog = Catalog::open_dir(&self.catalog_dir)?;
         let font = catalog
             .fonts()
             .iter()
@@ -537,7 +550,7 @@ impl Library {
         id: &str,
         apply: impl FnOnce(&Source<'_>) -> Result<T>,
     ) -> Result<T> {
-        let catalog = Catalog::open(&self.state_dir)?;
+        let catalog = Catalog::open_dir(&self.catalog_dir)?;
         let owned = self.composition_source(&catalog, id).map_err(|error| {
             if matches!(
                 error.code.as_str(),
@@ -573,7 +586,7 @@ impl Library {
         apply: impl FnOnce(ManagedComposition<'_>) -> Result<T>,
     ) -> Result<T> {
         recipe.validate()?;
-        let catalog = Catalog::open(&self.state_dir)?;
+        let catalog = Catalog::open_dir(&self.catalog_dir)?;
         let owned = recipe
             .font_ids()
             .into_iter()
@@ -668,7 +681,7 @@ impl Library {
     }
 
     pub fn resolve(&self, font: &Path, face: Option<u32>, documents: &[PathBuf]) -> Result<Match> {
-        let catalog = Catalog::open(&self.state_dir)?;
+        let catalog = Catalog::open_dir(&self.catalog_dir)?;
         let mut candidates = catalog.fonts().to_vec();
         candidates.extend(self.imports.fonts()?);
         resolve(font, face, documents, &candidates)
@@ -705,7 +718,7 @@ impl Library {
             (Format::Epub, Use::Bundled) => Some(FontPurpose::EpubBundle),
             _ => None,
         };
-        let catalog = Catalog::open(&self.state_dir)?;
+        let catalog = Catalog::open_dir(&self.catalog_dir)?;
         let mut fonts = Vec::with_capacity(ids.len());
         let mut decisions = Vec::with_capacity(ids.len());
         for id in ids {
@@ -931,7 +944,7 @@ impl Library {
                 Err(error) => return Err(error),
             }
         }
-        let catalog = Catalog::open(&self.state_dir)?;
+        let catalog = Catalog::open_dir(&self.catalog_dir)?;
         let mut candidates = catalog
             .fonts()
             .iter()
@@ -956,7 +969,7 @@ impl Library {
         expected_face: u32,
         purpose: FontPurpose,
     ) -> Result<PreparedFont> {
-        let catalog = Catalog::open(&self.state_dir)?;
+        let catalog = Catalog::open_dir(&self.catalog_dir)?;
         let font = self
             .font(id)
             .map_err(|error| output_lookup_error(id, error))?;

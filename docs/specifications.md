@@ -365,6 +365,25 @@ CLI は `--state-dir` で同じ管理データの場所を指定できる。
 `Library::check_project_license`、`Library::add_project_permission` と `permissions` モジュールは、CLI と同じプロジェクトの個別許可を扱う。
 [ADR 0003](adr/0003-cli-commands.md)、[ADR 0008](adr/0008-aleph-font-integration.md)
 
+CLI のグローバルオプション `--catalog-dir DIR` は、使用中のカタログとその索引を置くディレクトリを直接指定する。
+`--catalog-dir` を省いたときの配置先は `<state-dir>/catalog` である。
+`--catalog-dir DIR` を指定したとき、`ktav` は末尾に `/catalog` を足さず、`DIR` の直下の `current.zip`、`search-index.v2`、`verified-index.v2` だけを読み書きし、`<state-dir>/catalog` を作成も更新もしない。
+一方、`local/`、`local/fonts/`、`cache/fonts/`、`cache/fonts.lock`、`cache/catalog-index/` は常に `--state-dir` 配下に残し、`ktav cache clear` は `DIR` 配下のファイルを削除しない。
+ディレクトリ指定用の環境変数 `KTAV_CATALOG_DIR` は設けない。
+[ADR 0082](adr/0082-separate-catalog-dir-from-state-dir.md)
+
+Rust API は既存の `state_dir` を受け取るシグネチャを維持したまま、`catalog_dir` を指定する関数とメソッドを提供する。
+`Library::open(state_dir)` は `catalog_dir` を `state_dir.join("catalog")` に初期化し、`Library::with_catalog_dir` で上書きでき、`Library::catalog_dir` で参照できる。
+`catalog` モジュールでは `Catalog::open_dir`、`Catalog::build_search_index_in`、`catalog::update_dir`、`catalog::install_dir` が `catalog_dir` を直接受け取り、既存の `Catalog::open`、`Catalog::build_search_index`、`catalog::update`、`catalog::install` は `&state_dir.join("catalog")` を渡してこれらへ委譲する。
+[ADR 0082](adr/0082-separate-catalog-dir-from-state-dir.md)
+
+`catalog_dir` のパス検証とサイドカー索引の読み取りには、次の規則を適用する。
+空文字列の `--catalog-dir ""` と空パス、および存在する通常ファイルやリンク切れシンボリックリンクは、`invalid_catalog` エラーで拒否する。
+有効なディレクトリへのシンボリックリンクは許可する。
+`catalog_dir` が存在しない場合、読み取り操作はディレクトリを作成せずに空カタログまたはキャッシュなしとして扱い、`catalog_dir` が読み取り専用であっても有効な `current.zip` があれば索引書き込み失敗を無視して `search`、`show`、`fetch`、`copy`、`compose`、`license check` を成功させる。
+`verified-index.v2` と `search-index.v2` の読み取り時は `fs::symlink_metadata` で通常ファイルであることを確かめ、シンボリックリンクであれば読まずに無視して `current.zip` 本体の検証や再構築へフォールバックする。
+[ADR 0082](adr/0082-separate-catalog-dir-from-state-dir.md)
+
 出力側は `Library::check_licenses_for` で出力の用途を確かめ、選んだ項目の ID、SHA-256、フェイス番号を保持する。
 `Library::search_details_for` と `Library::check_licenses_for` は、macOS の使用許諾契約を根拠にする結果も返す。
 `Library::prepare_output_font` は、出力直前にその版を読み直し、SHA-256 とフェイス番号が選択時の値と一致することを確認する。

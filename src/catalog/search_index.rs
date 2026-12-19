@@ -106,8 +106,8 @@ pub(crate) struct SearchIndex {
     data_offset: u64,
 }
 
-fn index_path(state: &Path) -> PathBuf {
-    state.join("catalog/search-index.v2")
+fn index_path(catalog_dir: &Path) -> PathBuf {
+    catalog_dir.join("search-index.v2")
 }
 
 fn read_u32_le(reader: &mut impl Read) -> Option<u32> {
@@ -123,9 +123,17 @@ fn read_u64_le(reader: &mut impl Read) -> Option<u64> {
 }
 
 impl SearchIndex {
-    pub(crate) fn open(state: &Path) -> Option<Self> {
-        let fingerprint = Fingerprint::from(File::open(active_path(state)).ok()?.metadata().ok()?);
-        let file = File::open(index_path(state)).ok()?;
+    pub(crate) fn open_dir(catalog_dir: &Path) -> Option<Self> {
+        if catalog_dir.as_os_str().is_empty() || !fs::metadata(catalog_dir).ok()?.is_dir() {
+            return None;
+        }
+        let fingerprint =
+            Fingerprint::from(File::open(active_path(catalog_dir)).ok()?.metadata().ok()?);
+        let path = index_path(catalog_dir);
+        if !fs::symlink_metadata(&path).ok()?.file_type().is_file() {
+            return None;
+        }
+        let file = File::open(&path).ok()?;
         let file_length = file.metadata().ok()?.len();
         if file_length < HEADER_PREFIX_BYTES as u64 {
             return None;
@@ -233,8 +241,8 @@ impl SearchIndex {
     }
 }
 
-pub(super) fn build(state: &Path) -> Result<usize> {
-    let input = File::open(active_path(state))?;
+pub(super) fn build(catalog_dir: &Path) -> Result<usize> {
+    let input = File::open(active_path(catalog_dir))?;
     let fingerprint = Fingerprint::from(input.metadata()?);
     let catalog = Catalog::from_file(input.try_clone()?)?;
     if Fingerprint::from(input.metadata()?) != fingerprint {
@@ -242,22 +250,22 @@ pub(super) fn build(state: &Path) -> Result<usize> {
             "The catalog changed while building its search index",
         ));
     }
-    write_index(state, fingerprint, catalog.fonts())
+    write_index(catalog_dir, fingerprint, catalog.fonts())
 }
 
 #[cfg_attr(target_os = "wasi", allow(dead_code))]
-pub(super) fn refresh(state: &Path, installed: &File, fonts: &[FontInfo]) -> Result<usize> {
-    write_index(state, installed.metadata()?.into(), fonts)
+pub(super) fn refresh(catalog_dir: &Path, installed: &File, fonts: &[FontInfo]) -> Result<usize> {
+    write_index(catalog_dir, installed.metadata()?.into(), fonts)
 }
 
 pub(super) fn write_index(
-    state: &Path,
+    catalog_dir: &Path,
     fingerprint: Fingerprint,
     fonts: &[FontInfo],
 ) -> Result<usize> {
-    let path = index_path(state);
-    fs::create_dir_all(state.join("catalog"))?;
-    let mut staged = NamedTempFile::new_in(state.join("catalog"))?;
+    let path = index_path(catalog_dir);
+    fs::create_dir_all(catalog_dir)?;
+    let mut staged = NamedTempFile::new_in(catalog_dir)?;
     let mut payload = Vec::new();
     let mut header = Vec::with_capacity(HEADER_PREFIX_BYTES + fonts.len() * 32);
     header.extend_from_slice(&MAGIC);
@@ -369,7 +377,6 @@ mod tests {
     #[test]
     fn adr0074_i3_search_index_rejects_corrupt_binary_headers_and_rows() {
         let dir = crate::tempfile::tempdir().unwrap();
-        fs::create_dir_all(dir.path().join("catalog")).unwrap();
         fs::write(active_path(dir.path()), b"zip-placeholder").unwrap();
         let fp = Fingerprint::from(fs::metadata(active_path(dir.path())).unwrap());
         let font = FontInfo {
@@ -400,26 +407,26 @@ mod tests {
         let mut bad_rows = valid.clone();
         bad_rows[52..60].copy_from_slice(&u64::MAX.to_le_bytes());
         fs::write(&path, &bad_rows).unwrap();
-        assert!(SearchIndex::open(dir.path()).is_none());
+        assert!(SearchIndex::open_dir(dir.path()).is_none());
 
         // Invalid UTF-8 in row name (after 60-byte prefix + 4-byte name_len)
         let mut bad_utf8_name = valid.clone();
         bad_utf8_name[64] = 0xff;
         fs::write(&path, &bad_utf8_name).unwrap();
-        assert!(SearchIndex::open(dir.path()).is_none());
+        assert!(SearchIndex::open_dir(dir.path()).is_none());
 
         // Trailing extra byte
         let mut trailing = valid.clone();
         trailing.push(0);
         fs::write(&path, &trailing).unwrap();
-        assert!(SearchIndex::open(dir.path()).is_none());
+        assert!(SearchIndex::open_dir(dir.path()).is_none());
 
         // Corrupt row payload UTF-8 -> open succeeds, visit returns Err without panic
         let mut bad_row_payload = valid.clone();
         let last = bad_row_payload.len() - 1;
         bad_row_payload[last - 3] = 0xff;
         fs::write(&path, &bad_row_payload).unwrap();
-        if let Some(mut opened) = SearchIndex::open(dir.path()) {
+        if let Some(mut opened) = SearchIndex::open_dir(dir.path()) {
             assert!(opened.visit(None, 0..10, |_| Ok(())).is_err());
         }
     }

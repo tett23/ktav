@@ -2680,3 +2680,248 @@ halfwidth-digits = {{ font = "{nd_id}" }}
     let stdout = String::from_utf8_lossy(&inspected_text.stdout);
     assert!(stdout.contains("composite_kind: virtual"), "{stdout}");
 }
+
+#[test]
+fn adr0082_a1_a2_cli_separate_state_and_catalog_dir() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let state_default = temp.path().join("state-default");
+    let catalog_dir = temp.path().join("shared-catalog");
+    let cache_home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("system-font-cache-home");
+    let run_with_catalog = |state_dir: &Path, cat_dir: &Path, arguments: &[&str]| -> Output {
+        Command::new(env!("CARGO_BIN_EXE_ktav"))
+            .env("HOME", &cache_home)
+            .env("XDG_CACHE_HOME", cache_home.join(".cache"))
+            .arg("--state-dir")
+            .arg(state_dir)
+            .arg("--catalog-dir")
+            .arg(cat_dir)
+            .args(arguments)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let json_with_catalog = |state_dir: &Path, cat_dir: &Path, arguments: &[&str]| -> Value {
+        let output = run_with_catalog(state_dir, cat_dir, &[&["--json"], arguments].concat());
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    // Build a snapshot fixture ZIP.
+    let font_bytes = include_bytes!("fixtures/adr0047/edit.ttf");
+    let license_bytes = b"Copyright Test Authors. MIT License fixture.\n";
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in [
+        ("Alpha.ttf", font_bytes.as_slice()),
+        ("LICENSE.txt", license_bytes.as_slice()),
+    ] {
+        zip.start_file(name, FileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    let archive = zip.finish().unwrap().into_inner();
+    let file = |path: &str| InputFile {
+        archive: "fixture".into(),
+        path: path.into(),
+    };
+    let inputs = Inputs {
+        version: "1".into(),
+        archives: BTreeMap::from([(
+            "fixture".into(),
+            InputArchive {
+                source: "Fixture Press".into(),
+                release: "v1".into(),
+                url: "https://example.invalid/fixture.zip".into(),
+                sha256: sha256(&archive),
+                format: ArchiveFormat::Zip,
+            },
+        )]),
+        fonts: vec![InputFont {
+            file: file("Alpha.ttf"),
+            license_kind: LicenseKind::Mit,
+            documents: vec![InputDocument {
+                file: file("LICENSE.txt"),
+                role: DocumentRole::License,
+            }],
+        }],
+    };
+    let snapshot = build_with(&inputs, &temp.path().join("snapshot.zip"), |_| {
+        Ok(archive.clone())
+    })
+    .unwrap();
+
+    // A2: Omitting --catalog-dir still uses <state-dir>/catalog.
+    let selected_default = json(
+        &state_default,
+        &[
+            "catalog",
+            "update",
+            "1",
+            "--from",
+            snapshot.path.to_str().unwrap(),
+            "--sha256",
+            &snapshot.sha256,
+        ],
+    );
+    assert_eq!(selected_default, "1");
+    assert!(state_default.join("catalog/current.zip").is_file());
+    let default_search = json(&state_default, &["search", "--source", "catalog"]);
+    assert_eq!(default_search.as_array().unwrap().len(), 1);
+
+    // I4: CLI rejects empty --catalog-dir and regular file --catalog-dir with invalid_catalog.
+    let empty_err = run_with_catalog(
+        &state,
+        Path::new(""),
+        &["--json", "search", "--source", "catalog"],
+    );
+    assert!(!empty_err.status.success());
+    let empty_json: Value = serde_json::from_slice(&empty_err.stderr).unwrap();
+    assert_eq!(empty_json["code"], "invalid_catalog");
+    let regular_file = temp.path().join("regular-file");
+    fs::write(&regular_file, b"untouched").unwrap();
+    let file_err = run_with_catalog(
+        &state,
+        &regular_file,
+        &["--json", "search", "--source", "catalog"],
+    );
+    assert!(!file_err.status.success());
+    let file_json: Value = serde_json::from_slice(&file_err.stderr).unwrap();
+    assert_eq!(file_json["code"], "invalid_catalog");
+    assert_eq!(fs::read(&regular_file).unwrap(), b"untouched");
+
+    // I5: Missing catalog_dir returns 0 results without creating the directory.
+    let missing_dir = temp.path().join("missing");
+    let missing_search =
+        json_with_catalog(&state, &missing_dir, &["search", "--source", "catalog"]);
+    assert!(missing_search.as_array().unwrap().is_empty());
+    assert!(!missing_dir.exists());
+
+    // A1: catalog update --from into separate --catalog-dir does not create <state>/catalog.
+    let selected = json_with_catalog(
+        &state,
+        &catalog_dir,
+        &[
+            "catalog",
+            "update",
+            "1",
+            "--from",
+            snapshot.path.to_str().unwrap(),
+            "--sha256",
+            &snapshot.sha256,
+        ],
+    );
+    assert_eq!(selected, "1");
+    assert!(catalog_dir.join("current.zip").is_file());
+    assert!(catalog_dir.join("search-index.v2").is_file());
+    assert!(catalog_dir.join("verified-index.v2").is_file());
+    assert!(!state.join("catalog").exists());
+
+    // Import a local font into state_dir and confirm search (all sources) merges both.
+    let local_font = write_font(temp.path(), "local-extra.ttf", "Local Extra");
+    let imported = json_with_catalog(
+        &state,
+        &catalog_dir,
+        &["import", local_font.to_str().unwrap()],
+    );
+    assert_eq!(imported.as_array().unwrap().len(), 1);
+    assert!(state.join("local/fonts").is_dir());
+
+    let all_rows = json_with_catalog(&state, &catalog_dir, &["search"]);
+    let rows = all_rows.as_array().unwrap();
+    assert!(rows.iter().any(|r| r["origin"] == "catalog"));
+    assert!(rows.iter().any(|r| r["origin"] == "import"));
+    let font_id = rows.iter().find(|r| r["origin"] == "catalog").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Exercise catalog index, show, fetch, copy, license check, font inspect, compose, cache clear.
+    let indexed = json_with_catalog(&state, &catalog_dir, &["catalog", "index"]);
+    assert_eq!(indexed, 1);
+
+    let shown = json_with_catalog(&state, &catalog_dir, &["show", &font_id]);
+    assert_eq!(shown["id"], font_id);
+
+    let fetched = json_with_catalog(&state, &catalog_dir, &["fetch", &font_id]);
+    assert_eq!(fetched["id"], font_id);
+    assert_eq!(fetched["reused"], false);
+    assert!(state.join("cache/fonts").is_dir());
+
+    let copy_dir = temp.path().join("copy-out");
+    let copied = json_with_catalog(
+        &state,
+        &catalog_dir,
+        &["copy", &font_id, "--to", copy_dir.to_str().unwrap()],
+    );
+    assert!(Path::new(copied["font"].as_str().unwrap()).is_file());
+
+    let checked = json_with_catalog(
+        &state,
+        &catalog_dir,
+        &[
+            "license",
+            "check",
+            "--format",
+            "pdf",
+            "--font-use",
+            "embedded",
+            &font_id,
+        ],
+    );
+    assert_eq!(checked["fonts"].as_array().unwrap().len(), 1);
+
+    let inspected = json_with_catalog(&state, &catalog_dir, &["font", "inspect", &font_id]);
+    assert_eq!(inspected["source"], font_id);
+
+    let recipe_path = temp.path().join("adr0082-recipe.toml");
+    fs::write(
+        &recipe_path,
+        format!(
+            r#"
+family = "ADR 0082 CLI Composite"
+kanji = {{ font = "{font_id}" }}
+kana = {{ font = "{font_id}" }}
+fullwidth-punctuation = {{ font = "{font_id}" }}
+fullwidth-symbols = {{ font = "{font_id}" }}
+halfwidth-latin = {{ font = "{font_id}" }}
+halfwidth-digits = {{ font = "{font_id}" }}
+"#
+        ),
+    )
+    .unwrap();
+    let compose_dir = temp.path().join("compose-out");
+    let composed = json_with_catalog(
+        &state,
+        &catalog_dir,
+        &[
+            "compose",
+            recipe_path.to_str().unwrap(),
+            "--to",
+            compose_dir.to_str().unwrap(),
+        ],
+    );
+    assert!(Path::new(composed["font"].as_str().unwrap()).is_file());
+
+    let before_current = fs::read(catalog_dir.join("current.zip")).unwrap();
+    let before_search = fs::read(catalog_dir.join("search-index.v2")).unwrap();
+    let before_verified = fs::read(catalog_dir.join("verified-index.v2")).unwrap();
+
+    let cleared = json_with_catalog(&state, &catalog_dir, &["cache", "clear"]);
+    assert!(cleared.as_u64().unwrap() >= 1);
+    assert_eq!(
+        fs::read(catalog_dir.join("current.zip")).unwrap(),
+        before_current
+    );
+    assert_eq!(
+        fs::read(catalog_dir.join("search-index.v2")).unwrap(),
+        before_search
+    );
+    assert_eq!(
+        fs::read(catalog_dir.join("verified-index.v2")).unwrap(),
+        before_verified
+    );
+    assert!(!state.join("catalog").exists());
+}
