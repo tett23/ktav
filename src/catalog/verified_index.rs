@@ -19,8 +19,8 @@ const FORMAT_VERSION: u32 = 2;
 const HEADER_BYTES: usize = 8 + 4 + FINGERPRINT_BYTES + 32 + 8;
 const MAX_PAYLOAD_BYTES: usize = 512 * 1024 * 1024;
 
-fn cache_path(state_dir: &Path) -> PathBuf {
-    state_dir.join("catalog/verified-index.v2")
+fn cache_path(catalog_dir: &Path) -> PathBuf {
+    catalog_dir.join("verified-index.v2")
 }
 
 fn encode_provenance(out: &mut Vec<u8>, provenance: &Provenance) -> Result<()> {
@@ -103,8 +103,12 @@ fn encode_header(fingerprint: &Fingerprint, payload: &[u8]) -> [u8; HEADER_BYTES
 }
 
 /// Loads a cached verified catalog index if its fingerprint and SHA-256 match.
-pub(super) fn load(state_dir: &Path, fingerprint: &Fingerprint) -> Option<Index> {
-    let file = File::open(cache_path(state_dir)).ok()?;
+pub(super) fn load(catalog_dir: &Path, fingerprint: &Fingerprint) -> Option<Index> {
+    let path = cache_path(catalog_dir);
+    if !fs::symlink_metadata(&path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let file = File::open(&path).ok()?;
     let file_length = file.metadata().ok()?.len();
     if file_length < HEADER_BYTES as u64 {
         return None;
@@ -144,21 +148,20 @@ pub(super) fn load(state_dir: &Path, fingerprint: &Fingerprint) -> Option<Index>
 }
 
 /// Atomically writes a verified catalog index cache via a temporary file.
-pub(super) fn store(state_dir: &Path, fingerprint: &Fingerprint, index: &Index) -> Result<()> {
+pub(super) fn store(catalog_dir: &Path, fingerprint: &Fingerprint, index: &Index) -> Result<()> {
     let payload = encode_index(index)?;
     if payload.len() > MAX_PAYLOAD_BYTES {
         return Err(catalog_error("The verified catalog index is too large"));
     }
     let header = encode_header(fingerprint, &payload);
 
-    let catalog_dir = state_dir.join("catalog");
-    fs::create_dir_all(&catalog_dir)?;
-    let mut staged = NamedTempFile::new_in(&catalog_dir)?;
+    fs::create_dir_all(catalog_dir)?;
+    let mut staged = NamedTempFile::new_in(catalog_dir)?;
     staged.write_all(&header)?;
     staged.write_all(&payload)?;
     staged.as_file().sync_all()?;
     staged
-        .persist(cache_path(state_dir))
+        .persist(cache_path(catalog_dir))
         .map_err(|error| error.error)?;
     Ok(())
 }

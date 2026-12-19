@@ -125,7 +125,13 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn open(state_dir: &Path) -> Result<Self> {
-        let file = match File::open(active_path(state_dir)) {
+        Self::open_dir(&state_dir.join("catalog"))
+    }
+
+    /// Opens the active catalog stored directly inside `catalog_dir`.
+    pub fn open_dir(catalog_dir: &Path) -> Result<Self> {
+        validate_catalog_dir(catalog_dir)?;
+        let file = match File::open(active_path(catalog_dir)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self {
@@ -138,7 +144,7 @@ impl Catalog {
         };
         let fingerprint = file.metadata().ok().map(search_index::Fingerprint::from);
         if let Some(fingerprint) = fingerprint.as_ref()
-            && let Some(index) = verified_index::load(state_dir, fingerprint)
+            && let Some(index) = verified_index::load(catalog_dir, fingerprint)
         {
             let archive = ZipArchive::new(file).map_err(zip_error)?;
             return Ok(Self {
@@ -149,7 +155,7 @@ impl Catalog {
         }
         let mut catalog = Self::from_file(file)?;
         if let (Some(fingerprint), Some(index)) = (fingerprint.as_ref(), catalog.index.as_ref()) {
-            let _ = verified_index::store(state_dir, fingerprint, index);
+            let _ = verified_index::store(catalog_dir, fingerprint, index);
         }
         catalog.fingerprint = fingerprint;
         Ok(catalog)
@@ -167,18 +173,24 @@ impl Catalog {
 
     /// Build an index for searching the currently selected catalog.
     pub fn build_search_index(state_dir: &Path) -> Result<usize> {
-        search_index::build(state_dir)
+        Self::build_search_index_in(&state_dir.join("catalog"))
     }
 
-    pub(crate) fn rebuild_search_index(&self, state_dir: &Path) -> Result<()> {
+    /// Builds a search index for the active catalog stored directly inside `catalog_dir`.
+    pub fn build_search_index_in(catalog_dir: &Path) -> Result<usize> {
+        validate_catalog_dir(catalog_dir)?;
+        search_index::build(catalog_dir)
+    }
+
+    pub(crate) fn rebuild_search_index(&self, catalog_dir: &Path) -> Result<()> {
         let (Some(index), Some(opened)) = (self.index.as_ref(), self.fingerprint.as_ref()) else {
             return Ok(());
         };
-        let current = search_index::Fingerprint::from(fs::metadata(active_path(state_dir))?);
+        let current = search_index::Fingerprint::from(fs::metadata(active_path(catalog_dir))?);
         if opened != &current {
             return Ok(());
         }
-        search_index::write_index(state_dir, current, &index.fonts)?;
+        search_index::write_index(catalog_dir, current, &index.fonts)?;
         Ok(())
     }
 
@@ -614,14 +626,20 @@ fn insert_asset(
 
 /// Switch to the specified version from the official ktav release assets.
 pub fn update(state_dir: &Path, version: &str) -> Result<String> {
+    update_dir(&state_dir.join("catalog"), version)
+}
+
+/// Switches to the specified release version inside `catalog_dir`.
+pub fn update_dir(catalog_dir: &Path, version: &str) -> Result<String> {
+    validate_catalog_dir(catalog_dir)?;
     #[cfg(not(target_os = "wasi"))]
     {
         let agent = https_agent();
-        update_from(state_dir, version, |url| download(&agent, url))
+        update_from(catalog_dir, version, |url| download(&agent, url))
     }
     #[cfg(target_os = "wasi")]
     {
-        let _ = (state_dir, version);
+        let _ = (catalog_dir, version);
         Err(wasi_network_unavailable(
             "Remote catalog update is unavailable on WASI; pass --from <FILE> --sha256 <DIGEST>.",
         ))
@@ -662,14 +680,15 @@ fn into_download(response: ureq::http::Response<ureq::Body>) -> AssetResponse {
 
 #[cfg(not(target_os = "wasi"))]
 fn update_from(
-    state_dir: &Path,
+    catalog_dir: &Path,
     version: &str,
     mut retrieve: impl FnMut(&str) -> AssetResponse,
 ) -> Result<String> {
     check_version(version)?;
+    validate_catalog_dir(catalog_dir)?;
     let release = Release::locate(version, &mut retrieve)?;
     let digest = release.digest.clone();
-    install_with(state_dir, version, &digest, |file| {
+    install_with(catalog_dir, version, &digest, |file| {
         release.copy_to(file, retrieve)
     })
 }
@@ -917,32 +936,38 @@ pub fn clear_index_cache(state_dir: &Path) -> Result<()> {
 
 /// Select an explicit snapshot from a caller-provided local file and known digest.
 pub fn install(state_dir: &Path, version: &str, path: &Path, digest: &str) -> Result<String> {
-    install_reader(state_dir, version, File::open(path)?, digest)
+    install_dir(&state_dir.join("catalog"), version, path, digest)
+}
+
+/// Selects an explicit snapshot directly inside `catalog_dir`.
+pub fn install_dir(catalog_dir: &Path, version: &str, path: &Path, digest: &str) -> Result<String> {
+    validate_catalog_dir(catalog_dir)?;
+    install_reader(catalog_dir, version, File::open(path)?, digest)
 }
 
 fn install_reader(
-    state_dir: &Path,
+    catalog_dir: &Path,
     version: &str,
     input: impl Read,
     digest: &str,
 ) -> Result<String> {
-    install_with(state_dir, version, digest, |file| {
+    install_with(catalog_dir, version, digest, |file| {
         stream_digest(input, file)
     })
 }
 
 fn install_with(
-    state_dir: &Path,
+    catalog_dir: &Path,
     version: &str,
     digest: &str,
     write: impl FnOnce(&mut File) -> Result<String>,
 ) -> Result<String> {
     check_version(version)?;
     check_digest(digest)?;
-    let target = active_path(state_dir);
-    let directory = state_dir.join("catalog");
-    fs::create_dir_all(&directory)?;
-    let mut staging = NamedTempFile::new_in(directory)?;
+    validate_catalog_dir(catalog_dir)?;
+    let target = active_path(catalog_dir);
+    fs::create_dir_all(catalog_dir)?;
+    let mut staging = NamedTempFile::new_in(catalog_dir)?;
     let actual = write(staging.as_file_mut())?;
     if actual != digest {
         return Err(archive_mismatch());
@@ -965,9 +990,9 @@ fn install_with(
     #[cfg(not(target_os = "wasi"))]
     {
         if let Ok(metadata) = _installed.metadata() {
-            let _ = verified_index::store(state_dir, &metadata.into(), &index);
+            let _ = verified_index::store(catalog_dir, &metadata.into(), &index);
         }
-        let _ = search_index::refresh(state_dir, &_installed, &index.fonts);
+        let _ = search_index::refresh(catalog_dir, &_installed, &index.fonts);
     }
     Ok(index.version)
 }
@@ -1212,8 +1237,31 @@ fn role_key(role: DocumentRole) -> u8 {
     }
 }
 
-fn active_path(state_dir: &Path) -> PathBuf {
-    state_dir.join("catalog").join("current.zip")
+pub(crate) fn validate_catalog_dir(catalog_dir: &Path) -> Result<()> {
+    if catalog_dir.as_os_str().is_empty() {
+        return Err(catalog_error("Catalog directory must not be empty"));
+    }
+    match fs::metadata(catalog_dir) {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(_) => Err(catalog_error(format!(
+            "Catalog path is not a directory: {}",
+            catalog_dir.display()
+        ))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if fs::symlink_metadata(catalog_dir).is_ok() {
+                return Err(catalog_error(format!(
+                    "Catalog path is not a directory: {}",
+                    catalog_dir.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn active_path(catalog_dir: &Path) -> PathBuf {
+    catalog_dir.join("current.zip")
 }
 
 fn check_hash(bytes: &[u8], digest: &str, subject: impl std::fmt::Display) -> Result<()> {

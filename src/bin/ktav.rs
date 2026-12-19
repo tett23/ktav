@@ -27,9 +27,17 @@ use std::{
 #[derive(Parser)]
 #[command(name = "ktav", version, about = "Find and manage project fonts")]
 struct Cli {
-    /// Use this directory for the catalog and font index.
+    /// Use this directory for the state, cache, and local font index.
     #[arg(long, global = true, value_name = "DIR")]
     state_dir: Option<PathBuf>,
+    /// Use this directory for the active catalog and its indexes.
+    #[arg(
+        long,
+        global = true,
+        value_name = "DIR",
+        value_parser = clap::builder::OsStringValueParser::new(),
+    )]
+    catalog_dir: Option<std::ffi::OsString>,
     /// Write operation results or errors as JSON.
     #[arg(long, global = true)]
     json: bool,
@@ -575,8 +583,40 @@ impl From<FontUse> for Use {
     }
 }
 
-fn open_cli_library(state_dir: &Path) -> Result<Library> {
-    Ok(Library::open(state_dir)?.with_system_font_index(ktav_fonts::default_system_font_index()))
+fn validate_cli_catalog_dir(dir: &Path) -> Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Err(Error::new(
+            "invalid_catalog",
+            "Catalog directory must not be empty",
+        ));
+    }
+    match std::fs::metadata(dir) {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(_) => Err(Error::new(
+            "invalid_catalog",
+            format!("Catalog path is not a directory: {}", dir.display()),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(dir).is_ok() {
+                return Err(Error::new(
+                    "invalid_catalog",
+                    format!("Catalog path is not a directory: {}", dir.display()),
+                ));
+            }
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn open_cli_library(state_dir: &Path, catalog_dir: Option<&Path>) -> Result<Library> {
+    let mut library =
+        Library::open(state_dir)?.with_system_font_index(ktav_fonts::default_system_font_index());
+    if let Some(dir) = catalog_dir {
+        validate_cli_catalog_dir(dir)?;
+        library = library.with_catalog_dir(dir);
+    }
+    Ok(library)
 }
 
 fn parse_search_range(value: &str) -> std::result::Result<Range<usize>, &'static str> {
@@ -629,9 +669,10 @@ fn main() -> ExitCode {
             .exit();
     }
     let json = cli.json;
+    let catalog_dir = cli.catalog_dir.map(PathBuf::from);
     let result = match cli.command {
-        Command::Font(command) => execute_font(cli.state_dir, command, json),
-        command => execute(cli.state_dir, json, command).map(|()| ExitCode::SUCCESS),
+        Command::Font(command) => execute_font(cli.state_dir, catalog_dir, command, json),
+        command => execute(cli.state_dir, catalog_dir, json, command).map(|()| ExitCode::SUCCESS),
     };
     match result {
         Ok(code) => code,
@@ -648,13 +689,21 @@ fn main() -> ExitCode {
     }
 }
 
-fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<()> {
+fn execute(
+    state_dir: Option<PathBuf>,
+    catalog_dir: Option<PathBuf>,
+    json: bool,
+    command: Command,
+) -> Result<()> {
     let mut license_text = preflight_import_input(&command)?;
+    if let Some(dir) = catalog_dir.as_deref() {
+        validate_cli_catalog_dir(dir)?;
+    }
     let state_dir = match state_dir {
         Some(directory) => directory,
         None => default_state_dir()?,
     };
-    let library = open_cli_library(&state_dir)?;
+    let library = open_cli_library(&state_dir, catalog_dir.as_deref())?;
 
     match command {
         Command::Search {
@@ -751,7 +800,7 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
         Command::Local(command) => execute_local(&library, command, json, license_text),
         Command::Catalog(CatalogCommand::Index) => emit(
             json,
-            &catalog::Catalog::build_search_index(&state_dir)?,
+            &catalog::Catalog::build_search_index_in(library.catalog_dir())?,
             |count| format!("Indexed {count} catalog faces."),
         ),
         Command::Catalog(CatalogCommand::Build { definition, to }) => {
@@ -819,9 +868,9 @@ fn execute(state_dir: Option<PathBuf>, json: bool, command: Command) -> Result<(
         Command::Catalog(CatalogCommand::Update { version, local }) => {
             let selected = match (local.from, local.sha256) {
                 (Some(path), Some(digest)) => {
-                    catalog::install(&state_dir, &version, &path, &digest)?
+                    catalog::install_dir(library.catalog_dir(), &version, &path, &digest)?
                 }
-                _ => catalog::update(&state_dir, &version)?,
+                _ => catalog::update_dir(library.catalog_dir(), &version)?,
             };
             emit(json, &selected, |version| {
                 format!("Catalog {version} selected.")
@@ -910,10 +959,23 @@ fn download_notice(version: &str, size: Option<u64>) -> String {
 /// Exit code of `ktav font validate` when the file has an error finding (ADR 0033).
 const INVALID_FONT_EXIT: u8 = 3;
 
-fn execute_font(state_dir: Option<PathBuf>, command: FontCommand, json: bool) -> Result<ExitCode> {
+fn execute_font(
+    state_dir: Option<PathBuf>,
+    catalog_dir: Option<PathBuf>,
+    command: FontCommand,
+    json: bool,
+) -> Result<ExitCode> {
+    if let Some(dir) = catalog_dir.as_deref()
+        && dir.as_os_str().is_empty()
+    {
+        return Err(Error::new(
+            "invalid_catalog",
+            "Catalog directory must not be empty",
+        ));
+    }
     let open_library = || match &state_dir {
-        Some(directory) => open_cli_library(directory),
-        None => open_cli_library(&default_state_dir()?),
+        Some(directory) => open_cli_library(directory, catalog_dir.as_deref()),
+        None => open_cli_library(&default_state_dir()?, catalog_dir.as_deref()),
     };
     let load = |target: FaceTarget| match (target.font, target.file) {
         (_, Some(path)) => Target::from_file(&path, target.face).map(|font| (font, Some(path))),

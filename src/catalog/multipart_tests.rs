@@ -35,7 +35,7 @@ impl Fixture {
     }
 
     fn active(&self) -> Vec<u8> {
-        fs::read(active_path(self.dir.path())).unwrap()
+        fs::read(active_path(&self.dir.path().join("catalog"))).unwrap()
     }
 
     fn assets(&self) -> Assets {
@@ -62,7 +62,8 @@ impl Fixture {
 
     fn update(&self, assets: Assets) -> (Result<String>, Vec<String>) {
         let mut requested = Vec::new();
-        let result = update_from(self.dir.path(), "2", |url| {
+        let catalog_dir = self.dir.path().join("catalog");
+        let result = update_from(&catalog_dir, "2", |url| {
             let suffix = url.strip_prefix(BASE).expect("unexpected release URL");
             requested.push(suffix.to_owned());
             match &assets[suffix] {
