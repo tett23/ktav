@@ -351,6 +351,13 @@ macOS の検索では、Core Text が列挙した通常ファイルの実パス�
 添える文書が必要なら、そのプロジェクト内相対パスを `--document` で指定する。
 `list --project DIR` で許可を確認でき、`revoke --project DIR --id ID` で取り消せる。
 
+`--project` には、`manifest.toml` を持つ Golem のワークスペースのフォルダを渡す。
+`add`、`list`、`revoke` と `ktav license check --project` は、`--project` の先が無いかフォルダでないとき、コード `project_not_found` と渡したパスを持つ誤りで終了状態 1 になる。
+フォルダに `manifest.toml` が無いときは、コード `project_manifest_not_found` と、正規化したフォルダに `manifest.toml` を足したパスを持つ誤りで終了状態 1 になる。
+どちらの文面も、無いもののパスを示し、次の手を示す一文 `Pass the folder of a Golem workspace, the one that contains manifest.toml, with --project.` で終わる。
+`manifest.toml` が通常のファイルでないときは、これまでどおり `invalid_project_path` の誤りになる。
+[ADR 0085](adr/0085-name-manifest-toml-when-project-is-not-a-workspace.md)
+
 許可を記録した `.ktav/font-permissions.json` は Git で追跡できる。
 フォントと必要な文書が一致するチェックアウトなら、別マシンの空の状態ディレクトリからも許可を照合できる。
 標準の許諾チェックには、`--project`、`--font-path`、`--face`、`--sha256` を追加してプロジェクト内のフォントを渡す。

@@ -3057,3 +3057,217 @@ fn adr0083_i4_no_args_prints_human_help_with_ai_guidance() {
     assert!(bare_no_args.stderr.is_empty());
     assert_eq!(bare_no_args.stdout, no_args_with_state.stdout);
 }
+
+const ADR0085_NEXT_STEP: &str =
+    "Pass the folder of a Golem workspace, the one that contains manifest.toml, with --project.";
+
+fn adr0085_run_in(cwd: &Path, state: &Path, arguments: &[&str]) -> Output {
+    let cache_home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("system-font-cache-home");
+    Command::new(env!("CARGO_BIN_EXE_ktav"))
+        .current_dir(cwd)
+        .env("HOME", &cache_home)
+        .env("XDG_CACHE_HOME", cache_home.join(".cache"))
+        .arg("--state-dir")
+        .arg(state)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn adr0085_project_commands(project: &str) -> Vec<Vec<String>> {
+    let sha = "0".repeat(64);
+    [
+        vec!["license", "permission", "list", "--project", project],
+        vec![
+            "license",
+            "permission",
+            "revoke",
+            "--project",
+            project,
+            "--id",
+            "x",
+        ],
+        vec![
+            "license",
+            "permission",
+            "add",
+            "--project",
+            project,
+            "--font-path",
+            "f.otf",
+            "--face",
+            "0",
+            "--sha256",
+            &sha,
+            "--purpose",
+            "pdf-subset",
+            "--basis",
+            "b",
+        ],
+        vec![
+            "license",
+            "check",
+            "--format",
+            "pdf",
+            "--font-use",
+            "embedded",
+            "--project",
+            project,
+            "--font-path",
+            "f.otf",
+            "--face",
+            "0",
+            "--sha256",
+            &sha,
+        ],
+    ]
+    .into_iter()
+    .map(|command| command.into_iter().map(str::to_owned).collect())
+    .collect()
+}
+
+fn adr0085_json_error(cwd: &Path, state: &Path, arguments: &[&str]) -> Value {
+    let output = adr0085_run_in(cwd, state, &[&["--json"], arguments].concat());
+    assert_eq!(output.status.code(), Some(1));
+    serde_json::from_slice(&output.stderr).unwrap()
+}
+
+#[test]
+fn adr0085_i1_i3_missing_manifest_names_manifest_and_next_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("book");
+    fs::create_dir(&project).unwrap();
+    let root = project.canonicalize().unwrap();
+    let state = temp.path().join("state");
+    for command in adr0085_project_commands(".") {
+        let arguments = command.iter().map(String::as_str).collect::<Vec<_>>();
+        let output = adr0085_run_in(&project, &state, &arguments);
+        assert_eq!(output.status.code(), Some(1), "{command:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr.trim_end(),
+            format!(
+                "error: No manifest.toml in {}. {ADR0085_NEXT_STEP}",
+                root.display()
+            ),
+            "{command:?}"
+        );
+    }
+}
+
+#[test]
+fn adr0085_i1_i4_missing_manifest_json_has_code_and_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("book");
+    fs::create_dir(&project).unwrap();
+    let root = project.canonicalize().unwrap();
+    let state = temp.path().join("state");
+    let error = adr0085_json_error(
+        &project,
+        &state,
+        &["license", "permission", "list", "--project", "."],
+    );
+    assert_eq!(error["code"], "project_manifest_not_found");
+    assert_eq!(
+        error["path"],
+        root.join("manifest.toml").to_string_lossy().as_ref()
+    );
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("manifest.toml"), "{message}");
+    assert!(message.contains(&root.display().to_string()), "{message}");
+    assert!(message.ends_with(ADR0085_NEXT_STEP), "{message}");
+}
+
+#[test]
+fn adr0085_i2_i3_i4_missing_or_file_project_is_project_not_found() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    fs::write(temp.path().join("afile"), b"").unwrap();
+    for (project, message) in [
+        (
+            "./nope",
+            format!("No project folder at ./nope. {ADR0085_NEXT_STEP}"),
+        ),
+        (
+            "afile",
+            format!("afile is not a folder. {ADR0085_NEXT_STEP}"),
+        ),
+    ] {
+        for command in adr0085_project_commands(project) {
+            let arguments = command.iter().map(String::as_str).collect::<Vec<_>>();
+            let output = adr0085_run_in(temp.path(), &state, &arguments);
+            assert_eq!(output.status.code(), Some(1), "{command:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                stderr.trim_end(),
+                format!("error: {message}"),
+                "{command:?}"
+            );
+            let error = adr0085_json_error(temp.path(), &state, &arguments);
+            assert_eq!(error["code"], "project_not_found", "{command:?}");
+            assert_eq!(error["path"], project, "{command:?}");
+            assert_eq!(error["message"], message.as_str(), "{command:?}");
+        }
+    }
+}
+
+#[test]
+fn adr0085_i5_existing_workspace_is_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    fs::write(workspace.join("manifest.toml"), b"").unwrap();
+    let output = adr0085_run_in(
+        &workspace,
+        &state,
+        &["license", "permission", "list", "--project", "."],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("No project font permissions."), "{stdout}");
+
+    let folder_manifest = temp.path().join("folder-manifest");
+    fs::create_dir_all(folder_manifest.join("manifest.toml")).unwrap();
+    let error = adr0085_json_error(
+        &folder_manifest,
+        &state,
+        &["license", "permission", "list", "--project", "."],
+    );
+    assert_eq!(error["code"], "invalid_project_path");
+    assert_eq!(
+        error["message"],
+        "Expected a regular file inside the workspace."
+    );
+}
+
+#[test]
+fn adr0085_a3_project_help_names_manifest() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let expected = "Folder of the Golem workspace, the one that contains manifest.toml";
+    for command in [
+        vec!["license", "permission", "list", "--help"],
+        vec!["license", "permission", "add", "--help"],
+        vec!["license", "permission", "revoke", "--help"],
+        vec!["license", "check", "--help"],
+    ] {
+        let output = run(&state, &command);
+        assert!(output.status.success(), "{command:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let line = stdout
+            .lines()
+            .find(|line| line.trim_start().starts_with("--project <PROJECT>"))
+            .unwrap_or_else(|| panic!("{command:?}: {stdout}"));
+        assert!(line.contains(expected), "{command:?}: {line}");
+    }
+    let output = run(&state, &["help", "license", "permission", "list", "--ai"]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(expected), "{stdout}");
+}

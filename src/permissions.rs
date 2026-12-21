@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::{BufReader, Read},
+    io::{self, BufReader, Read},
     path::{Component, Path, PathBuf},
 };
 
@@ -224,10 +224,53 @@ pub(crate) fn add(
     })
 }
 
+const PROJECT_NEXT_STEP: &str =
+    "Pass the folder of a Golem workspace, the one that contains manifest.toml, with --project.";
+
+/// Resolves `--project` to the canonical folder of a Golem workspace (ADR 0085).
 pub(crate) fn project_root(project: &Path) -> Result<PathBuf> {
-    let root = project.canonicalize()?;
-    project_file(&root, Path::new("manifest.toml"))?;
+    let root = project.canonicalize().map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => project_not_found(
+            project,
+            format!("No project folder at {}.", project.display()),
+        ),
+        io::ErrorKind::NotADirectory => not_a_project_folder(project),
+        _ => error.into(),
+    })?;
+    if !root.is_dir() {
+        return Err(not_a_project_folder(project));
+    }
+    project_file(&root, Path::new("manifest.toml")).map_err(|error| {
+        if error.code == "not_found" {
+            Error {
+                path: Some(root.join("manifest.toml")),
+                ..Error::new(
+                    "project_manifest_not_found",
+                    format!(
+                        "No manifest.toml in {}. {PROJECT_NEXT_STEP}",
+                        root.display()
+                    ),
+                )
+            }
+        } else {
+            error
+        }
+    })?;
     Ok(root)
+}
+
+fn not_a_project_folder(project: &Path) -> Error {
+    project_not_found(project, format!("{} is not a folder.", project.display()))
+}
+
+fn project_not_found(project: &Path, problem: String) -> Error {
+    Error {
+        path: Some(project.to_owned()),
+        ..Error::new(
+            "project_not_found",
+            format!("{problem} {PROJECT_NEXT_STEP}"),
+        )
+    }
 }
 
 pub(crate) fn project_bytes(root: &Path, relative: &Path) -> Result<Vec<u8>> {
