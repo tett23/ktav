@@ -492,6 +492,7 @@ enum LicenseCommand {
         whole_font: bool,
         #[arg(value_name = "FONT_ID")]
         fonts: Vec<String>,
+        /// Folder of the Golem workspace, the one that contains manifest.toml.
         #[arg(long, requires_all = ["font_path", "face", "sha256"])]
         project: Option<PathBuf>,
         #[arg(long, requires = "project")]
@@ -510,6 +511,7 @@ enum LicenseCommand {
 enum PermissionCommand {
     /// Save an individually confirmed permission for a single edition and use.
     Add {
+        /// Folder of the Golem workspace, the one that contains manifest.toml.
         #[arg(long)]
         project: PathBuf,
         #[arg(long)]
@@ -527,11 +529,13 @@ enum PermissionCommand {
     },
     /// Show the permissions recorded in this workspace.
     List {
+        /// Folder of the Golem workspace, the one that contains manifest.toml.
         #[arg(long)]
         project: PathBuf,
     },
     /// Remove an existing permission by its ID.
     Revoke {
+        /// Folder of the Golem workspace, the one that contains manifest.toml.
         #[arg(long)]
         project: PathBuf,
         #[arg(long)]
