@@ -1,6 +1,6 @@
 # ADR 0085: プロジェクトが Golem のワークスペースでないときに manifest.toml と次の手を示す
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
