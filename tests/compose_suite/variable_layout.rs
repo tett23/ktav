@@ -270,6 +270,11 @@ fn adr0087_i7_values_that_name_no_master_or_do_not_vary_are_refused() {
             "{ default = 500, black = 520 }",
             "{ default = 500, black = 280 }",
         ),
+        // So must those of a corner where one caret names no value.
+        replaced(
+            "{ default = 250, black = 281 }, { default = 500, black = 520 }",
+            "{ default = 250, black = 550 }, { default = 500, black = 600, black-narrow = 500 }",
+        ),
         // MATH does not vary.
         replaced(
             "italic_correction = 12",

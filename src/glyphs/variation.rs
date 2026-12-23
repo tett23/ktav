@@ -538,7 +538,7 @@ impl Space {
     }
 
     /// The value at the peak of each region.
-    fn peaks<'a>(&'a self, value: &'a Varying) -> impl Iterator<Item = i32> + 'a {
+    pub(super) fn peaks<'a>(&'a self, value: &'a Varying) -> impl Iterator<Item = i32> + 'a {
         self.regions.iter().map(|place| {
             value.default
                 + self

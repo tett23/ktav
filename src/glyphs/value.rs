@@ -6,7 +6,7 @@
 //! a font: the value at the default of the free axes, and the row of the
 //! ItemVariationStore that has its deltas.
 
-use super::variation::{Axis, Master, Space, tables::Store};
+use super::variation::{Axis, Master, Space, Varying, tables::Store};
 use super::{coordinate_out_of_range, invalid_manifest, invalid_output};
 use crate::Result;
 use crate::compose_layout::Obj;
@@ -43,14 +43,6 @@ impl Scalar {
     pub(super) fn default_value(&self) -> i16 {
         match self {
             Scalar::Fixed(default) | Scalar::Varied { default, .. } => *default,
-        }
-    }
-
-    /// The value in a master: its own, or that of the default.
-    pub(super) fn in_master(&self, name: &str) -> i16 {
-        match self {
-            Scalar::Fixed(value) => *value,
-            Scalar::Varied { default, masters } => *masters.get(name).unwrap_or(default),
         }
     }
 
@@ -119,14 +111,14 @@ impl<'a> Values<'a> {
     }
 
     pub(super) fn scalar(&self, scalar: &Scalar) -> Result<Value> {
-        let (default, masters) = match scalar {
+        let masters = match scalar {
             Scalar::Fixed(default) => {
                 return Ok(Value {
                     default: *default,
                     deltas: None,
                 });
             }
-            Scalar::Varied { default, masters } => (*default, masters),
+            Scalar::Varied { masters, .. } => masters,
         };
         let known = |name: &&String| self.masters.iter().any(|master| master.name == **name);
         if let Some(name) = masters.keys().find(|name| !known(name)) {
@@ -134,12 +126,7 @@ impl<'a> Values<'a> {
                 "A value refers to the missing master {name:?}."
             )));
         }
-        let values: Vec<Option<i32>> = self
-            .masters
-            .iter()
-            .map(|master| masters.get(&master.name).copied().map(i32::from))
-            .collect();
-        let resolved = self.space.resolve(i32::from(default), &values);
+        let resolved = self.varying(scalar);
         let varies = resolved.deltas.iter().any(|delta| *delta != 0);
         Ok(Value {
             default: i16::try_from(resolved.default).map_err(|_| {
@@ -167,15 +154,32 @@ impl<'a> Values<'a> {
         })
     }
 
-    /// Checks that values ascend in every master.
+    /// Checks that values ascend at the default and wherever the regions
+    /// peak. A master without a value keeps what the others move there.
     pub(super) fn ascend(&self, scalars: &[Scalar]) -> bool {
-        scalars.is_sorted_by(|a, b| {
-            a.default_value() < b.default_value()
-                && self
-                    .masters
-                    .iter()
-                    .all(|master| a.in_master(&master.name) < b.in_master(&master.name))
-        })
+        let places: Vec<Vec<i32>> = scalars
+            .iter()
+            .map(|scalar| {
+                let varying = self.varying(scalar);
+                std::iter::once(varying.default)
+                    .chain(self.space.peaks(&varying))
+                    .collect()
+            })
+            .collect();
+        places.is_sorted_by(|a, b| a.iter().zip(b).all(|(a, b)| a < b))
+    }
+
+    fn varying(&self, scalar: &Scalar) -> Varying {
+        let values: Vec<Option<i32>> = self
+            .masters
+            .iter()
+            .map(|master| match scalar {
+                Scalar::Fixed(_) => None,
+                Scalar::Varied { masters, .. } => masters.get(&master.name).copied().map(i32::from),
+            })
+            .collect();
+        self.space
+            .resolve(i32::from(scalar.default_value()), &values)
     }
 
     /// The ItemVariationStore of the values so far, or nothing when none of
