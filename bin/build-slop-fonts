@@ -1,0 +1,18 @@
+#!/bin/sh
+# Rebuilds the fonts in fonts/slop/*/build from their manifests (ADR 0088).
+# Usage: bin/build-slop-fonts [KTAV]
+set -eu
+
+ktav=${1:-ktav}
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/slop-fonts.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+for family in sans serif mono code ud math; do
+	folder=$root/fonts/slop/$family
+	"$ktav" font build "$folder/font.toml" --to "$work/$family-variable" >/dev/null
+	"$ktav" font build "$folder/font.toml" --profile text --to "$work/$family-text" >/dev/null
+	mkdir -p "$folder/build"
+	cp "$work/$family-variable/font.ttf" "$folder/build/variable.ttf"
+	cp "$work/$family-text/font.otf" "$folder/build/text.otf"
+done

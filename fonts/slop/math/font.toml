@@ -1,0 +1,2763 @@
+# Every outline is a line or a quadratic curve on the integer grid.
+# To rename the family, change `family` below; nothing else holds the name.
+[font]
+family = "Slop Math"
+version = "1.000"
+copyright = "No copyright is claimed. Dedicated to the public domain under CC0 1.0."
+license = "CC0 1.0 Universal (SPDX: CC0-1.0). To the extent any rights exist, they are waived. Provided as-is."
+license_url = "https://creativecommons.org/publicdomain/zero/1.0/"
+units_per_em = 1000
+ascender = 950
+descender = -250
+outline = "glyf"
+overlap = true
+x_height = 460
+cap_height = 662
+underline_position = -90
+underline_thickness = 36
+
+[[axis]]
+tag = "wght"
+name = "Weight"
+min = 300
+default = 400
+max = 700
+
+[[master]]
+name = "light"
+location = { wght = 300 }
+svg = "masters/light"
+metrics = { x_height = 460, cap_height = 662 }
+
+[[master]]
+name = "bold"
+location = { wght = 700 }
+svg = "masters/bold"
+metrics = { x_height = 460, cap_height = 662 }
+
+[[instance]]
+name = "Light"
+location = { wght = 300 }
+
+[[instance]]
+name = "Regular"
+location = { wght = 400 }
+
+[[instance]]
+name = "Medium"
+location = { wght = 500 }
+
+[[instance]]
+name = "SemiBold"
+location = { wght = 600 }
+
+[[instance]]
+name = "Bold"
+location = { wght = 700 }
+
+[[axis_value]]
+axis = "wght"
+value = 300
+name = "Light"
+
+[[axis_value]]
+axis = "wght"
+value = 400
+name = "Regular"
+elidable = true
+linked = 700
+
+[[axis_value]]
+axis = "wght"
+value = 500
+name = "Medium"
+
+[[axis_value]]
+axis = "wght"
+value = 600
+name = "SemiBold"
+
+[[axis_value]]
+axis = "wght"
+value = 700
+name = "Bold"
+
+# Profiles pick a font out of this manifest: ktav font build font.toml --profile text --to DIR
+[[profile]]
+name = "regular"
+static = true
+
+[[profile]]
+name = "bold"
+style = "Bold"
+location = { wght = 700 }
+static = true
+
+[[profile]]
+name = "text"
+style = "Text"
+outline = "cff"
+static = true
+features = ["kern", "mark", "mkmk", "ccmp", "locl", "liga", "rlig", "calt", "ssty", "dtls", "flac"]
+drop_tables = ["BASE", "JSTF"]
+
+[[profile]]
+name = "minimal"
+style = "Minimal"
+static = true
+features = []
+drop_tables = ["GDEF", "BASE", "JSTF", "MATH"]
+
+[[profile]]
+name = "variable-text"
+style = "Text Variable"
+features = ["kern", "mark", "mkmk", "ccmp", "locl", "liga", "rlig", "calt", "ssty", "dtls", "flac"]
+drop_tables = ["BASE", "JSTF"]
+
+[groups]
+upper = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"]
+lower = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"]
+digits = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+small_caps = ["a.sc", "b.sc", "c.sc", "d.sc", "e.sc", "f.sc", "g.sc", "h.sc", "i.sc", "j.sc", "k.sc", "l.sc", "m.sc", "n.sc", "o.sc", "p.sc", "q.sc", "r.sc", "s.sc", "t.sc", "u.sc", "v.sc", "w.sc", "x.sc", "y.sc", "z.sc"]
+petite_caps = ["a.pc", "b.pc", "c.pc", "d.pc", "e.pc", "f.pc", "g.pc", "h.pc", "i.pc", "j.pc", "k.pc", "l.pc", "m.pc", "n.pc", "o.pc", "p.pc", "q.pc", "r.pc", "s.pc", "t.pc", "u.pc", "v.pc", "w.pc", "x.pc", "y.pc", "z.pc"]
+numerators = ["zero.numr", "one.numr", "two.numr", "three.numr", "four.numr", "five.numr", "six.numr", "seven.numr", "eight.numr", "nine.numr"]
+denominators = ["zero.dnom", "one.dnom", "two.dnom", "three.dnom", "four.dnom", "five.dnom", "six.dnom", "seven.dnom", "eight.dnom", "nine.dnom"]
+superiors = ["zero.sups", "one.sups", "two.sups", "three.sups", "four.sups", "five.sups", "six.sups", "seven.sups", "eight.sups", "nine.sups"]
+ordinals = ["a.sups", "d.sups", "e.sups", "h.sups", "n.sups", "o.sups", "r.sups", "s.sups", "t.sups"]
+marks = ["gravecomb", "acutecomb", "circumflexcomb", "tildecomb", "macroncomb", "dieresiscomb", "dialytikatonoscomb"]
+
+[[glyph]]
+name = ".notdef"
+svg = "glyphs/notdef.svg"
+
+[[glyph]]
+name = "space"
+svg = "glyphs/space.svg"
+codepoint = "U+0020"
+
+[[glyph]]
+name = "exclam"
+svg = "glyphs/exclam.svg"
+codepoint = "U+0021"
+
+[[glyph]]
+name = "quotedbl"
+svg = "glyphs/quotedbl.svg"
+codepoint = "U+0022"
+
+[[glyph]]
+name = "numbersign"
+svg = "glyphs/numbersign.svg"
+codepoint = "U+0023"
+
+[[glyph]]
+name = "dollar"
+svg = "glyphs/dollar.svg"
+codepoint = "U+0024"
+
+[[glyph]]
+name = "percent"
+svg = "glyphs/percent.svg"
+codepoint = "U+0025"
+
+[[glyph]]
+name = "ampersand"
+svg = "glyphs/ampersand.svg"
+codepoint = "U+0026"
+
+[[glyph]]
+name = "quotesingle"
+svg = "glyphs/quotesingle.svg"
+codepoint = "U+0027"
+
+[[glyph]]
+name = "parenleft"
+svg = "glyphs/parenleft.svg"
+codepoint = "U+0028"
+
+[[glyph]]
+name = "parenright"
+svg = "glyphs/parenright.svg"
+codepoint = "U+0029"
+
+[[glyph]]
+name = "asterisk"
+svg = "glyphs/asterisk.svg"
+codepoint = "U+002A"
+
+[[glyph]]
+name = "plus"
+svg = "glyphs/plus.svg"
+codepoint = "U+002B"
+
+[[glyph]]
+name = "comma"
+svg = "glyphs/comma.svg"
+codepoint = "U+002C"
+
+[[glyph]]
+name = "hyphen"
+svg = "glyphs/hyphen.svg"
+codepoint = "U+002D"
+
+[[glyph]]
+name = "period"
+svg = "glyphs/period.svg"
+codepoint = "U+002E"
+
+[[glyph]]
+name = "slash"
+svg = "glyphs/slash.svg"
+codepoint = "U+002F"
+
+[[glyph]]
+name = "zero"
+svg = "glyphs/zero.svg"
+codepoint = "U+0030"
+
+[[glyph]]
+name = "one"
+svg = "glyphs/one.svg"
+codepoint = "U+0031"
+
+[[glyph]]
+name = "two"
+svg = "glyphs/two.svg"
+codepoint = "U+0032"
+
+[[glyph]]
+name = "three"
+svg = "glyphs/three.svg"
+codepoint = "U+0033"
+
+[[glyph]]
+name = "four"
+svg = "glyphs/four.svg"
+codepoint = "U+0034"
+
+[[glyph]]
+name = "five"
+svg = "glyphs/five.svg"
+codepoint = "U+0035"
+
+[[glyph]]
+name = "six"
+svg = "glyphs/six.svg"
+codepoint = "U+0036"
+
+[[glyph]]
+name = "seven"
+svg = "glyphs/seven.svg"
+codepoint = "U+0037"
+
+[[glyph]]
+name = "eight"
+svg = "glyphs/eight.svg"
+codepoint = "U+0038"
+
+[[glyph]]
+name = "nine"
+svg = "glyphs/nine.svg"
+codepoint = "U+0039"
+
+[[glyph]]
+name = "colon"
+svg = "glyphs/colon.svg"
+codepoint = "U+003A"
+
+[[glyph]]
+name = "semicolon"
+svg = "glyphs/semicolon.svg"
+codepoint = "U+003B"
+
+[[glyph]]
+name = "less"
+svg = "glyphs/less.svg"
+codepoint = "U+003C"
+
+[[glyph]]
+name = "equal"
+svg = "glyphs/equal.svg"
+codepoint = "U+003D"
+
+[[glyph]]
+name = "greater"
+svg = "glyphs/greater.svg"
+codepoint = "U+003E"
+
+[[glyph]]
+name = "question"
+svg = "glyphs/question.svg"
+codepoint = "U+003F"
+
+[[glyph]]
+name = "at"
+svg = "glyphs/at.svg"
+codepoint = "U+0040"
+
+[[glyph]]
+name = "A"
+svg = "glyphs/A_.svg"
+codepoint = "U+0041"
+
+[[glyph]]
+name = "B"
+svg = "glyphs/B_.svg"
+codepoint = "U+0042"
+
+[[glyph]]
+name = "C"
+svg = "glyphs/C_.svg"
+codepoint = "U+0043"
+
+[[glyph]]
+name = "D"
+svg = "glyphs/D_.svg"
+codepoint = "U+0044"
+
+[[glyph]]
+name = "E"
+svg = "glyphs/E_.svg"
+codepoint = "U+0045"
+
+[[glyph]]
+name = "F"
+svg = "glyphs/F_.svg"
+codepoint = "U+0046"
+
+[[glyph]]
+name = "G"
+svg = "glyphs/G_.svg"
+codepoint = "U+0047"
+
+[[glyph]]
+name = "H"
+svg = "glyphs/H_.svg"
+codepoint = "U+0048"
+
+[[glyph]]
+name = "I"
+svg = "glyphs/I_.svg"
+codepoint = "U+0049"
+
+[[glyph]]
+name = "J"
+svg = "glyphs/J_.svg"
+codepoint = "U+004A"
+
+[[glyph]]
+name = "K"
+svg = "glyphs/K_.svg"
+codepoint = "U+004B"
+
+[[glyph]]
+name = "L"
+svg = "glyphs/L_.svg"
+codepoint = "U+004C"
+
+[[glyph]]
+name = "M"
+svg = "glyphs/M_.svg"
+codepoint = "U+004D"
+
+[[glyph]]
+name = "N"
+svg = "glyphs/N_.svg"
+codepoint = "U+004E"
+
+[[glyph]]
+name = "O"
+svg = "glyphs/O_.svg"
+codepoint = "U+004F"
+
+[[glyph]]
+name = "P"
+svg = "glyphs/P_.svg"
+codepoint = "U+0050"
+
+[[glyph]]
+name = "Q"
+svg = "glyphs/Q_.svg"
+codepoint = "U+0051"
+
+[[glyph]]
+name = "R"
+svg = "glyphs/R_.svg"
+codepoint = "U+0052"
+
+[[glyph]]
+name = "S"
+svg = "glyphs/S_.svg"
+codepoint = "U+0053"
+
+[[glyph]]
+name = "T"
+svg = "glyphs/T_.svg"
+codepoint = "U+0054"
+
+[[glyph]]
+name = "U"
+svg = "glyphs/U_.svg"
+codepoint = "U+0055"
+
+[[glyph]]
+name = "V"
+svg = "glyphs/V_.svg"
+codepoint = "U+0056"
+
+[[glyph]]
+name = "W"
+svg = "glyphs/W_.svg"
+codepoint = "U+0057"
+
+[[glyph]]
+name = "X"
+svg = "glyphs/X_.svg"
+codepoint = "U+0058"
+
+[[glyph]]
+name = "Y"
+svg = "glyphs/Y_.svg"
+codepoint = "U+0059"
+
+[[glyph]]
+name = "Z"
+svg = "glyphs/Z_.svg"
+codepoint = "U+005A"
+
+[[glyph]]
+name = "bracketleft"
+svg = "glyphs/bracketleft.svg"
+codepoint = "U+005B"
+
+[[glyph]]
+name = "backslash"
+svg = "glyphs/backslash.svg"
+codepoint = "U+005C"
+
+[[glyph]]
+name = "bracketright"
+svg = "glyphs/bracketright.svg"
+codepoint = "U+005D"
+
+[[glyph]]
+name = "asciicircum"
+svg = "glyphs/asciicircum.svg"
+codepoint = "U+005E"
+
+[[glyph]]
+name = "underscore"
+svg = "glyphs/underscore.svg"
+codepoint = "U+005F"
+
+[[glyph]]
+name = "grave"
+svg = "glyphs/grave.svg"
+codepoint = "U+0060"
+
+[[glyph]]
+name = "a"
+svg = "glyphs/a.svg"
+codepoint = "U+0061"
+
+[[glyph]]
+name = "b"
+svg = "glyphs/b.svg"
+codepoint = "U+0062"
+
+[[glyph]]
+name = "c"
+svg = "glyphs/c.svg"
+codepoint = "U+0063"
+
+[[glyph]]
+name = "d"
+svg = "glyphs/d.svg"
+codepoint = "U+0064"
+
+[[glyph]]
+name = "e"
+svg = "glyphs/e.svg"
+codepoint = "U+0065"
+
+[[glyph]]
+name = "f"
+svg = "glyphs/f.svg"
+codepoint = "U+0066"
+
+[[glyph]]
+name = "g"
+svg = "glyphs/g.svg"
+codepoint = "U+0067"
+
+[[glyph]]
+name = "h"
+svg = "glyphs/h.svg"
+codepoint = "U+0068"
+
+[[glyph]]
+name = "i"
+svg = "glyphs/i.svg"
+codepoint = "U+0069"
+
+[[glyph]]
+name = "j"
+svg = "glyphs/j.svg"
+codepoint = "U+006A"
+
+[[glyph]]
+name = "k"
+svg = "glyphs/k.svg"
+codepoint = "U+006B"
+
+[[glyph]]
+name = "l"
+svg = "glyphs/l.svg"
+codepoint = "U+006C"
+
+[[glyph]]
+name = "m"
+svg = "glyphs/m.svg"
+codepoint = "U+006D"
+
+[[glyph]]
+name = "n"
+svg = "glyphs/n.svg"
+codepoint = "U+006E"
+
+[[glyph]]
+name = "o"
+svg = "glyphs/o.svg"
+codepoint = "U+006F"
+
+[[glyph]]
+name = "p"
+svg = "glyphs/p.svg"
+codepoint = "U+0070"
+
+[[glyph]]
+name = "q"
+svg = "glyphs/q.svg"
+codepoint = "U+0071"
+
+[[glyph]]
+name = "r"
+svg = "glyphs/r.svg"
+codepoint = "U+0072"
+
+[[glyph]]
+name = "s"
+svg = "glyphs/s.svg"
+codepoint = "U+0073"
+
+[[glyph]]
+name = "t"
+svg = "glyphs/t.svg"
+codepoint = "U+0074"
+
+[[glyph]]
+name = "u"
+svg = "glyphs/u.svg"
+codepoint = "U+0075"
+
+[[glyph]]
+name = "v"
+svg = "glyphs/v.svg"
+codepoint = "U+0076"
+
+[[glyph]]
+name = "w"
+svg = "glyphs/w.svg"
+codepoint = "U+0077"
+
+[[glyph]]
+name = "x"
+svg = "glyphs/x.svg"
+codepoint = "U+0078"
+
+[[glyph]]
+name = "y"
+svg = "glyphs/y.svg"
+codepoint = "U+0079"
+
+[[glyph]]
+name = "z"
+svg = "glyphs/z.svg"
+codepoint = "U+007A"
+
+[[glyph]]
+name = "braceleft"
+svg = "glyphs/braceleft.svg"
+codepoint = "U+007B"
+
+[[glyph]]
+name = "bar"
+svg = "glyphs/bar.svg"
+codepoint = "U+007C"
+
+[[glyph]]
+name = "braceright"
+svg = "glyphs/braceright.svg"
+codepoint = "U+007D"
+
+[[glyph]]
+name = "asciitilde"
+svg = "glyphs/asciitilde.svg"
+codepoint = "U+007E"
+
+[[glyph]]
+name = "a.sc"
+svg = "glyphs/a.sc.svg"
+
+[[glyph]]
+name = "b.sc"
+svg = "glyphs/b.sc.svg"
+
+[[glyph]]
+name = "c.sc"
+svg = "glyphs/c.sc.svg"
+
+[[glyph]]
+name = "d.sc"
+svg = "glyphs/d.sc.svg"
+
+[[glyph]]
+name = "e.sc"
+svg = "glyphs/e.sc.svg"
+
+[[glyph]]
+name = "f.sc"
+svg = "glyphs/f.sc.svg"
+
+[[glyph]]
+name = "g.sc"
+svg = "glyphs/g.sc.svg"
+
+[[glyph]]
+name = "h.sc"
+svg = "glyphs/h.sc.svg"
+
+[[glyph]]
+name = "i.sc"
+svg = "glyphs/i.sc.svg"
+
+[[glyph]]
+name = "j.sc"
+svg = "glyphs/j.sc.svg"
+
+[[glyph]]
+name = "k.sc"
+svg = "glyphs/k.sc.svg"
+
+[[glyph]]
+name = "l.sc"
+svg = "glyphs/l.sc.svg"
+
+[[glyph]]
+name = "m.sc"
+svg = "glyphs/m.sc.svg"
+
+[[glyph]]
+name = "n.sc"
+svg = "glyphs/n.sc.svg"
+
+[[glyph]]
+name = "o.sc"
+svg = "glyphs/o.sc.svg"
+
+[[glyph]]
+name = "p.sc"
+svg = "glyphs/p.sc.svg"
+
+[[glyph]]
+name = "q.sc"
+svg = "glyphs/q.sc.svg"
+
+[[glyph]]
+name = "r.sc"
+svg = "glyphs/r.sc.svg"
+
+[[glyph]]
+name = "s.sc"
+svg = "glyphs/s.sc.svg"
+
+[[glyph]]
+name = "t.sc"
+svg = "glyphs/t.sc.svg"
+
+[[glyph]]
+name = "u.sc"
+svg = "glyphs/u.sc.svg"
+
+[[glyph]]
+name = "v.sc"
+svg = "glyphs/v.sc.svg"
+
+[[glyph]]
+name = "w.sc"
+svg = "glyphs/w.sc.svg"
+
+[[glyph]]
+name = "x.sc"
+svg = "glyphs/x.sc.svg"
+
+[[glyph]]
+name = "y.sc"
+svg = "glyphs/y.sc.svg"
+
+[[glyph]]
+name = "z.sc"
+svg = "glyphs/z.sc.svg"
+
+[[glyph]]
+name = "a.pc"
+svg = "glyphs/a.pc.svg"
+
+[[glyph]]
+name = "b.pc"
+svg = "glyphs/b.pc.svg"
+
+[[glyph]]
+name = "c.pc"
+svg = "glyphs/c.pc.svg"
+
+[[glyph]]
+name = "d.pc"
+svg = "glyphs/d.pc.svg"
+
+[[glyph]]
+name = "e.pc"
+svg = "glyphs/e.pc.svg"
+
+[[glyph]]
+name = "f.pc"
+svg = "glyphs/f.pc.svg"
+
+[[glyph]]
+name = "g.pc"
+svg = "glyphs/g.pc.svg"
+
+[[glyph]]
+name = "h.pc"
+svg = "glyphs/h.pc.svg"
+
+[[glyph]]
+name = "i.pc"
+svg = "glyphs/i.pc.svg"
+
+[[glyph]]
+name = "j.pc"
+svg = "glyphs/j.pc.svg"
+
+[[glyph]]
+name = "k.pc"
+svg = "glyphs/k.pc.svg"
+
+[[glyph]]
+name = "l.pc"
+svg = "glyphs/l.pc.svg"
+
+[[glyph]]
+name = "m.pc"
+svg = "glyphs/m.pc.svg"
+
+[[glyph]]
+name = "n.pc"
+svg = "glyphs/n.pc.svg"
+
+[[glyph]]
+name = "o.pc"
+svg = "glyphs/o.pc.svg"
+
+[[glyph]]
+name = "p.pc"
+svg = "glyphs/p.pc.svg"
+
+[[glyph]]
+name = "q.pc"
+svg = "glyphs/q.pc.svg"
+
+[[glyph]]
+name = "r.pc"
+svg = "glyphs/r.pc.svg"
+
+[[glyph]]
+name = "s.pc"
+svg = "glyphs/s.pc.svg"
+
+[[glyph]]
+name = "t.pc"
+svg = "glyphs/t.pc.svg"
+
+[[glyph]]
+name = "u.pc"
+svg = "glyphs/u.pc.svg"
+
+[[glyph]]
+name = "v.pc"
+svg = "glyphs/v.pc.svg"
+
+[[glyph]]
+name = "w.pc"
+svg = "glyphs/w.pc.svg"
+
+[[glyph]]
+name = "x.pc"
+svg = "glyphs/x.pc.svg"
+
+[[glyph]]
+name = "y.pc"
+svg = "glyphs/y.pc.svg"
+
+[[glyph]]
+name = "z.pc"
+svg = "glyphs/z.pc.svg"
+
+[[glyph]]
+name = "zero.pnum"
+svg = "glyphs/zero.pnum.svg"
+
+[[glyph]]
+name = "zero.ponum"
+svg = "glyphs/zero.ponum.svg"
+
+[[glyph]]
+name = "zero.onum"
+svg = "glyphs/zero.onum.svg"
+
+[[glyph]]
+name = "zero.sups"
+svg = "glyphs/zero.sups.svg"
+
+[[glyph]]
+name = "zero.numr"
+svg = "glyphs/zero.numr.svg"
+
+[[glyph]]
+name = "zero.dnom"
+svg = "glyphs/zero.dnom.svg"
+
+[[glyph]]
+name = "zero.subs"
+svg = "glyphs/zero.subs.svg"
+
+[[glyph]]
+name = "zero.circ"
+svg = "glyphs/zero.circ.svg"
+
+[[glyph]]
+name = "one.pnum"
+svg = "glyphs/one.pnum.svg"
+
+[[glyph]]
+name = "one.ponum"
+svg = "glyphs/one.ponum.svg"
+
+[[glyph]]
+name = "one.onum"
+svg = "glyphs/one.onum.svg"
+
+[[glyph]]
+name = "one.sups"
+svg = "glyphs/one.sups.svg"
+
+[[glyph]]
+name = "one.numr"
+svg = "glyphs/one.numr.svg"
+
+[[glyph]]
+name = "one.dnom"
+svg = "glyphs/one.dnom.svg"
+
+[[glyph]]
+name = "one.subs"
+svg = "glyphs/one.subs.svg"
+
+[[glyph]]
+name = "one.circ"
+svg = "glyphs/one.circ.svg"
+
+[[glyph]]
+name = "two.pnum"
+svg = "glyphs/two.pnum.svg"
+
+[[glyph]]
+name = "two.ponum"
+svg = "glyphs/two.ponum.svg"
+
+[[glyph]]
+name = "two.onum"
+svg = "glyphs/two.onum.svg"
+
+[[glyph]]
+name = "two.sups"
+svg = "glyphs/two.sups.svg"
+
+[[glyph]]
+name = "two.numr"
+svg = "glyphs/two.numr.svg"
+
+[[glyph]]
+name = "two.dnom"
+svg = "glyphs/two.dnom.svg"
+
+[[glyph]]
+name = "two.subs"
+svg = "glyphs/two.subs.svg"
+
+[[glyph]]
+name = "two.circ"
+svg = "glyphs/two.circ.svg"
+
+[[glyph]]
+name = "three.pnum"
+svg = "glyphs/three.pnum.svg"
+
+[[glyph]]
+name = "three.ponum"
+svg = "glyphs/three.ponum.svg"
+
+[[glyph]]
+name = "three.onum"
+svg = "glyphs/three.onum.svg"
+
+[[glyph]]
+name = "three.sups"
+svg = "glyphs/three.sups.svg"
+
+[[glyph]]
+name = "three.numr"
+svg = "glyphs/three.numr.svg"
+
+[[glyph]]
+name = "three.dnom"
+svg = "glyphs/three.dnom.svg"
+
+[[glyph]]
+name = "three.subs"
+svg = "glyphs/three.subs.svg"
+
+[[glyph]]
+name = "three.circ"
+svg = "glyphs/three.circ.svg"
+
+[[glyph]]
+name = "four.pnum"
+svg = "glyphs/four.pnum.svg"
+
+[[glyph]]
+name = "four.ponum"
+svg = "glyphs/four.ponum.svg"
+
+[[glyph]]
+name = "four.onum"
+svg = "glyphs/four.onum.svg"
+
+[[glyph]]
+name = "four.sups"
+svg = "glyphs/four.sups.svg"
+
+[[glyph]]
+name = "four.numr"
+svg = "glyphs/four.numr.svg"
+
+[[glyph]]
+name = "four.dnom"
+svg = "glyphs/four.dnom.svg"
+
+[[glyph]]
+name = "four.subs"
+svg = "glyphs/four.subs.svg"
+
+[[glyph]]
+name = "four.circ"
+svg = "glyphs/four.circ.svg"
+
+[[glyph]]
+name = "five.pnum"
+svg = "glyphs/five.pnum.svg"
+
+[[glyph]]
+name = "five.ponum"
+svg = "glyphs/five.ponum.svg"
+
+[[glyph]]
+name = "five.onum"
+svg = "glyphs/five.onum.svg"
+
+[[glyph]]
+name = "five.sups"
+svg = "glyphs/five.sups.svg"
+
+[[glyph]]
+name = "five.numr"
+svg = "glyphs/five.numr.svg"
+
+[[glyph]]
+name = "five.dnom"
+svg = "glyphs/five.dnom.svg"
+
+[[glyph]]
+name = "five.subs"
+svg = "glyphs/five.subs.svg"
+
+[[glyph]]
+name = "five.circ"
+svg = "glyphs/five.circ.svg"
+
+[[glyph]]
+name = "six.pnum"
+svg = "glyphs/six.pnum.svg"
+
+[[glyph]]
+name = "six.ponum"
+svg = "glyphs/six.ponum.svg"
+
+[[glyph]]
+name = "six.onum"
+svg = "glyphs/six.onum.svg"
+
+[[glyph]]
+name = "six.sups"
+svg = "glyphs/six.sups.svg"
+
+[[glyph]]
+name = "six.numr"
+svg = "glyphs/six.numr.svg"
+
+[[glyph]]
+name = "six.dnom"
+svg = "glyphs/six.dnom.svg"
+
+[[glyph]]
+name = "six.subs"
+svg = "glyphs/six.subs.svg"
+
+[[glyph]]
+name = "six.circ"
+svg = "glyphs/six.circ.svg"
+
+[[glyph]]
+name = "seven.pnum"
+svg = "glyphs/seven.pnum.svg"
+
+[[glyph]]
+name = "seven.ponum"
+svg = "glyphs/seven.ponum.svg"
+
+[[glyph]]
+name = "seven.onum"
+svg = "glyphs/seven.onum.svg"
+
+[[glyph]]
+name = "seven.sups"
+svg = "glyphs/seven.sups.svg"
+
+[[glyph]]
+name = "seven.numr"
+svg = "glyphs/seven.numr.svg"
+
+[[glyph]]
+name = "seven.dnom"
+svg = "glyphs/seven.dnom.svg"
+
+[[glyph]]
+name = "seven.subs"
+svg = "glyphs/seven.subs.svg"
+
+[[glyph]]
+name = "seven.circ"
+svg = "glyphs/seven.circ.svg"
+
+[[glyph]]
+name = "eight.pnum"
+svg = "glyphs/eight.pnum.svg"
+
+[[glyph]]
+name = "eight.ponum"
+svg = "glyphs/eight.ponum.svg"
+
+[[glyph]]
+name = "eight.onum"
+svg = "glyphs/eight.onum.svg"
+
+[[glyph]]
+name = "eight.sups"
+svg = "glyphs/eight.sups.svg"
+
+[[glyph]]
+name = "eight.numr"
+svg = "glyphs/eight.numr.svg"
+
+[[glyph]]
+name = "eight.dnom"
+svg = "glyphs/eight.dnom.svg"
+
+[[glyph]]
+name = "eight.subs"
+svg = "glyphs/eight.subs.svg"
+
+[[glyph]]
+name = "eight.circ"
+svg = "glyphs/eight.circ.svg"
+
+[[glyph]]
+name = "nine.pnum"
+svg = "glyphs/nine.pnum.svg"
+
+[[glyph]]
+name = "nine.ponum"
+svg = "glyphs/nine.ponum.svg"
+
+[[glyph]]
+name = "nine.onum"
+svg = "glyphs/nine.onum.svg"
+
+[[glyph]]
+name = "nine.sups"
+svg = "glyphs/nine.sups.svg"
+
+[[glyph]]
+name = "nine.numr"
+svg = "glyphs/nine.numr.svg"
+
+[[glyph]]
+name = "nine.dnom"
+svg = "glyphs/nine.dnom.svg"
+
+[[glyph]]
+name = "nine.subs"
+svg = "glyphs/nine.subs.svg"
+
+[[glyph]]
+name = "nine.circ"
+svg = "glyphs/nine.circ.svg"
+
+[[glyph]]
+name = "a.sups"
+svg = "glyphs/a.sups.svg"
+
+[[glyph]]
+name = "d.sups"
+svg = "glyphs/d.sups.svg"
+
+[[glyph]]
+name = "e.sups"
+svg = "glyphs/e.sups.svg"
+
+[[glyph]]
+name = "h.sups"
+svg = "glyphs/h.sups.svg"
+
+[[glyph]]
+name = "n.sups"
+svg = "glyphs/n.sups.svg"
+
+[[glyph]]
+name = "o.sups"
+svg = "glyphs/o.sups.svg"
+
+[[glyph]]
+name = "r.sups"
+svg = "glyphs/r.sups.svg"
+
+[[glyph]]
+name = "s.sups"
+svg = "glyphs/s.sups.svg"
+
+[[glyph]]
+name = "t.sups"
+svg = "glyphs/t.sups.svg"
+
+[[glyph]]
+name = "parenleft.case"
+svg = "glyphs/parenleft.case.svg"
+
+[[glyph]]
+name = "parenright.case"
+svg = "glyphs/parenright.case.svg"
+
+[[glyph]]
+name = "bracketleft.case"
+svg = "glyphs/bracketleft.case.svg"
+
+[[glyph]]
+name = "bracketright.case"
+svg = "glyphs/bracketright.case.svg"
+
+[[glyph]]
+name = "braceleft.case"
+svg = "glyphs/braceleft.case.svg"
+
+[[glyph]]
+name = "braceright.case"
+svg = "glyphs/braceright.case.svg"
+
+[[glyph]]
+name = "hyphen.case"
+svg = "glyphs/hyphen.case.svg"
+
+[[glyph]]
+name = "colon.case"
+svg = "glyphs/colon.case.svg"
+
+[[glyph]]
+name = "at.case"
+svg = "glyphs/at.case.svg"
+
+[[glyph]]
+name = "fraction"
+svg = "glyphs/fraction.svg"
+codepoint = "U+2044"
+
+[[glyph]]
+name = "one_slash_two"
+svg = "glyphs/one_slash_two.svg"
+
+[[glyph]]
+name = "one_slash_four"
+svg = "glyphs/one_slash_four.svg"
+
+[[glyph]]
+name = "three_slash_four"
+svg = "glyphs/three_slash_four.svg"
+
+[[glyph]]
+name = "zero.zero"
+svg = "glyphs/zero.zero.svg"
+
+[[glyph]]
+name = "one.alt"
+svg = "glyphs/one.alt.svg"
+
+[[glyph]]
+name = "a.alt"
+svg = "glyphs/a.alt.svg"
+
+[[glyph]]
+name = "g.alt"
+svg = "glyphs/g.alt.svg"
+
+[[glyph]]
+name = "I.alt"
+svg = "glyphs/I_.alt.svg"
+
+[[glyph]]
+name = "l.alt"
+svg = "glyphs/l.alt.svg"
+
+[[glyph]]
+name = "asterisk.six"
+svg = "glyphs/asterisk.six.svg"
+
+[[glyph]]
+name = "dollar.heavy"
+svg = "glyphs/dollar.heavy.svg"
+
+[[glyph]]
+name = "Q.swsh"
+svg = "glyphs/Q_.swsh.svg"
+
+[[glyph]]
+name = "R.swsh"
+svg = "glyphs/R_.swsh.svg"
+
+[[glyph]]
+name = "longs"
+svg = "glyphs/longs.svg"
+codepoint = "U+017F"
+
+[[glyph]]
+name = "dotlessi"
+svg = "glyphs/dotlessi.svg"
+codepoint = "U+0131"
+
+[[glyph]]
+name = "dotlessj"
+svg = "glyphs/dotlessj.svg"
+codepoint = "U+0237"
+
+[[glyph]]
+name = "i.TRK"
+svg = "glyphs/i.T_R_K_.svg"
+
+[[glyph]]
+name = "ornament.square"
+svg = "glyphs/ornament.square.svg"
+
+[[glyph]]
+name = "ornament.diamond"
+svg = "glyphs/ornament.diamond.svg"
+
+[[glyph]]
+name = "ornament.circle"
+svg = "glyphs/ornament.circle.svg"
+
+[[glyph]]
+name = "ornament.triangle"
+svg = "glyphs/ornament.triangle.svg"
+
+[[glyph]]
+name = "gravecomb"
+svg = "glyphs/gravecomb.svg"
+codepoint = "U+0300"
+advance = 0
+
+[[glyph]]
+name = "acutecomb"
+svg = "glyphs/acutecomb.svg"
+codepoint = "U+0301"
+advance = 0
+
+[[glyph]]
+name = "circumflexcomb"
+svg = "glyphs/circumflexcomb.svg"
+codepoint = "U+0302"
+advance = 0
+
+[[glyph]]
+name = "circumflexcomb.flat"
+svg = "glyphs/circumflexcomb.flat.svg"
+advance = 0
+
+[[glyph]]
+name = "tildecomb"
+svg = "glyphs/tildecomb.svg"
+codepoint = "U+0303"
+advance = 0
+
+[[glyph]]
+name = "dieresiscomb"
+svg = "glyphs/dieresiscomb.svg"
+codepoint = "U+0308"
+advance = 0
+
+[[glyph]]
+name = "macroncomb"
+svg = "glyphs/macroncomb.svg"
+codepoint = "U+0304"
+advance = 0
+
+[[glyph]]
+name = "dialytikatonoscomb"
+svg = "glyphs/dialytikatonoscomb.svg"
+codepoint = "U+0344"
+advance = 0
+
+[[glyph]]
+name = "f_f"
+svg = "glyphs/f_f.svg"
+
+[[glyph]]
+name = "f_i"
+svg = "glyphs/f_i.svg"
+
+[[glyph]]
+name = "f_l"
+svg = "glyphs/f_l.svg"
+
+[[glyph]]
+name = "f_j"
+svg = "glyphs/f_j.svg"
+
+[[glyph]]
+name = "f_f_i"
+svg = "glyphs/f_f_i.svg"
+
+[[glyph]]
+name = "f_f_l"
+svg = "glyphs/f_f_l.svg"
+
+[[glyph]]
+name = "t_t"
+svg = "glyphs/t_t.svg"
+
+[[glyph]]
+name = "s_t"
+svg = "glyphs/s_t.svg"
+
+[[glyph]]
+name = "T_h"
+svg = "glyphs/T__h.svg"
+
+[[glyph]]
+name = "longs_t"
+svg = "glyphs/longs_t.svg"
+
+[[glyph]]
+name = "minus"
+svg = "glyphs/minus.svg"
+codepoint = "U+2212"
+
+[[glyph]]
+name = "parenleft.v1"
+svg = "glyphs/parenleft.v1.svg"
+
+[[glyph]]
+name = "parenright.v1"
+svg = "glyphs/parenright.v1.svg"
+
+[[glyph]]
+name = "bracketleft.v1"
+svg = "glyphs/bracketleft.v1.svg"
+
+[[glyph]]
+name = "bracketright.v1"
+svg = "glyphs/bracketright.v1.svg"
+
+[[glyph]]
+name = "braceleft.v1"
+svg = "glyphs/braceleft.v1.svg"
+
+[[glyph]]
+name = "braceright.v1"
+svg = "glyphs/braceright.v1.svg"
+
+[[glyph]]
+name = "bar.v1"
+svg = "glyphs/bar.v1.svg"
+
+[[glyph]]
+name = "slash.v1"
+svg = "glyphs/slash.v1.svg"
+
+[[glyph]]
+name = "parenleft.v2"
+svg = "glyphs/parenleft.v2.svg"
+
+[[glyph]]
+name = "parenright.v2"
+svg = "glyphs/parenright.v2.svg"
+
+[[glyph]]
+name = "bracketleft.v2"
+svg = "glyphs/bracketleft.v2.svg"
+
+[[glyph]]
+name = "bracketright.v2"
+svg = "glyphs/bracketright.v2.svg"
+
+[[glyph]]
+name = "braceleft.v2"
+svg = "glyphs/braceleft.v2.svg"
+
+[[glyph]]
+name = "braceright.v2"
+svg = "glyphs/braceright.v2.svg"
+
+[[glyph]]
+name = "bar.v2"
+svg = "glyphs/bar.v2.svg"
+
+[[glyph]]
+name = "slash.v2"
+svg = "glyphs/slash.v2.svg"
+
+[[glyph]]
+name = "parenleft.v3"
+svg = "glyphs/parenleft.v3.svg"
+
+[[glyph]]
+name = "parenright.v3"
+svg = "glyphs/parenright.v3.svg"
+
+[[glyph]]
+name = "bracketleft.v3"
+svg = "glyphs/bracketleft.v3.svg"
+
+[[glyph]]
+name = "bracketright.v3"
+svg = "glyphs/bracketright.v3.svg"
+
+[[glyph]]
+name = "braceleft.v3"
+svg = "glyphs/braceleft.v3.svg"
+
+[[glyph]]
+name = "braceright.v3"
+svg = "glyphs/braceright.v3.svg"
+
+[[glyph]]
+name = "bar.v3"
+svg = "glyphs/bar.v3.svg"
+
+[[glyph]]
+name = "slash.v3"
+svg = "glyphs/slash.v3.svg"
+
+[[glyph]]
+name = "parenleft.top"
+svg = "glyphs/parenleft.top.svg"
+
+[[glyph]]
+name = "parenright.top"
+svg = "glyphs/parenright.top.svg"
+
+[[glyph]]
+name = "parenleft.bot"
+svg = "glyphs/parenleft.bot.svg"
+
+[[glyph]]
+name = "parenright.bot"
+svg = "glyphs/parenright.bot.svg"
+
+[[glyph]]
+name = "parenleft.ext"
+svg = "glyphs/parenleft.ext.svg"
+
+[[glyph]]
+name = "parenright.ext"
+svg = "glyphs/parenright.ext.svg"
+
+[[glyph]]
+name = "bracketleft.top"
+svg = "glyphs/bracketleft.top.svg"
+
+[[glyph]]
+name = "bracketright.top"
+svg = "glyphs/bracketright.top.svg"
+
+[[glyph]]
+name = "bracketleft.bot"
+svg = "glyphs/bracketleft.bot.svg"
+
+[[glyph]]
+name = "bracketright.bot"
+svg = "glyphs/bracketright.bot.svg"
+
+[[glyph]]
+name = "bracketleft.ext"
+svg = "glyphs/bracketleft.ext.svg"
+
+[[glyph]]
+name = "bracketright.ext"
+svg = "glyphs/bracketright.ext.svg"
+
+[[glyph]]
+name = "braceleft.top"
+svg = "glyphs/braceleft.top.svg"
+
+[[glyph]]
+name = "braceright.top"
+svg = "glyphs/braceright.top.svg"
+
+[[glyph]]
+name = "braceleft.bot"
+svg = "glyphs/braceleft.bot.svg"
+
+[[glyph]]
+name = "braceright.bot"
+svg = "glyphs/braceright.bot.svg"
+
+[[glyph]]
+name = "braceleft.mid"
+svg = "glyphs/braceleft.mid.svg"
+
+[[glyph]]
+name = "braceright.mid"
+svg = "glyphs/braceright.mid.svg"
+
+[[glyph]]
+name = "braceleft.ext"
+svg = "glyphs/braceleft.ext.svg"
+
+[[glyph]]
+name = "braceright.ext"
+svg = "glyphs/braceright.ext.svg"
+
+[[glyph]]
+name = "bar.ext"
+svg = "glyphs/bar.ext.svg"
+
+[[glyph]]
+name = "A.ssty"
+svg = "glyphs/A_.ssty.svg"
+
+[[glyph]]
+name = "B.ssty"
+svg = "glyphs/B_.ssty.svg"
+
+[[glyph]]
+name = "C.ssty"
+svg = "glyphs/C_.ssty.svg"
+
+[[glyph]]
+name = "D.ssty"
+svg = "glyphs/D_.ssty.svg"
+
+[[glyph]]
+name = "E.ssty"
+svg = "glyphs/E_.ssty.svg"
+
+[[glyph]]
+name = "F.ssty"
+svg = "glyphs/F_.ssty.svg"
+
+[[glyph]]
+name = "G.ssty"
+svg = "glyphs/G_.ssty.svg"
+
+[[glyph]]
+name = "H.ssty"
+svg = "glyphs/H_.ssty.svg"
+
+[[glyph]]
+name = "I.ssty"
+svg = "glyphs/I_.ssty.svg"
+
+[[glyph]]
+name = "J.ssty"
+svg = "glyphs/J_.ssty.svg"
+
+[[glyph]]
+name = "K.ssty"
+svg = "glyphs/K_.ssty.svg"
+
+[[glyph]]
+name = "L.ssty"
+svg = "glyphs/L_.ssty.svg"
+
+[[glyph]]
+name = "M.ssty"
+svg = "glyphs/M_.ssty.svg"
+
+[[glyph]]
+name = "N.ssty"
+svg = "glyphs/N_.ssty.svg"
+
+[[glyph]]
+name = "O.ssty"
+svg = "glyphs/O_.ssty.svg"
+
+[[glyph]]
+name = "P.ssty"
+svg = "glyphs/P_.ssty.svg"
+
+[[glyph]]
+name = "Q.ssty"
+svg = "glyphs/Q_.ssty.svg"
+
+[[glyph]]
+name = "R.ssty"
+svg = "glyphs/R_.ssty.svg"
+
+[[glyph]]
+name = "S.ssty"
+svg = "glyphs/S_.ssty.svg"
+
+[[glyph]]
+name = "T.ssty"
+svg = "glyphs/T_.ssty.svg"
+
+[[glyph]]
+name = "U.ssty"
+svg = "glyphs/U_.ssty.svg"
+
+[[glyph]]
+name = "V.ssty"
+svg = "glyphs/V_.ssty.svg"
+
+[[glyph]]
+name = "W.ssty"
+svg = "glyphs/W_.ssty.svg"
+
+[[glyph]]
+name = "X.ssty"
+svg = "glyphs/X_.ssty.svg"
+
+[[glyph]]
+name = "Y.ssty"
+svg = "glyphs/Y_.ssty.svg"
+
+[[glyph]]
+name = "Z.ssty"
+svg = "glyphs/Z_.ssty.svg"
+
+[[glyph]]
+name = "a.ssty"
+svg = "glyphs/a.ssty.svg"
+
+[[glyph]]
+name = "b.ssty"
+svg = "glyphs/b.ssty.svg"
+
+[[glyph]]
+name = "c.ssty"
+svg = "glyphs/c.ssty.svg"
+
+[[glyph]]
+name = "d.ssty"
+svg = "glyphs/d.ssty.svg"
+
+[[glyph]]
+name = "e.ssty"
+svg = "glyphs/e.ssty.svg"
+
+[[glyph]]
+name = "f.ssty"
+svg = "glyphs/f.ssty.svg"
+
+[[glyph]]
+name = "g.ssty"
+svg = "glyphs/g.ssty.svg"
+
+[[glyph]]
+name = "h.ssty"
+svg = "glyphs/h.ssty.svg"
+
+[[glyph]]
+name = "i.ssty"
+svg = "glyphs/i.ssty.svg"
+
+[[glyph]]
+name = "j.ssty"
+svg = "glyphs/j.ssty.svg"
+
+[[glyph]]
+name = "k.ssty"
+svg = "glyphs/k.ssty.svg"
+
+[[glyph]]
+name = "l.ssty"
+svg = "glyphs/l.ssty.svg"
+
+[[glyph]]
+name = "m.ssty"
+svg = "glyphs/m.ssty.svg"
+
+[[glyph]]
+name = "n.ssty"
+svg = "glyphs/n.ssty.svg"
+
+[[glyph]]
+name = "o.ssty"
+svg = "glyphs/o.ssty.svg"
+
+[[glyph]]
+name = "p.ssty"
+svg = "glyphs/p.ssty.svg"
+
+[[glyph]]
+name = "q.ssty"
+svg = "glyphs/q.ssty.svg"
+
+[[glyph]]
+name = "r.ssty"
+svg = "glyphs/r.ssty.svg"
+
+[[glyph]]
+name = "s.ssty"
+svg = "glyphs/s.ssty.svg"
+
+[[glyph]]
+name = "t.ssty"
+svg = "glyphs/t.ssty.svg"
+
+[[glyph]]
+name = "u.ssty"
+svg = "glyphs/u.ssty.svg"
+
+[[glyph]]
+name = "v.ssty"
+svg = "glyphs/v.ssty.svg"
+
+[[glyph]]
+name = "w.ssty"
+svg = "glyphs/w.ssty.svg"
+
+[[glyph]]
+name = "x.ssty"
+svg = "glyphs/x.ssty.svg"
+
+[[glyph]]
+name = "y.ssty"
+svg = "glyphs/y.ssty.svg"
+
+[[glyph]]
+name = "z.ssty"
+svg = "glyphs/z.ssty.svg"
+
+[[glyph]]
+name = "zero.ssty"
+svg = "glyphs/zero.ssty.svg"
+
+[[glyph]]
+name = "one.ssty"
+svg = "glyphs/one.ssty.svg"
+
+[[glyph]]
+name = "two.ssty"
+svg = "glyphs/two.ssty.svg"
+
+[[glyph]]
+name = "three.ssty"
+svg = "glyphs/three.ssty.svg"
+
+[[glyph]]
+name = "four.ssty"
+svg = "glyphs/four.ssty.svg"
+
+[[glyph]]
+name = "five.ssty"
+svg = "glyphs/five.ssty.svg"
+
+[[glyph]]
+name = "six.ssty"
+svg = "glyphs/six.ssty.svg"
+
+[[glyph]]
+name = "seven.ssty"
+svg = "glyphs/seven.ssty.svg"
+
+[[glyph]]
+name = "eight.ssty"
+svg = "glyphs/eight.ssty.svg"
+
+[[glyph]]
+name = "nine.ssty"
+svg = "glyphs/nine.ssty.svg"
+
+[[lookup]]
+name = "turkish_i"
+kind = "single"
+map = { i = "i.TRK" }
+
+[[lookup]]
+name = "split_marks"
+kind = "multiple"
+map = { dialytikatonoscomb = ["dieresiscomb", "acutecomb"] }
+
+[[lookup]]
+name = "dotless"
+kind = "single"
+map = { i = "dotlessi", j = "dotlessj", "i.TRK" = "dotlessi" }
+
+[[lookup]]
+name = "soft_dotted"
+kind = "chain"
+rules = [{ input = [["i", "j", "i.TRK"]], after = [["@marks"]], apply = [{ at = 0, lookup = "dotless" }] }]
+
+[[lookup]]
+name = "fraction_slash"
+kind = "single"
+map = { slash = "fraction" }
+
+[[lookup]]
+name = "denominators"
+kind = "single"
+map = { zero = "zero.dnom", one = "one.dnom", two = "two.dnom", three = "three.dnom", four = "four.dnom", five = "five.dnom", six = "six.dnom", seven = "seven.dnom", eight = "eight.dnom", nine = "nine.dnom" }
+
+[[lookup]]
+name = "fraction_bar"
+kind = "chain"
+rules = [{ before = [["@digits"]], input = [["slash"]], after = [["@digits"]], apply = [{ at = 0, lookup = "fraction_slash" }] }]
+
+[[lookup]]
+name = "fraction_numerators"
+kind = "reverse"
+rules = [{ map = { zero = "zero.numr", one = "one.numr", two = "two.numr", three = "three.numr", four = "four.numr", five = "five.numr", six = "six.numr", seven = "seven.numr", eight = "eight.numr", nine = "nine.numr" }, after = [["fraction", "@numerators"]] }]
+
+[[lookup]]
+name = "fraction_denominators"
+kind = "chain"
+rules = [{ before = [["fraction", "@denominators"]], input = [["@digits"]], apply = [{ at = 0, lookup = "denominators" }] }]
+
+[[lookup]]
+name = "stacked_fractions"
+kind = "ligature"
+rules = [{ components = ["one", "slash", "two"], glyph = "one_slash_two" }, { components = ["one", "slash", "four"], glyph = "one_slash_four" }, { components = ["three", "slash", "four"], glyph = "three_slash_four" }]
+
+[[lookup]]
+name = "numerators"
+kind = "single"
+map = { zero = "zero.numr", one = "one.numr", two = "two.numr", three = "three.numr", four = "four.numr", five = "five.numr", six = "six.numr", seven = "seven.numr", eight = "eight.numr", nine = "nine.numr" }
+
+[[lookup]]
+name = "superiors"
+kind = "single"
+map = { zero = "zero.sups", one = "one.sups", two = "two.sups", three = "three.sups", four = "four.sups", five = "five.sups", six = "six.sups", seven = "seven.sups", eight = "eight.sups", nine = "nine.sups", a = "a.sups", d = "d.sups", e = "e.sups", h = "h.sups", n = "n.sups", o = "o.sups", r = "r.sups", s = "s.sups", t = "t.sups" }
+
+[[lookup]]
+name = "inferiors"
+kind = "single"
+map = { zero = "zero.subs", one = "one.subs", two = "two.subs", three = "three.subs", four = "four.subs", five = "five.subs", six = "six.subs", seven = "seven.subs", eight = "eight.subs", nine = "nine.subs" }
+
+[[lookup]]
+name = "ordinals"
+kind = "chain"
+rules = [{ before = [["@digits", "@ordinals"]], input = [["a", "d", "e", "h", "n", "o", "r", "s", "t"]], apply = [{ at = 0, lookup = "superiors" }] }]
+
+[[lookup]]
+name = "small_capitals"
+kind = "single"
+map = { a = "a.sc", b = "b.sc", c = "c.sc", d = "d.sc", e = "e.sc", f = "f.sc", g = "g.sc", h = "h.sc", i = "i.sc", j = "j.sc", k = "k.sc", l = "l.sc", m = "m.sc", n = "n.sc", o = "o.sc", p = "p.sc", q = "q.sc", r = "r.sc", s = "s.sc", t = "t.sc", u = "u.sc", v = "v.sc", w = "w.sc", x = "x.sc", y = "y.sc", z = "z.sc" }
+
+[[lookup]]
+name = "capitals_to_small"
+kind = "single"
+map = { A = "a.sc", B = "b.sc", C = "c.sc", D = "d.sc", E = "e.sc", F = "f.sc", G = "g.sc", H = "h.sc", I = "i.sc", J = "j.sc", K = "k.sc", L = "l.sc", M = "m.sc", N = "n.sc", O = "o.sc", P = "p.sc", Q = "q.sc", R = "r.sc", S = "s.sc", T = "t.sc", U = "u.sc", V = "v.sc", W = "w.sc", X = "x.sc", Y = "y.sc", Z = "z.sc" }
+
+[[lookup]]
+name = "petite_capitals"
+kind = "single"
+map = { a = "a.pc", b = "b.pc", c = "c.pc", d = "d.pc", e = "e.pc", f = "f.pc", g = "g.pc", h = "h.pc", i = "i.pc", j = "j.pc", k = "k.pc", l = "l.pc", m = "m.pc", n = "n.pc", o = "o.pc", p = "p.pc", q = "q.pc", r = "r.pc", s = "s.pc", t = "t.pc", u = "u.pc", v = "v.pc", w = "w.pc", x = "x.pc", y = "y.pc", z = "z.pc" }
+
+[[lookup]]
+name = "capitals_to_petite"
+kind = "single"
+map = { A = "a.pc", B = "b.pc", C = "c.pc", D = "d.pc", E = "e.pc", F = "f.pc", G = "g.pc", H = "h.pc", I = "i.pc", J = "j.pc", K = "k.pc", L = "l.pc", M = "m.pc", N = "n.pc", O = "o.pc", P = "p.pc", Q = "q.pc", R = "r.pc", S = "s.pc", T = "t.pc", U = "u.pc", V = "v.pc", W = "w.pc", X = "x.pc", Y = "y.pc", Z = "z.pc" }
+
+[[lookup]]
+name = "case_forms"
+kind = "single"
+map = { parenleft = "parenleft.case", parenright = "parenright.case", bracketleft = "bracketleft.case", bracketright = "bracketright.case", braceleft = "braceleft.case", braceright = "braceright.case", hyphen = "hyphen.case", colon = "colon.case", at = "at.case" }
+
+[[lookup]]
+name = "old_style_all"
+kind = "single"
+map = { zero = "zero.onum", one = "one.onum", two = "two.onum", three = "three.onum", four = "four.onum", five = "five.onum", six = "six.onum", seven = "seven.onum", eight = "eight.onum", nine = "nine.onum", "zero.pnum" = "zero.ponum", "one.pnum" = "one.ponum", "two.pnum" = "two.ponum", "three.pnum" = "three.ponum", "four.pnum" = "four.ponum", "five.pnum" = "five.ponum", "six.pnum" = "six.ponum", "seven.pnum" = "seven.ponum", "eight.pnum" = "eight.ponum", "nine.pnum" = "nine.ponum" }
+
+[[lookup]]
+name = "proportional"
+kind = "single"
+map = { zero = "zero.pnum", one = "one.pnum", two = "two.pnum", three = "three.pnum", four = "four.pnum", five = "five.pnum", six = "six.pnum", seven = "seven.pnum", eight = "eight.pnum", nine = "nine.pnum", "zero.onum" = "zero.ponum", "one.onum" = "one.ponum", "two.onum" = "two.ponum", "three.onum" = "three.ponum", "four.onum" = "four.ponum", "five.onum" = "five.ponum", "six.onum" = "six.ponum", "seven.onum" = "seven.ponum", "eight.onum" = "eight.ponum", "nine.onum" = "nine.ponum" }
+
+[[lookup]]
+name = "lining"
+kind = "single"
+map = { "zero.onum" = "zero", "one.onum" = "one", "two.onum" = "two", "three.onum" = "three", "four.onum" = "four", "five.onum" = "five", "six.onum" = "six", "seven.onum" = "seven", "eight.onum" = "eight", "nine.onum" = "nine", "zero.ponum" = "zero.pnum", "one.ponum" = "one.pnum", "two.ponum" = "two.pnum", "three.ponum" = "three.pnum", "four.ponum" = "four.pnum", "five.ponum" = "five.pnum", "six.ponum" = "six.pnum", "seven.ponum" = "seven.pnum", "eight.ponum" = "eight.pnum", "nine.ponum" = "nine.pnum" }
+
+[[lookup]]
+name = "tabular"
+kind = "single"
+map = { "zero.pnum" = "zero", "one.pnum" = "one", "two.pnum" = "two", "three.pnum" = "three", "four.pnum" = "four", "five.pnum" = "five", "six.pnum" = "six", "seven.pnum" = "seven", "eight.pnum" = "eight", "nine.pnum" = "nine", "zero.ponum" = "zero.onum", "one.ponum" = "one.onum", "two.ponum" = "two.onum", "three.ponum" = "three.onum", "four.ponum" = "four.onum", "five.ponum" = "five.onum", "six.ponum" = "six.onum", "seven.ponum" = "seven.onum", "eight.ponum" = "eight.onum", "nine.ponum" = "nine.onum" }
+
+[[lookup]]
+name = "slashed_zero"
+kind = "single"
+map = { zero = "zero.zero" }
+
+[[lookup]]
+name = "circled"
+kind = "single"
+map = { zero = "zero.circ", one = "one.circ", two = "two.circ", three = "three.circ", four = "four.circ", five = "five.circ", six = "six.circ", seven = "seven.circ", eight = "eight.circ", nine = "nine.circ" }
+
+[[lookup]]
+name = "variant_a"
+kind = "single"
+map = { a = "a.alt" }
+
+[[lookup]]
+name = "variant_g"
+kind = "single"
+map = { g = "g.alt" }
+
+[[lookup]]
+name = "variant_cap_i"
+kind = "single"
+map = { I = "I.alt" }
+
+[[lookup]]
+name = "variant_l"
+kind = "single"
+map = { l = "l.alt" }
+
+[[lookup]]
+name = "variant_one"
+kind = "single"
+map = { one = "one.alt" }
+
+[[lookup]]
+name = "variant_asterisk"
+kind = "single"
+map = { asterisk = "asterisk.six" }
+
+[[lookup]]
+name = "variant_dollar"
+kind = "single"
+map = { dollar = "dollar.heavy" }
+
+[[lookup]]
+name = "single_storey"
+kind = "single"
+map = { a = "a.alt", g = "g.alt" }
+
+[[lookup]]
+name = "distinct"
+kind = "single"
+map = { zero = "zero.zero", I = "I.alt", one = "one.alt", l = "l.alt" }
+
+[[lookup]]
+name = "stylistic"
+kind = "single"
+map = { a = "a.alt", g = "g.alt", I = "I.alt", l = "l.alt", one = "one.alt", asterisk = "asterisk.six", dollar = "dollar.heavy" }
+
+[[lookup]]
+name = "ornaments"
+kind = "alternate"
+map = { asterisk = ["ornament.square", "ornament.diamond", "ornament.circle", "ornament.triangle"] }
+
+[[lookup]]
+name = "random"
+kind = "alternate"
+map = { "ornament.square" = ["ornament.square", "ornament.diamond", "ornament.circle", "ornament.triangle"] }
+
+[[lookup]]
+name = "swashes"
+kind = "single"
+map = { Q = "Q.swsh", R = "R.swsh" }
+
+[[lookup]]
+name = "contextual_swashes"
+kind = "context"
+rules = [{ input = [["Q", "R"], ["@lower"]], apply = [{ at = 0, lookup = "swashes" }] }]
+
+[[lookup]]
+name = "historical"
+kind = "single"
+map = { s = "longs" }
+
+[[lookup]]
+name = "historical_ligatures"
+kind = "ligature"
+rules = [{ components = ["longs", "t"], glyph = "longs_t" }]
+
+[[lookup]]
+name = "required_ligatures"
+kind = "ligature"
+rules = [{ components = ["f", "j"], glyph = "f_j" }]
+
+[[lookup]]
+name = "standard_ligatures"
+kind = "ligature"
+rules = [{ components = ["f", "f", "i"], glyph = "f_f_i" }, { components = ["f", "f", "l"], glyph = "f_f_l" }, { components = ["f", "f"], glyph = "f_f" }, { components = ["f", "i"], glyph = "f_i" }, { components = ["f", "l"], glyph = "f_l" }]
+
+[[lookup]]
+name = "contextual_ligatures"
+kind = "ligature"
+rules = [{ components = ["t", "t"], glyph = "t_t" }]
+
+[[lookup]]
+name = "discretionary_ligatures"
+kind = "ligature"
+rules = [{ components = ["s", "t"], glyph = "s_t" }, { components = ["T", "h"], glyph = "T_h" }]
+
+[[lookup]]
+name = "dotless_forms"
+kind = "single"
+map = { i = "dotlessi", j = "dotlessj" }
+
+[[lookup]]
+name = "flat_accents"
+kind = "single"
+map = { circumflexcomb = "circumflexcomb.flat" }
+
+[[lookup]]
+name = "script_style"
+kind = "alternate"
+map = { A = ["A.ssty"], B = ["B.ssty"], C = ["C.ssty"], D = ["D.ssty"], E = ["E.ssty"], F = ["F.ssty"], G = ["G.ssty"], H = ["H.ssty"], I = ["I.ssty"], J = ["J.ssty"], K = ["K.ssty"], L = ["L.ssty"], M = ["M.ssty"], N = ["N.ssty"], O = ["O.ssty"], P = ["P.ssty"], Q = ["Q.ssty"], R = ["R.ssty"], S = ["S.ssty"], T = ["T.ssty"], U = ["U.ssty"], V = ["V.ssty"], W = ["W.ssty"], X = ["X.ssty"], Y = ["Y.ssty"], Z = ["Z.ssty"], a = ["a.ssty"], b = ["b.ssty"], c = ["c.ssty"], d = ["d.ssty"], e = ["e.ssty"], f = ["f.ssty"], g = ["g.ssty"], h = ["h.ssty"], i = ["i.ssty"], j = ["j.ssty"], k = ["k.ssty"], l = ["l.ssty"], m = ["m.ssty"], n = ["n.ssty"], o = ["o.ssty"], p = ["p.ssty"], q = ["q.ssty"], r = ["r.ssty"], s = ["s.ssty"], t = ["t.ssty"], u = ["u.ssty"], v = ["v.ssty"], w = ["w.ssty"], x = ["x.ssty"], y = ["y.ssty"], z = ["z.ssty"], zero = ["zero.ssty"], one = ["one.ssty"], two = ["two.ssty"], three = ["three.ssty"], four = ["four.ssty"], five = ["five.ssty"], six = ["six.ssty"], seven = ["seven.ssty"], eight = ["eight.ssty"], nine = ["nine.ssty"] }
+
+[[lookup]]
+name = "all_alternates"
+kind = "alternate"
+map = { zero = ["zero.dnom", "zero.numr", "zero.sups", "zero.subs", "zero.onum", "zero.pnum", "zero.ponum", "zero.zero", "zero.circ"], one = ["one.dnom", "one.numr", "one.sups", "one.subs", "one.onum", "one.pnum", "one.ponum", "one.circ", "one.alt"], two = ["two.dnom", "two.numr", "two.sups", "two.subs", "two.onum", "two.pnum", "two.ponum", "two.circ"], three = ["three.dnom", "three.numr", "three.sups", "three.subs", "three.onum", "three.pnum", "three.ponum", "three.circ"], four = ["four.dnom", "four.numr", "four.sups", "four.subs", "four.onum", "four.pnum", "four.ponum", "four.circ"], five = ["five.dnom", "five.numr", "five.sups", "five.subs", "five.onum", "five.pnum", "five.ponum", "five.circ"], six = ["six.dnom", "six.numr", "six.sups", "six.subs", "six.onum", "six.pnum", "six.ponum", "six.circ"], seven = ["seven.dnom", "seven.numr", "seven.sups", "seven.subs", "seven.onum", "seven.pnum", "seven.ponum", "seven.circ"], eight = ["eight.dnom", "eight.numr", "eight.sups", "eight.subs", "eight.onum", "eight.pnum", "eight.ponum", "eight.circ"], nine = ["nine.dnom", "nine.numr", "nine.sups", "nine.subs", "nine.onum", "nine.pnum", "nine.ponum", "nine.circ"], a = ["a.sups", "a.sc", "a.pc", "a.alt"], d = ["d.sups", "d.sc", "d.pc"], e = ["e.sups", "e.sc", "e.pc"], h = ["h.sups", "h.sc", "h.pc"], n = ["n.sups", "n.sc", "n.pc"], o = ["o.sups", "o.sc", "o.pc"], r = ["r.sups", "r.sc", "r.pc"], s = ["s.sups", "s.sc", "s.pc", "longs"], t = ["t.sups", "t.sc", "t.pc"], b = ["b.sc", "b.pc"], c = ["c.sc", "c.pc"], f = ["f.sc", "f.pc"], g = ["g.sc", "g.pc", "g.alt"], i = ["i.sc", "i.pc"], j = ["j.sc", "j.pc"], k = ["k.sc", "k.pc"], l = ["l.sc", "l.pc", "l.alt"], m = ["m.sc", "m.pc"], p = ["p.sc", "p.pc"], q = ["q.sc", "q.pc"], u = ["u.sc", "u.pc"], v = ["v.sc", "v.pc"], w = ["w.sc", "w.pc"], x = ["x.sc", "x.pc"], y = ["y.sc", "y.pc"], z = ["z.sc", "z.pc"], A = ["a.sc", "a.pc"], B = ["b.sc", "b.pc"], C = ["c.sc", "c.pc"], D = ["d.sc", "d.pc"], E = ["e.sc", "e.pc"], F = ["f.sc", "f.pc"], G = ["g.sc", "g.pc"], H = ["h.sc", "h.pc"], I = ["i.sc", "i.pc", "I.alt"], J = ["j.sc", "j.pc"], K = ["k.sc", "k.pc"], L = ["l.sc", "l.pc"], M = ["m.sc", "m.pc"], N = ["n.sc", "n.pc"], O = ["o.sc", "o.pc"], P = ["p.sc", "p.pc"], Q = ["q.sc", "q.pc", "Q.swsh"], R = ["r.sc", "r.pc", "R.swsh"], S = ["s.sc", "s.pc"], T = ["t.sc", "t.pc"], U = ["u.sc", "u.pc"], V = ["v.sc", "v.pc"], W = ["w.sc", "w.pc"], X = ["x.sc", "x.pc"], Y = ["y.sc", "y.pc"], Z = ["z.sc", "z.pc"], parenleft = ["parenleft.case"], parenright = ["parenright.case"], bracketleft = ["bracketleft.case"], bracketright = ["bracketright.case"], braceleft = ["braceleft.case"], braceright = ["braceright.case"], hyphen = ["hyphen.case"], colon = ["colon.case"], at = ["at.case"], asterisk = ["asterisk.six"], dollar = ["dollar.heavy"] }
+
+[[lookup]]
+name = "raise_colon"
+kind = "adjust"
+values = { colon = { y = 89 } }
+
+[[lookup]]
+name = "time_colon"
+kind = "position_chain"
+rules = [{ before = [["@digits"]], input = [["colon"]], after = [["@digits"]], apply = [{ at = 0, lookup = "raise_colon" }] }]
+
+[[lookup]]
+name = "capital_spacing"
+kind = "adjust"
+values = { A = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, B = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, C = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, D = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, E = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, F = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, G = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, H = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, I = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, J = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, K = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, L = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, M = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, N = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, O = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, P = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, Q = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, R = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, S = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, T = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, U = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, V = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, W = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, X = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, Y = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } }, Z = { x = { default = 6, light = 7 }, x_advance = { default = 13, bold = 12 } } }
+
+[[lookup]]
+name = "kerning"
+kind = "pair"
+pairs = [
+  { left = ["A"], right = ["T", "V", "W", "Y"], first = { x_advance = { default = -50, bold = -40 } } },
+  { left = ["T", "V", "W", "Y"], right = ["A"], first = { x_advance = { default = -50, bold = -40 } } },
+  { left = ["L"], right = ["T", "V", "Y"], first = { x_advance = { default = -52, bold = -42 } } },
+  { left = ["P", "F"], right = ["A"], first = { x_advance = { default = -46, bold = -37 } } },
+  { left = ["T"], right = ["a", "c", "e", "o", "s"], first = { x_advance = { default = -56, bold = -45 } } },
+  { left = ["T"], right = ["r", "u", "w", "y"], first = { x_advance = { default = -40, bold = -32 } } },
+  { left = ["V", "W", "Y"], right = ["a", "c", "e", "o"], first = { x_advance = { default = -28, bold = -22 } } },
+  { left = ["T", "V", "W", "Y", "P", "F"], right = ["comma", "period"], first = { x_advance = { default = -88, bold = -70 } } },
+  { left = ["r", "v", "w", "y"], right = ["comma", "period"], first = { x_advance = { default = -46, bold = -37 } } },
+  { left = ["A", "L"], right = ["quotesingle", "quotedbl"], first = { x_advance = { default = -50, bold = -40 } } },
+  { left = ["D", "O", "Q"], right = ["A", "V", "W", "Y"], first = { x_advance = { default = -14, bold = -11 } } },
+]
+
+[[lookup]]
+name = "open_f"
+kind = "adjust"
+values = { f = { x_advance = { default = 38, bold = 30 } } }
+
+[[lookup]]
+name = "f_context"
+kind = "position_context"
+rules = [{ input = [["f"], ["quotesingle", "quotedbl", "parenright", "bracketright", "question", "exclam"]], apply = [{ at = 0, lookup = "open_f" }] }]
+
+[[lookup]]
+name = "left_bounds"
+kind = "adjust"
+values = { A = { x = -27, x_advance = -27 }, T = { x = { default = -30, bold = -31 }, x_advance = { default = -30, bold = -31 } }, V = { x = { default = -33, bold = -34 }, x_advance = { default = -33, bold = -34 } }, W = { x = { default = -27, bold = -28 }, x_advance = { default = -27, bold = -28 } }, Y = { x = { default = -32, bold = -33 }, x_advance = { default = -32, bold = -33 } }, quotesingle = { x = { default = -108, bold = -131 }, x_advance = { default = -108, bold = -131 } }, quotedbl = { x = { default = -146, bold = -164 }, x_advance = { default = -146, bold = -164 } }, hyphen = { x = -114, x_advance = -114 }, period = { x = { default = -129, bold = -152 }, x_advance = { default = -129, bold = -152 } }, comma = { x = { default = -129, bold = -152 }, x_advance = { default = -129, bold = -152 } } }
+
+[[lookup]]
+name = "right_bounds"
+kind = "adjust"
+values = { A = { x_advance = -27 }, T = { x_advance = { default = -30, bold = -31 } }, V = { x_advance = { default = -33, bold = -34 } }, W = { x_advance = { default = -27, bold = -28 } }, Y = { x_advance = { default = -32, bold = -33 } }, quotesingle = { x_advance = { default = -108, bold = -131 } }, quotedbl = { x_advance = { default = -146, bold = -164 } }, hyphen = { x_advance = -114 }, period = { x_advance = { default = -129, bold = -152 } }, comma = { x_advance = { default = -129, bold = -152 } } }
+
+[[lookup]]
+name = "tighten"
+kind = "adjust"
+values = { space = { x_advance = -40 } }
+
+[[lookup]]
+name = "loosen"
+kind = "adjust"
+values = { space = { x_advance = 80 } }
+
+[[lookup]]
+name = "marks_on_letters"
+kind = "mark_to_base"
+marks = { gravecomb = { class = "top", anchor = [0, 460] }, acutecomb = { class = "top", anchor = [0, 460] }, circumflexcomb = { class = "top", anchor = [0, 460] }, tildecomb = { class = "top", anchor = [0, 460] }, macroncomb = { class = "top", anchor = [0, 460] }, dieresiscomb = { class = "top", anchor = [0, 460] }, dialytikatonoscomb = { class = "top", anchor = [0, 460] } }
+bases = { A = { top = [{ default = 332, bold = 342 }, 662] }, B = { top = [{ default = 327, bold = 337 }, 662] }, C = { top = [{ default = 328, light = 329, bold = 338 }, 662] }, D = { top = [{ default = 372, bold = 382 }, 662] }, E = { top = [{ default = 324, bold = 334 }, 662] }, F = { top = [{ default = 301, bold = 311 }, 662] }, G = { top = [{ default = 372, bold = 382 }, 662] }, H = { top = [{ default = 396, bold = 406 }, 662] }, I = { top = [{ default = 187, bold = 210 }, 662] }, J = { top = [{ default = 194, bold = 204 }, 662] }, K = { top = [{ default = 378, bold = 388 }, 662] }, L = { top = [{ default = 320, bold = 330 }, 662] }, M = { top = [{ default = 468, bold = 478 }, 662] }, N = { top = [{ default = 387, bold = 397 }, 662] }, O = { top = [{ default = 359, bold = 369 }, 662] }, P = { top = [{ default = 306, bold = 316 }, 662] }, Q = { top = [{ default = 360, bold = 370 }, 662] }, R = { top = [{ default = 375, bold = 385 }, 662] }, S = { top = [{ default = 261, bold = 271 }, 662] }, T = { top = [{ default = 303, bold = 313 }, 662] }, U = { top = [{ default = 354, bold = 364 }, 662] }, V = { top = [{ default = 332, bold = 342 }, 662] }, W = { top = [{ default = 459, bold = 469 }, 662] }, X = { top = [{ default = 334, bold = 344 }, 662] }, Y = { top = [{ default = 317, bold = 327 }, 662] }, Z = { top = [{ default = 298, bold = 307 }, 662] }, a = { top = [{ default = 243, bold = 256 }, 460] }, b = { top = [{ default = 273, bold = 296 }, 700] }, c = { top = [{ default = 222, bold = 235 }, 460] }, d = { top = [{ default = 270, bold = 293 }, 700] }, e = { top = [{ default = 229, bold = 242 }, 460] }, f = { top = [{ default = 184, bold = 207 }, 700] }, g = { top = [{ default = 254, bold = 277 }, 460] }, h = { top = [{ default = 269, bold = 292 }, 700] }, k = { top = [{ default = 284, bold = 307 }, 700] }, l = { top = [{ default = 130, bold = 153 }, 700] }, m = { top = [{ default = 403, bold = 439 }, 460] }, n = { top = [{ default = 269, bold = 292 }, 460] }, o = { top = [{ default = 253, bold = 276 }, 460] }, p = { top = [{ default = 276, bold = 299 }, 460] }, q = { top = [{ default = 270, bold = 293 }, 460] }, r = { top = [{ default = 203, bold = 216 }, 460] }, s = { top = [{ default = 189, bold = 202 }, 460] }, t = { top = [{ default = 161, bold = 184 }, 460] }, u = { top = [{ default = 270, bold = 293 }, 460] }, v = { top = [{ default = 242, bold = 265 }, 460] }, w = { top = [{ default = 359, bold = 381 }, 460] }, x = { top = [{ default = 246, bold = 269 }, 460] }, y = { top = [{ default = 242, bold = 265 }, 460] }, z = { top = [{ default = 221, bold = 243 }, 460] }, dotlessi = { top = [{ default = 130, bold = 153 }, 460] }, dotlessj = { top = [{ default = 53, light = 55, bold = 78 }, 460] } }
+
+[[lookup]]
+name = "marks_on_ligatures"
+kind = "mark_to_ligature"
+marks = { gravecomb = { class = "top", anchor = [0, 460] }, acutecomb = { class = "top", anchor = [0, 460] }, circumflexcomb = { class = "top", anchor = [0, 460] }, tildecomb = { class = "top", anchor = [0, 460] }, macroncomb = { class = "top", anchor = [0, 460] }, dieresiscomb = { class = "top", anchor = [0, 460] }, dialytikatonoscomb = { class = "top", anchor = [0, 460] } }
+ligatures = { f_i = [{ top = [{ default = 135, bold = 159 }, 700] }, { top = [{ default = 406, light = 405, bold = 476 }, 700] }], f_l = [{ top = [{ default = 135, bold = 159 }, 700] }, { top = [{ default = 406, light = 405, bold = 476 }, 700] }], f_f = [{ top = [{ default = 134, bold = 155 }, 700] }, { top = [{ default = 401, light = 403, bold = 464 }, 700] }], f_f_i = [{ top = [{ default = 126, light = 127, bold = 148 }, 700] }, { top = [{ default = 379, light = 380, bold = 445 }, 700] }, { top = [{ default = 632, light = 633, bold = 741 }, 700] }], f_f_l = [{ top = [{ default = 126, light = 127, bold = 148 }, 700] }, { top = [{ default = 379, light = 380, bold = 445 }, 700] }, { top = [{ default = 632, light = 633, bold = 741 }, 700] }], f_j = [{ top = [{ default = 136, bold = 159 }, 700] }, { top = [{ default = 408, light = 407, bold = 478 }, 700] }], t_t = [{ top = [{ default = 146, bold = 169 }, 700] }, { top = [{ default = 438, light = 437, bold = 507 }, 700] }], s_t = [{ top = [{ default = 175, bold = 193 }, 700] }, { top = [{ default = 526, bold = 579 }, 700] }], T_h = [{ top = [{ default = 266, light = 265, bold = 282 }, 700] }, { top = [{ default = 797, light = 796, bold = 845 }, 700] }], longs_t = [{ top = [{ default = 142, bold = 165 }, 700] }, { top = [{ default = 426, light = 425, bold = 496 }, 700] }] }
+
+[[lookup]]
+name = "marks_on_marks"
+kind = "mark_to_mark"
+marks = { gravecomb = { class = "top", anchor = [0, 460] }, acutecomb = { class = "top", anchor = [0, 460] }, circumflexcomb = { class = "top", anchor = [0, 460] }, tildecomb = { class = "top", anchor = [0, 460] }, macroncomb = { class = "top", anchor = [0, 460] }, dieresiscomb = { class = "top", anchor = [0, 460] }, dialytikatonoscomb = { class = "top", anchor = [0, 460] } }
+bases = { gravecomb = { top = [0, 591] }, acutecomb = { top = [0, 591] }, circumflexcomb = { top = [0, 591] }, tildecomb = { top = [0, { default = 579, light = 576, bold = 584 }] }, macroncomb = { top = [0, { default = 553, light = 550, bold = 559 }] }, dieresiscomb = { top = [0, { default = 578, light = 563, bold = 619 }] }, dialytikatonoscomb = { top = [0, { default = 688, light = 672, bold = 733 }] } }
+
+[[feature]]
+tag = "locl"
+lookups = ["turkish_i"]
+languages = ["TRK", "AZE"]
+
+[[feature]]
+tag = "ccmp"
+lookups = ["split_marks", "soft_dotted"]
+
+[[feature]]
+tag = "frac"
+lookups = ["fraction_bar", "fraction_numerators", "fraction_denominators"]
+
+[[feature]]
+tag = "afrc"
+lookups = ["stacked_fractions"]
+
+[[feature]]
+tag = "numr"
+lookups = ["numerators"]
+
+[[feature]]
+tag = "dnom"
+lookups = ["denominators"]
+
+[[feature]]
+tag = "sups"
+lookups = ["superiors"]
+
+[[feature]]
+tag = "subs"
+lookups = ["inferiors"]
+
+[[feature]]
+tag = "sinf"
+lookups = ["inferiors"]
+
+[[feature]]
+tag = "ordn"
+lookups = ["ordinals"]
+
+[[feature]]
+tag = "smcp"
+lookups = ["small_capitals"]
+
+[[feature]]
+tag = "c2sc"
+lookups = ["capitals_to_small"]
+
+[[feature]]
+tag = "unic"
+lookups = ["capitals_to_small"]
+
+[[feature]]
+tag = "pcap"
+lookups = ["petite_capitals"]
+
+[[feature]]
+tag = "c2pc"
+lookups = ["capitals_to_petite"]
+
+[[feature]]
+tag = "case"
+lookups = ["case_forms"]
+
+[[feature]]
+tag = "onum"
+lookups = ["old_style_all"]
+
+[[feature]]
+tag = "pnum"
+lookups = ["proportional"]
+
+[[feature]]
+tag = "lnum"
+lookups = ["lining"]
+
+[[feature]]
+tag = "tnum"
+lookups = ["tabular"]
+
+[[feature]]
+tag = "zero"
+lookups = ["slashed_zero"]
+
+[[feature]]
+tag = "nalt"
+lookups = ["circled"]
+
+[[feature]]
+tag = "cv01"
+lookups = ["variant_a"]
+label = "Single-storey a"
+tooltip = "Changes the shape of a"
+sample = "a"
+parameters = ["Single-storey a"]
+characters = ["U+0061"]
+
+[[feature]]
+tag = "cv02"
+lookups = ["variant_g"]
+label = "Single-storey g"
+tooltip = "Changes the shape of g"
+sample = "g"
+parameters = ["Single-storey g"]
+characters = ["U+0067"]
+
+[[feature]]
+tag = "cv03"
+lookups = ["variant_cap_i"]
+label = "Wide-serif I"
+tooltip = "Changes the shape of I"
+sample = "I"
+parameters = ["Wide-serif I"]
+characters = ["U+0049"]
+
+[[feature]]
+tag = "cv04"
+lookups = ["variant_l"]
+label = "Tailed l"
+tooltip = "Changes the shape of l"
+sample = "l"
+parameters = ["Tailed l"]
+characters = ["U+006C"]
+
+[[feature]]
+tag = "cv05"
+lookups = ["variant_one"]
+label = "Wide-foot one"
+tooltip = "Changes the shape of 1"
+sample = "1"
+parameters = ["Wide-foot one"]
+characters = ["U+0031"]
+
+[[feature]]
+tag = "cv06"
+lookups = ["variant_asterisk"]
+label = "Six-armed asterisk"
+tooltip = "Changes the shape of *"
+sample = "*"
+parameters = ["Six-armed asterisk"]
+characters = ["U+002A"]
+
+[[feature]]
+tag = "cv07"
+lookups = ["variant_dollar"]
+label = "Open dollar sign"
+tooltip = "Changes the shape of $"
+sample = "$"
+parameters = ["Open dollar sign"]
+characters = ["U+0024"]
+
+[[feature]]
+tag = "ss01"
+lookups = ["single_storey"]
+label = "Single-storey forms"
+
+[[feature]]
+tag = "ss02"
+lookups = ["distinct"]
+label = "Distinct I, l, 1 and 0"
+
+[[feature]]
+tag = "salt"
+lookups = ["stylistic"]
+
+[[feature]]
+tag = "ornm"
+lookups = ["ornaments"]
+
+[[feature]]
+tag = "rand"
+lookups = ["random"]
+
+[[feature]]
+tag = "swsh"
+lookups = ["swashes"]
+
+[[feature]]
+tag = "cswh"
+lookups = ["contextual_swashes"]
+
+[[feature]]
+tag = "hist"
+lookups = ["historical"]
+
+[[feature]]
+tag = "hlig"
+lookups = ["historical", "historical_ligatures"]
+
+[[feature]]
+tag = "rlig"
+lookups = ["required_ligatures"]
+
+[[feature]]
+tag = "liga"
+lookups = ["standard_ligatures"]
+
+[[feature]]
+tag = "clig"
+lookups = ["contextual_ligatures"]
+
+[[feature]]
+tag = "dlig"
+lookups = ["discretionary_ligatures"]
+
+[[feature]]
+tag = "dtls"
+lookups = ["dotless_forms"]
+scripts = ["DFLT", "latn", "math"]
+
+[[feature]]
+tag = "flac"
+lookups = ["flat_accents"]
+scripts = ["DFLT", "latn", "math"]
+
+[[feature]]
+tag = "ssty"
+lookups = ["script_style"]
+scripts = ["DFLT", "latn", "math"]
+
+[[feature]]
+tag = "aalt"
+lookups = ["all_alternates"]
+
+[[feature]]
+tag = "calt"
+lookups = ["time_colon"]
+
+[[feature]]
+tag = "cpsp"
+lookups = ["capital_spacing"]
+
+[[feature]]
+tag = "kern"
+lookups = ["kerning", "f_context"]
+
+[[feature]]
+tag = "lfbd"
+lookups = ["left_bounds"]
+
+[[feature]]
+tag = "rtbd"
+lookups = ["right_bounds"]
+
+[[feature]]
+tag = "opbd"
+lookups = ["left_bounds", "right_bounds"]
+
+[[feature]]
+tag = "mark"
+lookups = ["marks_on_letters", "marks_on_ligatures"]
+
+[[feature]]
+tag = "mkmk"
+lookups = ["marks_on_marks"]
+
+[[substitution]]
+conditions = { wght = [600, 700] }
+tag = "rvrn"
+map = { circumflexcomb = "circumflexcomb.flat" }
+
+[gdef]
+mark_classes = { top = ["@marks"] }
+mark_sets = { above = ["@marks"] }
+carets = { f_f = [{ default = 268, light = 269, bold = 309 }], f_i = [{ default = 271, light = 270, bold = 317 }], f_l = [{ default = 271, light = 270, bold = 317 }], f_j = [{ default = 272, light = 271, bold = 318 }], f_f_i = [{ default = 253, bold = 297 }, { default = 506, light = 507, bold = 593 }], f_f_l = [{ default = 253, bold = 297 }, { default = 506, light = 507, bold = 593 }], t_t = [{ default = 292, bold = 338 }], s_t = [{ default = 351, bold = 386 }], T_h = [{ default = 531, bold = 563 }], longs_t = [{ default = 284, light = 283, bold = 330 }] }
+
+[[baseline]]
+axis = "horizontal"
+script = "DFLT"
+default = "romn"
+values = { icfb = -90, icft = 850, ideo = -120, romn = 0 }
+min = -250
+max = 950
+
+[[baseline]]
+axis = "horizontal"
+script = "latn"
+default = "romn"
+values = { icfb = -90, icft = 850, ideo = -120, romn = 0 }
+min = -250
+max = 950
+
+[[baseline]]
+axis = "horizontal"
+script = "math"
+default = "romn"
+values = { icfb = -90, icft = 850, ideo = -120, romn = 0 }
+min = -250
+max = 950
+
+[[justification]]
+script = "latn"
+priorities = [
+  { shrink_enable = ["tighten"], extend_enable = ["loosen"] },
+  { extend_disable = ["standard_ligatures"] },
+]
+
+[math]
+min_connector_overlap = 60
+
+[math.constants]
+scriptPercentScaleDown = 70
+scriptScriptPercentScaleDown = 50
+delimitedSubFormulaMinHeight = 1300
+displayOperatorMinHeight = 1300
+mathLeading = 150
+axisHeight = 322
+accentBaseHeight = 460
+flattenedAccentBaseHeight = 662
+subscriptShiftDown = 160
+subscriptTopMax = 368
+subscriptBaselineDropMin = 60
+superscriptShiftUp = 370
+superscriptShiftUpCramped = 290
+superscriptBottomMin = 115
+superscriptBaselineDropMax = 250
+subSuperscriptGapMin = 196
+superscriptBottomMaxWithSubscript = 368
+spaceAfterScript = 40
+upperLimitGapMin = 110
+upperLimitBaselineRiseMin = 200
+lowerLimitGapMin = 170
+lowerLimitBaselineDropMin = 600
+stackTopShiftUp = 440
+stackTopDisplayStyleShiftUp = 680
+stackBottomShiftDown = 350
+stackBottomDisplayStyleShiftDown = 690
+stackGapMin = 147
+stackDisplayStyleGapMin = 343
+stretchStackTopShiftUp = 110
+stretchStackBottomShiftDown = 600
+stretchStackGapAboveMin = 200
+stretchStackGapBelowMin = 170
+fractionNumeratorShiftUp = 400
+fractionNumeratorDisplayStyleShiftUp = 680
+fractionDenominatorShiftDown = 350
+fractionDenominatorDisplayStyleShiftDown = 690
+fractionNumeratorGapMin = 49
+fractionNumDisplayStyleGapMin = 147
+fractionRuleThickness = 49
+fractionDenominatorGapMin = 49
+fractionDenomDisplayStyleGapMin = 147
+skewedFractionHorizontalGap = 350
+skewedFractionVerticalGap = 90
+overbarVerticalGap = 147
+overbarRuleThickness = 49
+overbarExtraAscender = 49
+underbarVerticalGap = 147
+underbarRuleThickness = 49
+underbarExtraDescender = 49
+radicalVerticalGap = 61
+radicalDisplayStyleVerticalGap = 164
+radicalRuleThickness = 49
+radicalExtraAscender = 49
+radicalKernBeforeDegree = 250
+radicalKernAfterDegree = -550
+radicalDegreeBottomRaisePercent = 60
+
+[[math.glyph]]
+name = "parenleft"
+extended = true
+vertical = { variants = ["parenleft", "parenleft.v1", "parenleft.v2", "parenleft.v3"], assembly = [{ glyph = "parenleft.bot", start = 0, end = 200, extender = false }, { glyph = "parenleft.ext", start = 200, end = 200, extender = true }, { glyph = "parenleft.top", start = 200, end = 0, extender = false }] }
+
+[[math.glyph]]
+name = "parenright"
+extended = true
+vertical = { variants = ["parenright", "parenright.v1", "parenright.v2", "parenright.v3"], assembly = [{ glyph = "parenright.bot", start = 0, end = 200, extender = false }, { glyph = "parenright.ext", start = 200, end = 200, extender = true }, { glyph = "parenright.top", start = 200, end = 0, extender = false }] }
+
+[[math.glyph]]
+name = "bracketleft"
+extended = true
+vertical = { variants = ["bracketleft", "bracketleft.v1", "bracketleft.v2", "bracketleft.v3"], assembly = [{ glyph = "bracketleft.bot", start = 0, end = 200, extender = false }, { glyph = "bracketleft.ext", start = 200, end = 200, extender = true }, { glyph = "bracketleft.top", start = 200, end = 0, extender = false }] }
+
+[[math.glyph]]
+name = "bracketright"
+extended = true
+vertical = { variants = ["bracketright", "bracketright.v1", "bracketright.v2", "bracketright.v3"], assembly = [{ glyph = "bracketright.bot", start = 0, end = 200, extender = false }, { glyph = "bracketright.ext", start = 200, end = 200, extender = true }, { glyph = "bracketright.top", start = 200, end = 0, extender = false }] }
+
+[[math.glyph]]
+name = "braceleft"
+extended = true
+vertical = { variants = ["braceleft", "braceleft.v1", "braceleft.v2", "braceleft.v3"], assembly = [{ glyph = "braceleft.bot", start = 0, end = 150, extender = false }, { glyph = "braceleft.ext", start = 150, end = 150, extender = true }, { glyph = "braceleft.mid", start = 150, end = 150, extender = false }, { glyph = "braceleft.ext", start = 150, end = 150, extender = true }, { glyph = "braceleft.top", start = 150, end = 0, extender = false }] }
+
+[[math.glyph]]
+name = "braceright"
+extended = true
+vertical = { variants = ["braceright", "braceright.v1", "braceright.v2", "braceright.v3"], assembly = [{ glyph = "braceright.bot", start = 0, end = 150, extender = false }, { glyph = "braceright.ext", start = 150, end = 150, extender = true }, { glyph = "braceright.mid", start = 150, end = 150, extender = false }, { glyph = "braceright.ext", start = 150, end = 150, extender = true }, { glyph = "braceright.top", start = 150, end = 0, extender = false }] }
+
+[[math.glyph]]
+name = "bar"
+extended = true
+vertical = { variants = ["bar", "bar.v1", "bar.v2", "bar.v3"], assembly = [{ glyph = "bar.ext", start = 150, end = 150, extender = false }, { glyph = "bar.ext", start = 150, end = 150, extender = true }] }
+
+[[math.glyph]]
+name = "slash"
+extended = true
+vertical = { variants = ["slash", "slash.v1", "slash.v2", "slash.v3"] }
+
+[[math.glyph]]
+name = "A"
+accent = 332
+kern = { top_right = { heights = [331], values = [0, -50] } }
+
+[[math.glyph]]
+name = "B"
+accent = 327
+
+[[math.glyph]]
+name = "C"
+accent = 328
+
+[[math.glyph]]
+name = "D"
+accent = 372
+
+[[math.glyph]]
+name = "E"
+accent = 324
+
+[[math.glyph]]
+name = "F"
+accent = 301
+kern = { bottom_right = { heights = [265], values = [-60, -20] } }
+
+[[math.glyph]]
+name = "G"
+accent = 372
+
+[[math.glyph]]
+name = "H"
+accent = 396
+
+[[math.glyph]]
+name = "I"
+accent = 187
+
+[[math.glyph]]
+name = "J"
+accent = 194
+
+[[math.glyph]]
+name = "K"
+accent = 378
+
+[[math.glyph]]
+name = "L"
+accent = 320
+kern = { top_right = { heights = [331], values = [0, -50] } }
+
+[[math.glyph]]
+name = "M"
+accent = 468
+
+[[math.glyph]]
+name = "N"
+accent = 387
+
+[[math.glyph]]
+name = "O"
+accent = 359
+
+[[math.glyph]]
+name = "P"
+accent = 306
+
+[[math.glyph]]
+name = "Q"
+accent = 360
+
+[[math.glyph]]
+name = "R"
+accent = 375
+
+[[math.glyph]]
+name = "S"
+accent = 261
+
+[[math.glyph]]
+name = "T"
+accent = 303
+italic_correction = 20
+kern = { bottom_right = { heights = [265], values = [-60, -20] } }
+
+[[math.glyph]]
+name = "U"
+accent = 354
+
+[[math.glyph]]
+name = "V"
+accent = 332
+italic_correction = 26
+kern = { bottom_right = { heights = [265], values = [-60, -20] } }
+
+[[math.glyph]]
+name = "W"
+accent = 459
+italic_correction = 22
+kern = { bottom_right = { heights = [265], values = [-60, -20] } }
+
+[[math.glyph]]
+name = "X"
+accent = 334
+
+[[math.glyph]]
+name = "Y"
+accent = 317
+italic_correction = 28
+kern = { bottom_right = { heights = [265], values = [-60, -20] } }
+
+[[math.glyph]]
+name = "Z"
+accent = 298
+
+[[math.glyph]]
+name = "a"
+accent = 243
+
+[[math.glyph]]
+name = "b"
+accent = 273
+
+[[math.glyph]]
+name = "c"
+accent = 222
+
+[[math.glyph]]
+name = "d"
+accent = 270
+
+[[math.glyph]]
+name = "e"
+accent = 229
+
+[[math.glyph]]
+name = "f"
+accent = 184
+italic_correction = 42
+
+[[math.glyph]]
+name = "g"
+accent = 254
+
+[[math.glyph]]
+name = "h"
+accent = 269
+
+[[math.glyph]]
+name = "i"
+accent = 130
+
+[[math.glyph]]
+name = "j"
+accent = 57
+
+[[math.glyph]]
+name = "k"
+accent = 284
+
+[[math.glyph]]
+name = "l"
+accent = 130
+
+[[math.glyph]]
+name = "m"
+accent = 403
+
+[[math.glyph]]
+name = "n"
+accent = 269
+
+[[math.glyph]]
+name = "o"
+accent = 253
+
+[[math.glyph]]
+name = "p"
+accent = 276
+
+[[math.glyph]]
+name = "q"
+accent = 270
+
+[[math.glyph]]
+name = "r"
+accent = 203
+italic_correction = 14
+
+[[math.glyph]]
+name = "s"
+accent = 189
+
+[[math.glyph]]
+name = "t"
+accent = 161
+
+[[math.glyph]]
+name = "u"
+accent = 270
+
+[[math.glyph]]
+name = "v"
+accent = 242
+
+[[math.glyph]]
+name = "w"
+accent = 359
+
+[[math.glyph]]
+name = "x"
+accent = 246
+
+[[math.glyph]]
+name = "y"
+accent = 242
+
+[[math.glyph]]
+name = "z"
+accent = 221
