@@ -410,9 +410,12 @@ fn add_switches(gsub: &mut Layout, mut switches: Vec<Switch>) -> Result<()> {
     let fallbacks = [Tag(*b"DFLT"), Tag(*b"latn")];
     if !fallbacks.iter().any(|tag| gsub.scripts.contains_key(tag)) {
         for script in fallbacks {
-            let languages = gsub.scripts.entry(script).or_default();
-            languages.insert(DEFAULT_LANGUAGE, LangSys::default());
+            gsub.scripts.insert(script, BTreeMap::new());
         }
+    }
+    // Languages without an entry of their own use the default one.
+    for languages in gsub.scripts.values_mut() {
+        languages.entry(DEFAULT_LANGUAGE).or_default();
     }
     let mut features = BTreeSet::new();
     for system in gsub.scripts.values_mut().flat_map(BTreeMap::values_mut) {

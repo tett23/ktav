@@ -373,6 +373,36 @@ map = { i = "i.heavy" }
 }
 
 #[test]
+fn adr0087_i8_a_substitution_applies_in_a_script_with_features_for_one_language() {
+    let dir = folder();
+    let manifest = r#"
+[[feature]]
+tag = "ss01"
+lookups = ["caps_to_small"]
+scripts = ["cyrl"]
+languages = ["SRB"]
+[[substitution]]
+conditions = { wght = [600, 900] }
+tag = "rvrn"
+map = { i = "i.heavy" }
+"#;
+    let font = build(dir.path(), &layout(manifest), None);
+    for language in [None, Some("sr".to_owned())] {
+        let request = ShapeRequest {
+            text: "i".into(),
+            script: Some("Cyrl".into()),
+            language,
+            ..ShapeRequest::default()
+        };
+        let at = Variations::parse("wght=700").unwrap();
+        let glyphs = probe::shape_at(&target(&font), &request, &at)
+            .unwrap()
+            .glyphs;
+        assert_eq!(WHOLE[glyphs[0].glyph_id as usize], "i.heavy");
+    }
+}
+
+#[test]
 fn adr0087_i8_a_fixed_profile_shapes_as_the_variable_font_there() {
     let dir = folder();
     // The end of a condition, inside and outside of one, for one axis and
