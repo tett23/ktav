@@ -1,7 +1,11 @@
 //! The TOML manifest of `ktav font build` (ADR 0045, 入力の形).
 
-use super::invalid_manifest;
+use super::base_jstf::{Baseline, Justification};
+use super::gdef::GlyphDefinitions;
+use super::layout::{FeatureEntry, LookupEntry, Older};
+use super::math::Math;
 use super::variants::{self, Alternate, RawAlternate, RawVariationSequence, VariationSequence};
+use super::{invalid_manifest, opentype};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +29,21 @@ pub struct Manifest {
     pub kerning: Vec<Kerning>,
     #[serde(rename = "contextual", skip_serializing_if = "Vec::is_empty")]
     pub contextual: Vec<Contextual>,
+    /// The glyph lists that `@name` refers to (ADR 0086).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<String, Vec<String>>,
+    #[serde(rename = "lookup", skip_serializing_if = "Vec::is_empty")]
+    pub lookups: Vec<LookupEntry>,
+    #[serde(rename = "feature", skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<FeatureEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gdef: Option<GlyphDefinitions>,
+    #[serde(rename = "baseline", skip_serializing_if = "Vec::is_empty")]
+    pub baselines: Vec<Baseline>,
+    #[serde(rename = "justification", skip_serializing_if = "Vec::is_empty")]
+    pub justifications: Vec<Justification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub math: Option<Math>,
     /// The folder that relative SVG paths are read from.
     #[serde(skip)]
     pub base: PathBuf,
@@ -49,6 +68,55 @@ pub struct Font {
     pub word_separators: Vec<u32>,
     #[serde(skip_serializing_if = "Outline::is_cff")]
     pub outline: Outline,
+    #[serde(flatten)]
+    pub face: FaceDetails,
+}
+
+/// The keys of `[font]` that ADR 0086 adds, as the manifest gives them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct FaceDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typographic_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typographic_style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic_angle: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed_pitch: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panose: Option<[u8; 10]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_height: Option<i16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cap_height: Option<i16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline_position: Option<i16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline_thickness: Option<i16>,
+}
+
+impl FaceDetails {
+    pub(crate) fn style(&self) -> &str {
+        self.style.as_deref().unwrap_or("Regular")
+    }
+
+    pub(crate) fn italic_angle(&self) -> f64 {
+        self.italic_angle.unwrap_or(0.0)
+    }
+
+    pub(crate) fn is_bold(&self) -> bool {
+        matches!(self.style(), "Bold" | "Bold Italic")
+    }
+
+    pub(crate) fn is_italic(&self) -> bool {
+        matches!(self.style(), "Italic" | "Bold Italic") || self.italic_angle() != 0.0
+    }
 }
 
 /// The outline format of the generated font.
@@ -172,6 +240,18 @@ struct RawManifest {
     kerning: Vec<RawKerning>,
     #[serde(default)]
     contextual: Vec<Contextual>,
+    #[serde(default)]
+    groups: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    lookup: Vec<toml::Table>,
+    #[serde(default)]
+    feature: Vec<FeatureEntry>,
+    gdef: Option<GlyphDefinitions>,
+    #[serde(default)]
+    baseline: Vec<Baseline>,
+    #[serde(default)]
+    justification: Vec<Justification>,
+    math: Option<Math>,
 }
 
 #[derive(Deserialize)]
@@ -188,6 +268,18 @@ struct RawFont {
     word_separators: Option<Vec<String>>,
     #[serde(default)]
     outline: Outline,
+    style: Option<String>,
+    typographic_family: Option<String>,
+    typographic_style: Option<String>,
+    weight: Option<i64>,
+    width: Option<i64>,
+    italic_angle: Option<f64>,
+    fixed_pitch: Option<bool>,
+    panose: Option<[u8; 10]>,
+    x_height: Option<i64>,
+    cap_height: Option<i64>,
+    underline_position: Option<i64>,
+    underline_thickness: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -342,7 +434,13 @@ impl Manifest {
             }
         }
         check_contextual(&raw.contextual, &names)?;
-        Ok(Manifest {
+        let lookups = raw
+            .lookup
+            .into_iter()
+            .map(LookupEntry::read)
+            .collect::<Result<Vec<_>>>()?;
+        raw.feature.iter().try_for_each(FeatureEntry::check)?;
+        let manifest = Manifest {
             font,
             glyphs,
             ligatures,
@@ -350,8 +448,20 @@ impl Manifest {
             alternates,
             kerning,
             contextual: raw.contextual,
+            groups: raw.groups,
+            lookups,
+            features: raw.feature,
+            gdef: raw.gdef,
+            baselines: raw.baseline,
+            justifications: raw.justification,
+            math: raw.math,
             base: base.to_owned(),
-        })
+        };
+        // ADR 0086: find the errors of names and rules before any SVG is
+        // read. The build resolves the manifest again with the glyph boxes.
+        let count = u16::try_from(manifest.glyphs.len() + 1).unwrap_or(u16::MAX);
+        opentype::resolve(&manifest, Older::default(), count, &|_| None)?;
+        Ok(manifest)
     }
 }
 
@@ -421,7 +531,44 @@ pub(crate) fn round(value: f64) -> i64 {
     value.round() as i64
 }
 
+/// Checks the keys of ADR 0086 (書体の情報).
+fn face_details(raw: &RawFont) -> Result<FaceDetails> {
+    let number = |key: &str, value: Option<i64>, range: std::ops::RangeInclusive<i64>| {
+        value.map(|value| ranged(key, value, range)).transpose()
+    };
+    let int16 = |key: &str, value: Option<i64>, least: i64| {
+        number(key, value, least..=32767).map(|value| value.map(|value| value as i16))
+    };
+    if raw.typographic_family.is_some() != raw.typographic_style.is_some() {
+        return Err(invalid_manifest(
+            "Use typographic_family and typographic_style together.",
+        ));
+    }
+    if let Some(angle) = raw.italic_angle
+        && !(angle > -90.0 && angle < 90.0)
+    {
+        return Err(invalid_manifest(
+            "Use an italic_angle greater than -90 and less than 90.",
+        ));
+    }
+    Ok(FaceDetails {
+        style: utf16_text("style", raw.style.clone(), 255)?,
+        typographic_family: utf16_text("typographic_family", raw.typographic_family.clone(), 255)?,
+        typographic_style: utf16_text("typographic_style", raw.typographic_style.clone(), 255)?,
+        weight: number("weight", raw.weight, 1..=1000)?.map(|value| value as u16),
+        width: number("width", raw.width, 1..=9)?.map(|value| value as u16),
+        italic_angle: raw.italic_angle,
+        fixed_pitch: raw.fixed_pitch,
+        panose: raw.panose,
+        x_height: int16("x_height", raw.x_height, 0)?,
+        cap_height: int16("cap_height", raw.cap_height, 0)?,
+        underline_position: int16("underline_position", raw.underline_position, -32768)?,
+        underline_thickness: int16("underline_thickness", raw.underline_thickness, 0)?,
+    })
+}
+
 fn font(raw: RawFont) -> Result<Font> {
+    let face = face_details(&raw)?;
     let family = utf16_text("family", Some(raw.family), 255)?.unwrap();
     if !version_is_valid(&raw.version) {
         return Err(invalid_manifest(format!(
@@ -476,6 +623,7 @@ fn font(raw: RawFont) -> Result<Font> {
         license_url,
         word_separators,
         outline: raw.outline,
+        face,
     })
 }
 

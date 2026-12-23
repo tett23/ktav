@@ -583,7 +583,7 @@ enum SourceSubtable {
 
 /// The table a layout comes from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Table {
+pub(crate) enum Table {
     Gpos,
     Gsub,
 }
@@ -2325,39 +2325,44 @@ fn base_axis(r: &Reader<'_>, at: usize, transform: &dyn Fn(f64) -> f64) -> Resul
 
 /// A table with offsets to child tables, laid out depth first.
 #[derive(Clone, Default)]
-struct Obj {
+pub(crate) struct Obj {
     data: Vec<u8>,
     links: Vec<(usize, Obj, bool)>,
 }
 
 impl Obj {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    fn u16(mut self, value: u16) -> Self {
+    pub(crate) fn u16(mut self, value: u16) -> Self {
         self.data.extend(value.to_be_bytes());
         self
     }
 
-    fn i16(mut self, value: i16) -> Self {
+    pub(crate) fn uint24(mut self, value: u32) -> Self {
+        self.data.extend(&value.to_be_bytes()[1..]);
+        self
+    }
+
+    pub(crate) fn i16(mut self, value: i16) -> Self {
         self.data.extend(value.to_be_bytes());
         self
     }
 
-    fn tag(mut self, tag: &[u8; 4]) -> Self {
+    pub(crate) fn tag(mut self, tag: &[u8; 4]) -> Self {
         self.data.extend(tag);
         self
     }
 
-    fn words(mut self, values: &[u16]) -> Self {
+    pub(crate) fn words(mut self, values: &[u16]) -> Self {
         self.data
             .extend(values.iter().flat_map(|value| value.to_be_bytes()));
         self
     }
 
     /// A 16-bit offset to `child`; `None` writes a null offset.
-    fn link(mut self, child: Option<Obj>) -> Self {
+    pub(crate) fn link(mut self, child: Option<Obj>) -> Self {
         if let Some(child) = child {
             self.links.push((self.data.len(), child, false));
         }
@@ -2365,14 +2370,14 @@ impl Obj {
         self
     }
 
-    fn link32(mut self, child: Obj) -> Self {
+    pub(crate) fn link32(mut self, child: Obj) -> Self {
         self.links.push((self.data.len(), child, true));
         self.data.extend([0, 0, 0, 0]);
         self
     }
 
     /// The bytes, or `None` when a 16-bit offset overflows.
-    fn build(&self) -> Option<Vec<u8>> {
+    pub(crate) fn build(&self) -> Option<Vec<u8>> {
         let mut out = self.data.clone();
         for (at, child, wide) in &self.links {
             out.resize(out.len().next_multiple_of(2), 0);
@@ -2400,7 +2405,7 @@ fn ranges(glyphs: impl Iterator<Item = u16>) -> Vec<(u16, u16)> {
 }
 
 /// Coverage format 1 or 2, whichever is smaller. The glyphs ascend.
-fn coverage(glyphs: impl Iterator<Item = u16>) -> Obj {
+pub(crate) fn coverage(glyphs: impl Iterator<Item = u16>) -> Obj {
     let list: Vec<u16> = glyphs.collect();
     let ranges = ranges(list.iter().copied());
     if 6 * ranges.len() < 2 * list.len() {
@@ -2417,7 +2422,7 @@ fn coverage(glyphs: impl Iterator<Item = u16>) -> Obj {
 }
 
 /// Class definition format 2 with ranges of consecutive glyphs of one class.
-fn class_def(classes: &BTreeMap<u16, u16>) -> Obj {
+pub(crate) fn class_def(classes: &BTreeMap<u16, u16>) -> Obj {
     let ranges = classes.iter().fold(
         Vec::<(u16, u16, u16)>::new(),
         |mut ranges, (&glyph, &class)| {
@@ -2671,22 +2676,14 @@ fn subtable_bytes(subtable: &OutSubtable) -> Result<Vec<Vec<u8>>> {
 
 /// A lookup ready to write: its flag, mark glyph set, and subtables with
 /// their lookup types.
-struct Written {
-    flag: u16,
-    mark_set: Option<u16>,
-    parts: Vec<(u16, Vec<u8>)>,
+pub(crate) struct Written {
+    pub(crate) flag: u16,
+    pub(crate) mark_set: Option<u16>,
+    pub(crate) parts: Vec<(u16, Vec<u8>)>,
 }
 
 /// Writes a `GPOS` or `GSUB` whose lookups are all extension lookups.
 fn write_layout(selection: &Selection, lookups: &[Written], kind: Table) -> Result<Vec<u8>> {
-    let name = kind.name();
-    let short = |value: usize| -> Result<u16> {
-        u16::try_from(value).map_err(|_| {
-            unsupported(format!(
-                "The output {name} exceeds its 16-bit offset limits."
-            ))
-        })
-    };
     // Features: one record per tag and lookups, in tag order.
     let mut records = BTreeSet::<FeatureRecord>::new();
     let record = |tag: &[u8; 4], lookups: &BTreeSet<u16>| (*tag, lookups.iter().copied().collect());
@@ -2731,6 +2728,25 @@ fn write_layout(selection: &Selection, lookups: &[Written], kind: Table) -> Resu
             ))
         },
     );
+    assemble(&script_list, &feature_list, lookups, kind)
+}
+
+/// Joins a script list, a feature list and lookups into a `GPOS` or `GSUB`
+/// whose lookups are all extension lookups.
+pub(crate) fn assemble(
+    script_list: &Obj,
+    feature_list: &Obj,
+    lookups: &[Written],
+    kind: Table,
+) -> Result<Vec<u8>> {
+    let name = kind.name();
+    let short = |value: usize| -> Result<u16> {
+        u16::try_from(value).map_err(|_| {
+            unsupported(format!(
+                "The output {name} exceeds its 16-bit offset limits."
+            ))
+        })
+    };
     let script_bytes = script_list.build().ok_or_else(|| {
         unsupported(format!(
             "The output {name} script list exceeds its offset limits."

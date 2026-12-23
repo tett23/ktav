@@ -1,7 +1,7 @@
 //! The fixed tables of a built font (ADR 0045, 出力の形 to cmap).
 
-use super::coordinate_out_of_range;
 use super::manifest::{Font, round};
+use super::{coordinate_out_of_range, invalid_manifest};
 use crate::Result;
 
 fn words(values: &[u16]) -> Vec<u8> {
@@ -104,7 +104,9 @@ pub(crate) fn metrics(font: &Font, glyphs: &[Metrics]) -> Result<Layout> {
             int16(value, "horizontal metric")? as u16,
         );
     }
-    set(&mut hhea, 18, 1);
+    let (rise, run) = caret_slope(font);
+    set(&mut hhea, 18, rise as u16);
+    set(&mut hhea, 20, run as u16);
     set(&mut hhea, 34, count);
 
     let half = font.units_per_em / 2;
@@ -127,6 +129,20 @@ pub(crate) fn metrics(font: &Font, glyphs: &[Metrics]) -> Result<Layout> {
     })
 }
 
+/// `caretSlopeRise` and `caretSlopeRun`: (1, 0) for an upright font, and
+/// otherwise the slope of `italic_angle` (counterclockwise from the
+/// vertical) whose longer side is the em.
+fn caret_slope(font: &Font) -> (i16, i16) {
+    let angle = font.face.italic_angle();
+    if angle == 0.0 {
+        return (1, 0);
+    }
+    let (sine, cosine) = angle.to_radians().sin_cos();
+    let scale = f64::from(font.units_per_em) / sine.abs().max(cosine);
+    let side = |value: f64| round(value * scale) as i16;
+    (side(cosine), side(-sine))
+}
+
 /// `fontRevision`: the version rounded to the nearest 1/65536.
 fn revision(version: &str) -> u32 {
     let value: f64 = version.parse().unwrap_or(0.0);
@@ -146,6 +162,8 @@ pub(crate) fn head(font: &Font, bounds: [i16; 4]) -> Vec<u8> {
     for (i, value) in bounds.iter().enumerate() {
         set(&mut head, 36 + 2 * i, *value as u16);
     }
+    let mac_style = u16::from(font.face.is_bold()) | u16::from(font.face.is_italic()) << 1;
+    set(&mut head, 44, mac_style);
     set(&mut head, 46, 8);
     set(&mut head, 48, 2);
     head
@@ -159,8 +177,16 @@ pub(crate) fn post(font: &Font) -> Vec<u8> {
     let em = f64::from(font.units_per_em);
     let mut post = vec![0; 32];
     set(&mut post, 0, 3);
-    set(&mut post, 8, (-round(em * 0.075)) as i16 as u16);
-    set(&mut post, 10, round(em * 0.05) as u16);
+    let face = &font.face;
+    let angle = round(face.italic_angle() * 65536.0) as i32;
+    post[4..8].copy_from_slice(&angle.to_be_bytes());
+    let position = face
+        .underline_position
+        .unwrap_or((-round(em * 0.075)) as i16);
+    set(&mut post, 8, position as u16);
+    let thickness = face.underline_thickness.unwrap_or(round(em * 0.05) as i16);
+    set(&mut post, 10, thickness as u16);
+    set(&mut post, 14, u16::from(face.fixed_pitch == Some(true)));
     post
 }
 
@@ -168,14 +194,42 @@ pub(crate) fn vorg(font: &Font) -> Vec<u8> {
     words(&[1, 0, font.ascender as u16, 0])
 }
 
-pub(crate) fn name(font: &Font, postscript: &str) -> Vec<u8> {
+/// The PostScript name: the family's, whose style is `Regular`, or the same
+/// family with the style without its spaces. A style that a PostScript name
+/// cannot hold gives a hash of both.
+pub(crate) fn postscript_name(font: &Font) -> String {
+    let regular = crate::compose_ttf::postscript_name(&font.family);
+    let style = font.face.style();
+    if style == "Regular" {
+        return regular;
+    }
+    let family = regular.strip_suffix("Regular").unwrap_or(&regular);
+    let name = format!("{family}{}", style.replace(' ', ""));
+    let valid = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+    if name.len() <= 63 && name.len() > family.len() && name.bytes().all(valid) {
+        name
+    } else {
+        let both = format!("{}\0{style}", font.family);
+        format!("Ktav-{}", &crate::sha256(both.as_bytes())[..24])
+    }
+}
+
+/// The `name` table. `strings` are those of the features, which have the
+/// name IDs from 256.
+pub(crate) fn name(font: &Font, postscript: &str, strings: &[String]) -> Result<Vec<u8>> {
+    let style = font.face.style();
+    let full = if style == "Regular" {
+        font.family.clone()
+    } else {
+        format!("{} {style}", font.family)
+    };
     let unique = format!("{};{postscript}", font.version);
     let version = format!("Version {}", font.version);
     let mut names: Vec<(u16, &str)> = vec![
         (1, &font.family),
-        (2, "Regular"),
+        (2, style),
         (3, &unique),
-        (4, &font.family),
+        (4, &full),
         (5, &version),
         (6, postscript),
     ];
@@ -183,12 +237,24 @@ pub(crate) fn name(font: &Font, postscript: &str) -> Vec<u8> {
         (0, &font.copyright),
         (13, &font.license),
         (14, &font.license_url),
+        (16, &font.face.typographic_family),
+        (17, &font.face.typographic_style),
     ] {
         if let Some(value) = value {
             names.push((id, value));
         }
     }
+    names.extend((256..).zip(strings.iter().map(String::as_str)));
     names.sort_by_key(|(id, _)| *id);
+    let length: usize = names
+        .iter()
+        .map(|(_, value)| 2 * value.encode_utf16().count())
+        .sum();
+    if length.max(6 + 12 * names.len()) > usize::from(u16::MAX) {
+        return Err(invalid_manifest(
+            "The names of the font are longer than a name table holds.",
+        ));
+    }
     let mut bytes = words(&[0, names.len() as u16, 6 + names.len() as u16 * 12]);
     let mut strings = Vec::new();
     for (id, value) in names {
@@ -204,7 +270,7 @@ pub(crate) fn name(font: &Font, postscript: &str) -> Vec<u8> {
         strings.extend(encoded);
     }
     bytes.extend(strings);
-    bytes
+    Ok(bytes)
 }
 
 /// The `ulUnicodeRange` bits of OpenType's OS/2 table: (bit, first, last).
@@ -380,8 +446,9 @@ pub(crate) fn os2(font: &Font, codepoints: &[u32], advances: &[u16], max_context
         round(nonzero.iter().sum::<f64>() / nonzero.len() as f64)
     };
     set(&mut os2, 2, average as u16);
-    set(&mut os2, 4, 400);
-    set(&mut os2, 6, 5);
+    let face = &font.face;
+    set(&mut os2, 4, face.weight.unwrap_or(400));
+    set(&mut os2, 6, face.width.unwrap_or(5));
     for at in [10, 18] {
         set(&mut os2, at, scaled(0.65));
     }
@@ -392,6 +459,7 @@ pub(crate) fn os2(font: &Font, codepoints: &[u32], advances: &[u16], max_context
     set(&mut os2, 24, scaled(0.35));
     set(&mut os2, 26, scaled(0.05));
     set(&mut os2, 28, scaled(0.22));
+    os2[32..42].copy_from_slice(&face.panose.unwrap_or_default());
     let mut ranges = [0u32; 4];
     for codepoint in codepoints {
         for (bit, first, last) in UNICODE_RANGES {
@@ -404,7 +472,14 @@ pub(crate) fn os2(font: &Font, codepoints: &[u32], advances: &[u16], max_context
         os2[42 + 4 * i..46 + 4 * i].copy_from_slice(&range.to_be_bytes());
     }
     os2[58..62].copy_from_slice(b"    ");
-    set(&mut os2, 62, 0x00C0);
+    // USE_TYPO_METRICS, and the style. REGULAR excludes the others.
+    let (bold, italic) = (face.is_bold(), face.is_italic());
+    let regular = face.style() == "Regular" && !italic;
+    set(
+        &mut os2,
+        62,
+        0x0080 | u16::from(regular) << 6 | u16::from(bold) << 5 | u16::from(italic),
+    );
     let bmp = |value: Option<&u32>| value.map_or(0xFFFF, |v| (*v).min(0xFFFF) as u16);
     set(&mut os2, 64, bmp(codepoints.iter().min()));
     set(&mut os2, 66, bmp(codepoints.iter().max()));
@@ -412,6 +487,8 @@ pub(crate) fn os2(font: &Font, codepoints: &[u32], advances: &[u16], max_context
     set(&mut os2, 70, font.descender as u16);
     set(&mut os2, 74, font.ascender as u16);
     set(&mut os2, 76, (-i32::from(font.descender)) as u16);
+    set(&mut os2, 86, face.x_height.unwrap_or(0) as u16);
+    set(&mut os2, 88, face.cap_height.unwrap_or(0) as u16);
     set(&mut os2, 92, 0x20);
     set(&mut os2, 94, max_context);
     os2

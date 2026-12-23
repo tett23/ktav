@@ -3,22 +3,36 @@
 //!
 //! Builds CFF or TrueType outlines and records the inputs in build.json.
 
+mod base_jstf;
 pub mod batch;
 mod color;
 mod dyadic;
 pub mod edit;
+mod gdef;
+mod layout;
 mod manifest;
+mod math;
+mod opentype;
 mod outline;
 mod tables;
 #[cfg(test)]
 mod tests;
 mod topology;
 mod truetype;
+mod value;
 mod variants;
 
-pub use manifest::{
-    Boundary, Contextual, Feature, Font, Glyph, Kerning, Ligature, Manifest, Outline,
+pub use base_jstf::{Baseline, BaselineAxis, Justification, JustificationPriority};
+pub use gdef::GlyphDefinitions;
+pub use layout::{
+    ApplyLookup, ChainRule, CursiveAnchors, FeatureEntry, Ignore, LigatureRule, LookupEntry,
+    LookupRules, Mark, PairRule, ReverseRule, SequenceRule, SizeFeature, Tag,
 };
+pub use manifest::{
+    Boundary, Contextual, FaceDetails, Feature, Font, Glyph, Kerning, Ligature, Manifest, Outline,
+};
+pub use math::{AssemblyPart, Math, MathGlyph, MathKern, MathKerns, Stretch};
+pub use value::{Adjustment, Point, Scalar};
 pub use variants::{Alternate, AlternateFeature, VariationSequence};
 
 use crate::compose_cff::{self, CffGlyph};
@@ -65,6 +79,13 @@ fn invalid_output(message: impl Into<String>) -> Error {
 
 fn layout_overflow(error: Error) -> Error {
     Error::new("layout_overflow", error.message)
+}
+
+fn layout_overflow_of(table: &str) -> Error {
+    Error::new(
+        "layout_overflow",
+        format!("The output {table} exceeds its 16-bit offset limits."),
+    )
 }
 
 /// The files of a build.
@@ -307,7 +328,19 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         variants::alternate_lookups(&alternates),
     )?;
     let contextual_length = add_contextual(&mut lookups, &manifest.contextual, &glyph_ids)?;
-    let expected_layout = if lookups.is_empty() {
+    let pairs = kern_pairs(manifest, &glyph_ids);
+    let opentype = opentype::resolve(
+        manifest,
+        layout::Older {
+            substitutions: lookups.clone(),
+            kerning: pairs.clone(),
+            scripts: SCRIPTS.to_vec(),
+        },
+        (ordered.len() + layers) as u16,
+        &|glyph| metrics[usize::from(glyph)].bounds,
+    )?;
+    extra.extend(opentype.write()?);
+    let expected_layout = if lookups.is_empty() || opentype.has_layout {
         None
     } else {
         let (built, expected) = gsub_layout(&lookups, seams.lookup_subtables)?;
@@ -317,8 +350,7 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         ));
         Some(expected)
     };
-    let pairs = kern_pairs(manifest, &glyph_ids);
-    let expected_gpos = if pairs.is_empty() {
+    let expected_gpos = if pairs.is_empty() || opentype.has_layout {
         None
     } else {
         // ADR 0050, GPOS: one `kern` lookup of PairPos format 1 subtables.
@@ -342,7 +374,8 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         .max()
         .unwrap_or(usize::from(!alternates.is_empty()))
         .max(if pairs.is_empty() { 0 } else { 2 })
-        .max(usize::from(contextual_length)) as u16;
+        .max(usize::from(contextual_length))
+        .max(usize::from(opentype.max_context)) as u16;
     if !color_glyphs.is_empty() {
         let (colr, cpal) = color::tables(&color_glyphs);
         extra.push((*b"COLR", colr));
@@ -352,7 +385,7 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
     let layout = tables::metrics(font, &metrics)?;
     let advances: Vec<u16> = metrics.iter().map(|glyph| glyph.advance).collect();
     let codepoints: Vec<u32> = mapping.iter().map(|(code, _)| *code).collect();
-    let postscript = compose_ttf::postscript_name(&font.family);
+    let postscript = tables::postscript_name(font);
     let mut head = tables::head(font, layout.bounds);
     let (sfnt_version, filename) = match outlines {
         EncodedOutlines::Cff(outlines) => {
@@ -386,7 +419,10 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         (*b"head", head),
         (*b"hhea", layout.hhea),
         (*b"hmtx", layout.hmtx),
-        (*b"name", tables::name(font, &postscript)),
+        (
+            *b"name",
+            tables::name(font, &postscript, &opentype.strings)?,
+        ),
         (*b"post", tables::post(font)),
         (*b"vhea", layout.vhea),
         (*b"vmtx", layout.vmtx),
@@ -399,10 +435,10 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         &mapping,
         &sequences,
         &advances,
-        expected_layout.as_ref(),
+        (!opentype.has_layout).then_some((expected_layout.as_ref(), expected_gpos.as_ref())),
         seams.word_ligatures,
-        expected_gpos.as_ref(),
     )?;
+    opentype.check(&bytes)?;
     let findings = (seams.findings)(&bytes);
     if !findings.is_empty() {
         return Err(invalid_output(format!(
@@ -887,15 +923,15 @@ fn gsub_layout(
 
 /// Reads the output back (ADR 0045, 書き出しと記録): its glyph count,
 /// cmap, variation sequences, advances, GSUB lookups and GPOS kern pairs
-/// (ADR 0050) must be the manifest's.
+/// (ADR 0050) must be the manifest's. Without a `layout`, the tables of
+/// ADR 0086 hold the lookups, and [`opentype::Tables::check`] reads them.
 fn check_output(
     bytes: &[u8],
     mapping: &[(u32, u16)],
     sequences: &[compose_ttf::Sequence],
     advances: &[u16],
-    layout: Option<&BuiltGsub>,
+    layout: Option<(Option<&BuiltGsub>, Option<&BuiltGpos>)>,
     word_ligatures: fn(&BuiltGsub) -> WordLigatures,
-    gpos: Option<&BuiltGpos>,
 ) -> Result<()> {
     let read = |error: crate::font_data::FontError| invalid_output(error.to_string());
     let face = Face::new(bytes).map_err(read)?;
@@ -935,6 +971,9 @@ fn check_output(
             )));
         }
     }
+    let Some((layout, gpos)) = layout else {
+        return Ok(());
+    };
     let actual =
         compose_layout::read_built_gsub(&face).map_err(|error| invalid_output(error.message))?;
     if actual.as_ref() != layout {
