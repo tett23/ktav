@@ -1,8 +1,10 @@
 //! The OpenType tables of ADR 0086 together: their resolution from a
 //! manifest, their bytes, and the readback before a font is published.
 
-use super::layout::{self, Layout, Names, Older};
-use super::{base_jstf, gdef, invalid_output, math};
+use super::layout::{self, Layout, Names, Older, Switch, Tag};
+use super::profile::DropTable;
+use super::value::Values;
+use super::{base_jstf, gdef, invalid_manifest, invalid_output, math};
 use crate::Result;
 use crate::compose_layout::Table;
 use crate::font_data::Face;
@@ -27,37 +29,65 @@ pub(super) struct Tables {
 }
 
 /// Resolves the manifest for a font of `count` glyphs, whose boxes `bounds`
-/// gives. `store` has the bytes of the ItemVariationStore of the older
-/// kerning. Every error of the manifest is found without the boxes.
+/// gives. `values` has the deltas of the older kerning already. Every error
+/// of the manifest is found without the boxes.
 pub(super) fn resolve(
     manifest: &Manifest,
     older: Older,
-    store: Vec<u8>,
+    values: &Values<'_>,
     count: u16,
     bounds: math::Bounds<'_>,
 ) -> Result<Tables> {
     let names = Names::new(glyph_ids(manifest), &manifest.groups)?;
-    let has_layout = !manifest.lookups.is_empty() || !manifest.features.is_empty();
+    let has_rules = !manifest.lookups.is_empty() || !manifest.features.is_empty();
+    let substitutions = &manifest.variation.substitutions;
+    let has_layout = has_rules
+        || !substitutions.is_empty()
+        || !manifest.cut.scripts.iter().all(BTreeSet::is_empty);
+    let switches = substitutions
+        .iter()
+        .map(|entry| {
+            let rules = if entry.map.is_empty() {
+                BTreeMap::new()
+            } else {
+                names.singles(&entry.map)?
+            };
+            Ok(Switch {
+                feature: Tag(entry.tag.tag()),
+                conditions: entry.conditions(values.axes())?,
+                rules,
+            })
+        })
+        .collect::<Result<_>>()?;
     let definitions = manifest.gdef.clone().unwrap_or_default();
     let resolved = layout::resolve(
         &names,
-        &manifest.lookups,
-        &manifest.features,
+        values,
+        manifest,
+        switches,
         &gdef::filters(&definitions)?,
         older,
     )?;
-    let mut gdef = (has_layout || manifest.gdef.is_some())
+    let mut gdef = (has_rules || manifest.gdef.is_some())
         .then(|| {
             gdef::resolve(
                 &names,
+                values,
                 &definitions,
                 &resolved.marks,
                 &resolved.ligatures,
                 count,
             )
         })
-        .transpose()?;
+        .transpose()?
+        .filter(|_| !manifest.cut.drops_table(DropTable::Gdef));
+    let store = values.store();
     if !store.is_empty() {
+        if manifest.cut.drops_table(DropTable::Gdef) {
+            return Err(invalid_manifest(
+                "The profile drops GDEF, which holds the deltas of the variable values.",
+            ));
+        }
         gdef.get_or_insert_default().store = store;
     }
     Ok(Tables {
@@ -79,7 +109,7 @@ pub(super) fn resolve(
 
 /// The output ids of the manifest's glyphs: `.notdef` is 0, and the others
 /// follow in order.
-fn glyph_ids(manifest: &Manifest) -> BTreeMap<&str, u16> {
+pub(super) fn glyph_ids(manifest: &Manifest) -> BTreeMap<&str, u16> {
     let (notdef, others): (Vec<&str>, Vec<&str>) = manifest
         .glyphs
         .iter()

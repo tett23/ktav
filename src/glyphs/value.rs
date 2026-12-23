@@ -1,23 +1,36 @@
-//! The position values and coordinates of a manifest (ADR 0086) and how the
+//! The position values and coordinates of a manifest (ADR 0086), which may
+//! change between the masters of a variable font (ADR 0087), and how the
 //! layout tables hold them.
 //!
-//! A [`Scalar`] has one value now. A variable font gives a value to each
-//! master: its variant would write a VariationIndex through [`device`], and
-//! every writer here already leaves the room for that offset.
+//! A manifest gives a [`Scalar`]. [`Values`] turns it into the [`Value`] of
+//! a font: the value at the default of the free axes, and the row of the
+//! ItemVariationStore that has its deltas.
 
-use super::invalid_output;
+use super::variation::{Axis, Master, Space, tables::Store};
+use super::{coordinate_out_of_range, invalid_manifest, invalid_output};
 use crate::Result;
 use crate::compose_layout::Obj;
 use crate::font_data::sofel;
 use serde::{Deserialize, Serialize};
 use sofel::device::Device;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 
-/// A position value or a coordinate in font units.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(untagged)]
+/// A position value or a coordinate in font units, as a manifest gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "expected an integer from -32768 to 32767, or a table of such integers for `default` and masters"
+)]
 pub enum Scalar {
     /// The same value in the whole font.
     Fixed(i16),
+    /// The value at the default, and those of the masters that have one.
+    Varied {
+        default: i16,
+        #[serde(flatten)]
+        masters: BTreeMap<String, i16>,
+    },
 }
 
 impl Default for Scalar {
@@ -26,142 +39,268 @@ impl Default for Scalar {
     }
 }
 
-impl<'de> Deserialize<'de> for Scalar {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        i16::deserialize(deserializer).map(Scalar::Fixed)
-    }
-}
-
 impl Scalar {
-    /// The value at the default instance, which the tables hold directly.
-    pub(super) fn default_value(self) -> i16 {
+    pub(super) fn default_value(&self) -> i16 {
         match self {
-            Scalar::Fixed(value) => value,
+            Scalar::Fixed(default) | Scalar::Varied { default, .. } => *default,
         }
     }
 
-    pub(super) fn is_zero(self) -> bool {
-        self == Scalar::default()
+    /// The value in a master: its own, or that of the default.
+    pub(super) fn in_master(&self, name: &str) -> i16 {
+        match self {
+            Scalar::Fixed(value) => *value,
+            Scalar::Varied { default, masters } => *masters.get(name).unwrap_or(default),
+        }
+    }
+
+    /// Whether the value is 0 in every master.
+    pub(super) fn is_zero(&self) -> bool {
+        match self {
+            Scalar::Fixed(value) => *value == 0,
+            Scalar::Varied { default, masters } => {
+                *default == 0 && masters.values().all(|value| *value == 0)
+            }
+        }
     }
 }
 
 /// `[x, y]`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Point(pub Scalar, pub Scalar);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Point<T = Scalar>(pub T, pub T);
 
 /// The adjustment of one glyph.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Adjustment {
-    pub x: Scalar,
-    pub y: Scalar,
-    pub x_advance: Scalar,
-    pub y_advance: Scalar,
+pub struct Adjustment<T = Scalar> {
+    pub x: T,
+    pub y: T,
+    pub x_advance: T,
+    pub y_advance: T,
 }
 
 impl Adjustment {
-    /// The values in the order of the ValueFormat bits.
-    fn fields(self) -> [Scalar; 4] {
-        [self.x, self.y, self.x_advance, self.y_advance]
+    pub(super) fn is_zero(&self) -> bool {
+        [&self.x, &self.y, &self.x_advance, &self.y_advance]
+            .into_iter()
+            .all(Scalar::is_zero)
+    }
+}
+
+/// A value of a font.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Value {
+    /// The value at the default instance, which the tables hold directly.
+    pub(super) default: i16,
+    /// The outer and the inner index of the deltas, when it varies.
+    pub(super) deltas: Option<(u16, u16)>,
+}
+
+/// Resolves the values of a manifest over a space and collects their
+/// deltas.
+pub(super) struct Values<'a> {
+    space: &'a Space,
+    masters: &'a [Master],
+    store: RefCell<Store>,
+}
+
+impl<'a> Values<'a> {
+    pub(super) fn new(space: &'a Space, masters: &'a [Master]) -> Self {
+        Values {
+            space,
+            masters,
+            store: RefCell::default(),
+        }
     }
 
-    pub(super) fn is_zero(self) -> bool {
-        self.fields().into_iter().all(Scalar::is_zero)
+    /// The free axes.
+    pub(super) fn axes(&self) -> &'a [Axis] {
+        &self.space.axes
+    }
+
+    pub(super) fn scalar(&self, scalar: &Scalar) -> Result<Value> {
+        let (default, masters) = match scalar {
+            Scalar::Fixed(default) => {
+                return Ok(Value {
+                    default: *default,
+                    deltas: None,
+                });
+            }
+            Scalar::Varied { default, masters } => (*default, masters),
+        };
+        let known = |name: &&String| self.masters.iter().any(|master| master.name == **name);
+        if let Some(name) = masters.keys().find(|name| !known(name)) {
+            return Err(invalid_manifest(format!(
+                "A value refers to the missing master {name:?}."
+            )));
+        }
+        let values: Vec<Option<i32>> = self
+            .masters
+            .iter()
+            .map(|master| masters.get(&master.name).copied().map(i32::from))
+            .collect();
+        let resolved = self.space.resolve(i32::from(default), &values);
+        let varies = resolved.deltas.iter().any(|delta| *delta != 0);
+        Ok(Value {
+            default: i16::try_from(resolved.default).map_err(|_| {
+                coordinate_out_of_range(format!(
+                    "A value of the masters is {}, outside -32768 to 32767.",
+                    resolved.default
+                ))
+            })?,
+            deltas: varies
+                .then(|| self.store.borrow_mut().row(&resolved.deltas))
+                .transpose()?,
+        })
+    }
+
+    pub(super) fn point(&self, point: &Point) -> Result<Point<Value>> {
+        Ok(Point(self.scalar(&point.0)?, self.scalar(&point.1)?))
+    }
+
+    pub(super) fn adjustment(&self, adjustment: &Adjustment) -> Result<Adjustment<Value>> {
+        Ok(Adjustment {
+            x: self.scalar(&adjustment.x)?,
+            y: self.scalar(&adjustment.y)?,
+            x_advance: self.scalar(&adjustment.x_advance)?,
+            y_advance: self.scalar(&adjustment.y_advance)?,
+        })
+    }
+
+    /// Checks that values ascend in every master.
+    pub(super) fn ascend(&self, scalars: &[Scalar]) -> bool {
+        scalars.is_sorted_by(|a, b| {
+            a.default_value() < b.default_value()
+                && self
+                    .masters
+                    .iter()
+                    .all(|master| a.in_master(&master.name) < b.in_master(&master.name))
+        })
+    }
+
+    /// The ItemVariationStore of the values so far, or nothing when none of
+    /// them varies.
+    pub(super) fn store(&self) -> Vec<u8> {
+        let store = self.store.borrow();
+        if store.is_empty() {
+            Vec::new()
+        } else {
+            store.bytes(self.space)
+        }
+    }
+}
+
+impl Adjustment<Value> {
+    /// The values in the order of the ValueFormat bits.
+    fn fields(self) -> [Value; 4] {
+        [self.x, self.y, self.x_advance, self.y_advance]
     }
 
     /// The ValueFormat bits that this adjustment needs.
     pub(super) fn format(self) -> u16 {
         let fields = self.fields().into_iter().zip([1u16, 2, 4, 8]);
         fields.fold(0, |format, (value, bit)| {
-            let static_bit = if value.is_zero() { 0 } else { bit };
-            let device_bit = if device(value).is_some() { bit << 4 } else { 0 };
-            format | static_bit | device_bit
+            let value_bit = if value == Value::default() { 0 } else { bit };
+            let device_bit = if value.deltas.is_some() { bit << 4 } else { 0 };
+            format | value_bit | device_bit
         })
     }
 }
 
-/// The Device or VariationIndex table of a value; a fixed value has none.
-fn device(value: Scalar) -> Option<Obj> {
-    match value {
-        Scalar::Fixed(_) => None,
-    }
+/// The VariationIndex table of a value; a value that does not vary has none.
+fn device(value: Value) -> Option<Obj> {
+    const VARIATION_INDEX: u16 = 0x8000;
+    value
+        .deltas
+        .map(|(outer, inner)| Obj::new().words(&[outer, inner, VARIATION_INDEX]))
 }
 
 /// Appends the fields of a ValueRecord. Device offsets are from `obj`.
-pub(super) fn value_record(obj: Obj, format: u16, value: Adjustment) -> Obj {
+pub(super) fn value_record(obj: Obj, format: u16, value: Adjustment<Value>) -> Obj {
     let fields = || value.fields().into_iter().zip([1u16, 2, 4, 8]);
     let obj = fields()
         .filter(|(_, bit)| format & bit != 0)
-        .fold(obj, |obj, (value, _)| obj.i16(value.default_value()));
+        .fold(obj, |obj, (value, _)| obj.i16(value.default));
     fields()
         .filter(|(_, bit)| format & (bit << 4) != 0)
         .fold(obj, |obj, (value, _)| obj.link(device(value)))
 }
 
 /// A table of a format, coordinates and their device offsets: the format is
-/// 1 without devices and 3 with them (Anchor, CaretValue, BaseCoord).
-fn coordinates(values: &[Scalar]) -> Obj {
-    let devices: Vec<Option<Obj>> = values.iter().map(|value| device(*value)).collect();
-    let varies = devices.iter().any(Option::is_some);
+/// 1 without devices and 3 with them (Anchor, CaretValue).
+fn coordinates(values: &[Value]) -> Obj {
+    let varies = values.iter().any(|value| value.deltas.is_some());
+    let format = if varies { 3 } else { 1 };
     let obj = values
         .iter()
-        .fold(Obj::new().u16(if varies { 3 } else { 1 }), |obj, value| {
-            obj.i16(value.default_value())
-        });
+        .fold(Obj::new().u16(format), |obj, value| obj.i16(value.default));
     if varies {
-        devices.into_iter().fold(obj, Obj::link)
+        values
+            .iter()
+            .fold(obj, |obj, value| obj.link(device(*value)))
     } else {
         obj
     }
 }
 
-pub(super) fn anchor(point: &Point) -> Obj {
+pub(super) fn anchor(point: &Point<Value>) -> Obj {
     coordinates(&[point.0, point.1])
 }
 
-/// A CaretValue or a BaseCoord.
-pub(super) fn coordinate(value: Scalar) -> Obj {
+pub(super) fn caret(value: Value) -> Obj {
     coordinates(&[value])
 }
 
-/// Appends a MathValueRecord. The device offset is from `obj`.
-pub(super) fn math_value(obj: Obj, value: Scalar) -> Obj {
-    obj.i16(value.default_value()).link(device(value))
+/// A BaseCoord.
+pub(super) fn base_coord(value: i16) -> Obj {
+    Obj::new().u16(1).i16(value)
 }
 
-/// The value that a table holds. No writer makes a device yet.
-pub(super) fn read_scalar(value: i16, device: Option<Device<'_>>) -> Result<Scalar> {
+/// Appends a MathValueRecord without a device.
+pub(super) fn math_value(obj: Obj, value: i16) -> Obj {
+    obj.i16(value).link(None)
+}
+
+/// The value that a table holds.
+pub(super) fn read_value(default: i16, device: Option<Device<'_>>) -> Result<Value> {
+    let deltas = match device {
+        None => None,
+        Some(device) => Some(device.variation_index().ok_or_else(|| {
+            invalid_output("The output has a Device table that the manifest does not have.")
+        })?),
+    };
+    Ok(Value { default, deltas })
+}
+
+/// The value of a `BASE` or a `MATH`, which never varies.
+pub(super) fn read_fixed(value: i16, device: Option<Device<'_>>) -> Result<i16> {
     match device {
-        None => Ok(Scalar::Fixed(value)),
+        None => Ok(value),
         Some(_) => Err(invalid_output(
             "The output has a Device table that the manifest does not have.",
         )),
     }
 }
 
-pub(super) fn read_adjustment(value: &sofel::gpos::ValueRecord<'_>) -> Result<Adjustment> {
+pub(super) fn read_adjustment(value: &sofel::gpos::ValueRecord<'_>) -> Result<Adjustment<Value>> {
     Ok(Adjustment {
-        x: read_scalar(value.x_placement, value.x_placement_device)?,
-        y: read_scalar(value.y_placement, value.y_placement_device)?,
-        x_advance: read_scalar(value.x_advance, value.x_advance_device)?,
-        y_advance: read_scalar(value.y_advance, value.y_advance_device)?,
+        x: read_value(value.x_placement, value.x_placement_device)?,
+        y: read_value(value.y_placement, value.y_placement_device)?,
+        x_advance: read_value(value.x_advance, value.x_advance_device)?,
+        y_advance: read_value(value.y_advance, value.y_advance_device)?,
     })
 }
 
-pub(super) fn read_anchor(anchor: &sofel::gpos::Anchor<'_>) -> Result<Point> {
+pub(super) fn read_anchor(anchor: &sofel::gpos::Anchor<'_>) -> Result<Point<Value>> {
     use sofel::gpos::Anchor;
     match *anchor {
-        Anchor::Format1 { x, y } => Ok(Point(Scalar::Fixed(x), Scalar::Fixed(y))),
+        Anchor::Format1 { x, y } => Ok(Point(read_value(x, None)?, read_value(y, None)?)),
         Anchor::Format3 {
             x,
             y,
             x_device,
             y_device,
-        } => Ok(Point(read_scalar(x, x_device)?, read_scalar(y, y_device)?)),
+        } => Ok(Point(read_value(x, x_device)?, read_value(y, y_device)?)),
         Anchor::Format2 { .. } => Err(invalid_output(
             "The output has an anchor of a contour point.",
         )),

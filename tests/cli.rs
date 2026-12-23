@@ -3384,7 +3384,7 @@ location = { wght = 650 }
                 "--profile",
                 "none",
             ],
-            "invalid_manifest",
+            "unknown_profile",
         ),
     ] {
         let arguments = [&["--json"][..], &arguments].concat();

@@ -1,12 +1,12 @@
 //! Writes a resolved GSUB or GPOS (ADR 0086). Every lookup is an extension
 //! lookup, and a subtable that overflows its 16-bit offsets is halved.
 
-use super::{Anchors, Attachment, Feature, LangSys, Layout, Lookup, PairValue, Pairs};
-use super::{Context, DEFAULT_LANGUAGE, Params, Rules};
+use super::{Adjustment, Anchors, Attachment, Feature, FeatureVariation, LangSys, Layout, Lookup};
+use super::{Context, DEFAULT_LANGUAGE, PairValue, Pairs, Params, Point, Rules};
 use crate::compose_emoji::{self, lookup_subtables};
 use crate::compose_layout::{Obj, Table, Written, assemble, class_def, coverage};
 use crate::glyphs::layout_overflow;
-use crate::glyphs::value::{Adjustment, Point, anchor, value_record};
+use crate::glyphs::value::{anchor, value_record};
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,13 +27,8 @@ pub(in crate::glyphs) fn write(layout: &Layout, table: Table) -> Result<Vec<u8>>
         .collect::<Result<Vec<_>>>()
         .map_err(layout_overflow)?;
     let feature_list = features.iter().fold(feature_list, |obj, feature| {
-        let lookups: Vec<u16> = feature.lookups.iter().copied().collect();
-        obj.tag(&feature.tag.0).link(Some(
-            Obj::new()
-                .link(feature.params.as_ref().map(params))
-                .u16(lookups.len() as u16)
-                .words(&lookups),
-        ))
+        let table = feature_table(feature.params.as_ref(), &feature.lookups);
+        obj.tag(&feature.tag.0).link(Some(table))
     });
     let mut script_list = count(layout.scripts.len())?;
     for (script, languages) in &layout.scripts {
@@ -49,7 +44,47 @@ pub(in crate::glyphs) fn write(layout: &Layout, table: Table) -> Result<Vec<u8>>
         );
         script_list = script_list.tag(&script.0).link(Some(script_table));
     }
-    assemble(&script_list, &feature_list, &lookups, table).map_err(layout_overflow)
+    let variations =
+        (!layout.variations.is_empty()).then(|| feature_variations(&layout.variations, &indices));
+    assemble(
+        &script_list,
+        &feature_list,
+        &lookups,
+        variations.as_ref(),
+        table,
+    )
+    .map_err(layout_overflow)
+}
+
+fn feature_table(parameters: Option<&Params>, lookups: &BTreeSet<u16>) -> Obj {
+    let lookups: Vec<u16> = lookups.iter().copied().collect();
+    Obj::new()
+        .link(parameters.map(params))
+        .u16(lookups.len() as u16)
+        .words(&lookups)
+}
+
+fn feature_variations(variations: &[FeatureVariation], indices: &BTreeMap<&Feature, u16>) -> Obj {
+    let count = variations.len() as u32;
+    let header = Obj::new().words(&[1, 0, (count >> 16) as u16, count as u16]);
+    variations.iter().fold(header, |obj, variation| {
+        let conditions = &variation.conditions;
+        let set = conditions.iter().fold(
+            Obj::new().u16(conditions.len() as u16),
+            |obj, (axis, first, last)| {
+                obj.link32(Obj::new().words(&[1, *axis]).i16(*first).i16(*last))
+            },
+        );
+        let header = Obj::new().words(&[1, 0, variation.features.len() as u16]);
+        let substitutions = variation
+            .features
+            .iter()
+            .fold(header, |obj, (feature, lookups)| {
+                obj.u16(indices[feature])
+                    .link32(feature_table(feature.params.as_ref(), lookups))
+            });
+        obj.link32(set).link32(substitutions)
+    })
 }
 
 /// A table that starts with a 16-bit count.
@@ -231,7 +266,7 @@ fn pair_parts(pairs: &Pairs) -> Result<Vec<Vec<u8>>> {
     for seconds in [false, true] {
         let mut sets: BTreeMap<u16, Vec<(u16, PairValue)>> = BTreeMap::new();
         for ((left, right), value) in &pairs.glyphs {
-            if value.1.is_zero() != seconds {
+            if (value.1 == Adjustment::default()) != seconds {
                 sets.entry(*left).or_default().push((*right, *value));
             }
         }
@@ -244,7 +279,7 @@ fn pair_parts(pairs: &Pairs) -> Result<Vec<Vec<u8>>> {
         let rows: Vec<Row<'_>> = pairs
             .classes
             .iter()
-            .filter(|(_, row)| row.keys().any(|value| !value.1.is_zero()) == seconds)
+            .filter(|(_, row)| row.keys().any(|value| value.1 != Adjustment::default()) == seconds)
             .collect();
         if !rows.is_empty() {
             parts.extend(halved(&rows, &|rows| class_pairs(rows, seconds))?);

@@ -1,7 +1,7 @@
 //! `[gdef]` and the `GDEF` of a built font (ADR 0086).
 
 use super::layout::{MarkFilters, Names, class_members, present, unexpected, unreadable};
-use super::value::{Scalar, coordinate, read_scalar};
+use super::value::{Scalar, Value, Values, caret, read_value};
 use super::{invalid_manifest, layout_overflow_of};
 use crate::Result;
 use crate::compose_layout::{Obj, class_def, coverage};
@@ -35,7 +35,7 @@ pub(super) struct Gdef {
     classes: BTreeMap<u16, BTreeSet<u16>>,
     mark_classes: BTreeMap<u16, BTreeSet<u16>>,
     mark_sets: Vec<BTreeSet<u16>>,
-    carets: BTreeMap<u16, Vec<Scalar>>,
+    carets: BTreeMap<u16, Vec<Value>>,
     attach_points: BTreeMap<u16, Vec<u16>>,
 }
 
@@ -67,6 +67,7 @@ fn numbered<T>(map: &BTreeMap<String, T>, first: u16) -> BTreeMap<&str, u16> {
 /// `ligatures` are the glyphs that lookups use so.
 pub(super) fn resolve(
     names: &Names<'_>,
+    values: &Values<'_>,
     definitions: &GlyphDefinitions,
     marks: &BTreeSet<u16>,
     ligatures: &BTreeSet<u16>,
@@ -107,8 +108,19 @@ pub(super) fn resolve(
             .iter()
             .map(|(name, glyphs)| names.set(glyphs, name))
             .collect::<Result<_>>()?,
-        carets: ascending(names, &definitions.carets, "carets")?,
-        attach_points: ascending(names, &definitions.attach_points, "attach_points")?,
+        carets: ascending(names, &definitions.carets, "carets", |carets| {
+            if !values.ascend(carets) {
+                return Ok(None);
+            }
+            let carets = carets.iter().map(|caret| values.scalar(caret));
+            carets.collect::<Result<_>>().map(Some)
+        })?,
+        attach_points: ascending(
+            names,
+            &definitions.attach_points,
+            "attach_points",
+            |points| Ok(points.is_sorted_by(|a, b| a < b).then(|| points.to_vec())),
+        )?,
     })
 }
 
@@ -135,21 +147,24 @@ fn members(classes: impl Iterator<Item = (u16, u16)>) -> BTreeMap<u16, BTreeSet<
     members
 }
 
-/// Lists of values that OpenType wants in ascending order.
-fn ascending<T: Copy + Ord>(
+/// Lists of values that OpenType wants in ascending order. `resolve` gives
+/// nothing for a list that does not ascend.
+fn ascending<S, T>(
     names: &Names<'_>,
-    lists: &BTreeMap<String, Vec<T>>,
+    lists: &BTreeMap<String, Vec<S>>,
     key: &str,
+    resolve: impl Fn(&[S]) -> Result<Option<Vec<T>>>,
 ) -> Result<BTreeMap<u16, Vec<T>>> {
     lists
         .iter()
         .map(|(name, values)| {
-            if values.is_empty() || !values.is_sorted_by(|a, b| a < b) {
-                return Err(invalid_manifest(format!(
+            let resolved = resolve(values)?.filter(|values| !values.is_empty());
+            let resolved = resolved.ok_or_else(|| {
+                invalid_manifest(format!(
                     "The {key} of {name:?} must be one or more ascending values."
-                )));
-            }
-            Ok((names.glyph(name)?, values.clone()))
+                ))
+            })?;
+            Ok((names.glyph(name)?, resolved))
         })
         .collect()
 }
@@ -171,8 +186,8 @@ pub(super) fn write(gdef: &Gdef) -> Result<Vec<u8>> {
     let caret_list = listed(&gdef.carets, |carets| {
         carets
             .iter()
-            .fold(Obj::new().u16(carets.len() as u16), |obj, caret| {
-                obj.link(Some(coordinate(*caret)))
+            .fold(Obj::new().u16(carets.len() as u16), |obj, value| {
+                obj.link(Some(caret(*value)))
             })
     });
     let varies = !gdef.store.is_empty();
@@ -252,8 +267,8 @@ pub(super) fn read(face: &Face<'_>) -> Result<Option<Gdef>> {
             let ligature = present(list.lig_glyph(i))?;
             let carets = (0..ligature.len())
                 .map(|i| match present(ligature.caret(i))? {
-                    CaretValue::Coordinate(value) => read_scalar(value, None),
-                    CaretValue::Device(value, device) => read_scalar(value, device),
+                    CaretValue::Coordinate(value) => read_value(value, None),
+                    CaretValue::Device(value, device) => read_value(value, device),
                     CaretValue::Point(_) => Err(unexpected()),
                 })
                 .collect::<Result<_>>()?;

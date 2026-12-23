@@ -185,12 +185,12 @@ name = "Narrow"
 "#;
 
 /// The whole sample with `profiles` after it.
-fn sample(profiles: &str) -> String {
+pub(super) fn sample(profiles: &str) -> String {
     [&head(""), &glyph_tables(), FEATURES, AXES, profiles].concat()
 }
 
 /// Writes the drawings of every master.
-fn folder() -> TempDir {
+pub(super) fn folder() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     for (master, weight, width) in MASTERS {
         let glyphs = dir.path().join(master).join("glyphs");
@@ -208,7 +208,7 @@ fn folder() -> TempDir {
 
 /// Builds in `dir`. A built font has no finding (I6); after an error no
 /// output is left (I7).
-fn try_build(dir: &Path, manifest: &str, profile: Option<&str>) -> Result<Vec<u8>> {
+pub(super) fn try_build(dir: &Path, manifest: &str, profile: Option<&str>) -> Result<Vec<u8>> {
     let out = tempfile::tempdir_in(dir).unwrap();
     let to = out.path().join("out");
     let result = Manifest::parse(manifest, dir)
@@ -228,13 +228,13 @@ fn try_build(dir: &Path, manifest: &str, profile: Option<&str>) -> Result<Vec<u8
     result
 }
 
-fn build(dir: &Path, manifest: &str, profile: Option<&str>) -> Vec<u8> {
+pub(super) fn build(dir: &Path, manifest: &str, profile: Option<&str>) -> Vec<u8> {
     try_build(dir, manifest, profile).unwrap_or_else(|Error { code, message, .. }| {
         panic!("{code}: {message}");
     })
 }
 
-fn code(dir: &Path, manifest: &str, profile: Option<&str>) -> String {
+pub(super) fn code(dir: &Path, manifest: &str, profile: Option<&str>) -> String {
     try_build(dir, manifest, profile)
         .expect_err("the build succeeded")
         .code
@@ -243,7 +243,7 @@ fn code(dir: &Path, manifest: &str, profile: Option<&str>) -> String {
 // ---------------------------------------------------------------------------
 // Reading
 
-fn target(bytes: &[u8]) -> Target {
+pub(super) fn target(bytes: &[u8]) -> Target {
     Target {
         source: "font".into(),
         bytes: bytes.to_vec(),
@@ -251,7 +251,7 @@ fn target(bytes: &[u8]) -> Target {
     }
 }
 
-fn tags(bytes: &[u8]) -> BTreeSet<String> {
+pub(super) fn tags(bytes: &[u8]) -> BTreeSet<String> {
     let inspection = probe::inspect(&target(bytes)).unwrap();
     inspection.faces[0]
         .tables
@@ -260,18 +260,18 @@ fn tags(bytes: &[u8]) -> BTreeSet<String> {
         .collect()
 }
 
-fn table<'a>(bytes: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
+pub(super) fn table<'a>(bytes: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
     Font::new(bytes, 0)
         .unwrap()
         .table(sofel_font::read::Tag::new(tag))
         .unwrap()
 }
 
-fn i16_at(data: &[u8], at: usize) -> i16 {
+pub(super) fn i16_at(data: &[u8], at: usize) -> i16 {
     i16::from_be_bytes([data[at], data[at + 1]])
 }
 
-fn feature_tags(bytes: &[u8]) -> BTreeSet<String> {
+pub(super) fn feature_tags(bytes: &[u8]) -> BTreeSet<String> {
     let inspection = probe::inspect(&target(bytes)).unwrap();
     [&inspection.faces[0].gsub, &inspection.faces[0].gpos]
         .into_iter()
@@ -591,7 +591,7 @@ fn adr0087_i7_invalid_axes_masters_and_profiles_are_refused() {
     }
     assert_eq!(
         code(dir.path(), &sample(""), Some("none")),
-        "invalid_manifest"
+        "unknown_profile"
     );
     let drop = profile("drop_tables = [\"GDEF\"]");
     assert_eq!(code(dir.path(), &drop, Some("p")), "invalid_manifest");

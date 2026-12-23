@@ -40,5 +40,9 @@ mod svg_font_build;
 mod svg_kerning;
 #[path = "compose_suite/variable_font.rs"]
 mod variable_font;
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[path = "compose_suite/variable_layout.rs"]
+mod variable_layout;
 #[path = "compose_suite/word_ligatures.rs"]
 mod word_ligatures;

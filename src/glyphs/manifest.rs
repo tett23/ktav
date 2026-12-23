@@ -5,8 +5,11 @@ use super::gdef::GlyphDefinitions;
 use super::layout::{FeatureEntry, LookupEntry, Older};
 use super::math::Math;
 use super::profile::{Cut, Profile};
+use super::value::{Scalar, Values};
 use super::variants::{self, Alternate, RawAlternate, RawVariationSequence, VariationSequence};
-use super::variation::{self, Axis, AxisValue, Master, NamedInstance, Variation};
+use super::variation::{
+    self, Axis, AxisValue, Location, Master, NamedInstance, Space, Substitution, Variation,
+};
 use super::{invalid_manifest, opentype};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -219,10 +222,7 @@ pub struct Ligature {
 pub struct Kerning {
     pub left: String,
     pub right: String,
-    pub value: i16,
-    /// The values in the masters that have their own (ADR 0087).
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub masters: BTreeMap<String, i16>,
+    pub value: Scalar,
 }
 
 fn codepoints_text<S: serde::Serializer>(
@@ -278,6 +278,8 @@ struct RawManifest {
     instance: Vec<NamedInstance>,
     #[serde(default)]
     axis_value: Vec<AxisValue>,
+    #[serde(default)]
+    substitution: Vec<Substitution>,
     #[serde(default)]
     profile: Vec<Profile>,
 }
@@ -337,7 +339,7 @@ struct RawLigature {
 struct RawKerning {
     left: String,
     right: String,
-    value: variation::RawValue,
+    value: Scalar,
 }
 
 /// The longest glyph name, including the names of color layers.
@@ -443,12 +445,13 @@ impl Manifest {
             masters: raw.master,
             instances: raw.instance,
             axis_values: raw.axis_value,
+            substitutions: raw.substitution,
         };
         variation.check(&glyphs)?;
         let kerning = raw
             .kerning
             .into_iter()
-            .map(|entry| kerning(entry, &variation.masters))
+            .map(kerning)
             .collect::<Result<Vec<_>>>()?;
         let mut pairs = BTreeSet::new();
         for entry in &kerning {
@@ -500,7 +503,12 @@ impl Manifest {
         // ADR 0086: find the errors of names and rules before any SVG is
         // read. The build resolves the manifest again with the glyph boxes.
         let count = u16::try_from(manifest.glyphs.len() + 1).unwrap_or(u16::MAX);
-        opentype::resolve(&manifest, Older::default(), Vec::new(), count, &|_| None)?;
+        let space = Space::new(&manifest.variation, &Location::new())?;
+        let values = Values::new(&space, &manifest.variation.masters);
+        for entry in &manifest.kerning {
+            values.scalar(&entry.value)?;
+        }
+        opentype::resolve(&manifest, Older::default(), &values, count, &|_| None)?;
         manifest.check_profiles()?;
         Ok(manifest)
     }
@@ -759,12 +767,11 @@ fn ligature(raw: RawLigature) -> Result<Ligature> {
 
 /// Checks a `[[kerning]]` (ADR 0050, マニフェストのキー). The glyph names
 /// are checked against the manifest by the caller.
-fn kerning(raw: RawKerning, masters: &[Master]) -> Result<Kerning> {
+fn kerning(raw: RawKerning) -> Result<Kerning> {
     if raw.left == ".notdef" || raw.right == ".notdef" {
         return Err(invalid_manifest(".notdef cannot be in a kerning pair."));
     }
-    let (value, masters) = raw.value.read("kerning value", masters)?;
-    if value == 0 && masters.values().all(|value| *value == 0) {
+    if raw.value.is_zero() {
         return Err(invalid_manifest(
             "Use a kerning value other than 0; a pair of 0 changes nothing.",
         ));
@@ -772,7 +779,6 @@ fn kerning(raw: RawKerning, masters: &[Master]) -> Result<Kerning> {
     Ok(Kerning {
         left: raw.left,
         right: raw.right,
-        value,
-        masters,
+        value: raw.value,
     })
 }

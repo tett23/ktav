@@ -2735,15 +2735,17 @@ fn write_layout(selection: &Selection, lookups: &[Written], kind: Table) -> Resu
             ))
         },
     );
-    assemble(&script_list, &feature_list, lookups, kind)
+    assemble(&script_list, &feature_list, lookups, None, kind)
 }
 
 /// Joins a script list, a feature list and lookups into a `GPOS` or `GSUB`
-/// whose lookups are all extension lookups.
+/// whose lookups are all extension lookups. `variations` is a
+/// FeatureVariations table, which makes the version 1.1.
 pub(crate) fn assemble(
     script_list: &Obj,
     feature_list: &Obj,
     lookups: &[Written],
+    variations: Option<&Obj>,
     kind: Table,
 ) -> Result<Vec<u8>> {
     let name = kind.name();
@@ -2814,21 +2816,28 @@ pub(crate) fn assemble(
     list.extend(tables);
     list.extend(payload);
 
-    let scripts_at = 10;
+    let scripts_at = if variations.is_some() { 14 } else { 10 };
     let features_at = scripts_at + script_bytes.len().next_multiple_of(2);
     let lookups_at = features_at + feature_bytes.len().next_multiple_of(2);
     let mut table = Obj::new()
         .u16(1)
-        .u16(0)
+        .u16(u16::from(variations.is_some()))
         .u16(short(scripts_at)?)
         .u16(short(features_at)?)
         .u16(short(lookups_at)?)
         .data;
+    table.resize(scripts_at, 0);
     for part in [script_bytes, feature_bytes] {
         table.extend(part);
         table.resize(table.len().next_multiple_of(2), 0);
     }
     table.extend(list);
+    if let Some(variations) = variations {
+        let too_large = || unsupported(format!("The output {name} exceeds its size limit."));
+        let at = u32::try_from(table.len()).map_err(|_| too_large())?;
+        table[10..14].copy_from_slice(&at.to_be_bytes());
+        table.extend(variations.build().ok_or_else(too_large)?);
+    }
     Ok(table)
 }
 

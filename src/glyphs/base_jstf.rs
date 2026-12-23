@@ -2,7 +2,7 @@
 //! built font (ADR 0086).
 
 use super::layout::{DEFAULT_LANGUAGE, LookupIndex, Names, Tag, present, unexpected, unreadable};
-use super::value::{Scalar, coordinate, read_scalar};
+use super::value::{base_coord, read_fixed};
 use super::{invalid_manifest, layout_overflow_of};
 use crate::Result;
 use crate::compose_layout::Obj;
@@ -20,11 +20,11 @@ pub struct Baseline {
     pub script: Tag,
     /// The tag of the baseline that the script uses.
     pub default: Tag,
-    pub values: BTreeMap<Tag, Scalar>,
+    pub values: BTreeMap<Tag, i16>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub min: Option<Scalar>,
+    pub min: Option<i16>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max: Option<Scalar>,
+    pub max: Option<i16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -38,9 +38,9 @@ pub enum BaselineAxis {
 #[derive(Debug, PartialEq, Eq)]
 struct BaseScript {
     default: Tag,
-    values: BTreeMap<Tag, Scalar>,
-    min: Option<Scalar>,
-    max: Option<Scalar>,
+    values: BTreeMap<Tag, i16>,
+    min: Option<i16>,
+    max: Option<i16>,
 }
 
 /// A `BASE`: the scripts of each axis.
@@ -100,12 +100,12 @@ fn axis(scripts: &BTreeMap<Tag, BaseScript>) -> Obj {
             let default = tags.iter().position(|tag| *tag == script.default);
             let header = [default.unwrap_or_default() as u16, tags.len() as u16];
             let values = tags.iter().fold(Obj::new().words(&header), |obj, tag| {
-                obj.link(script.values.get(tag).map(|value| coordinate(*value)))
+                obj.link(script.values.get(tag).map(|value| base_coord(*value)))
             });
             let extent = (script.min.is_some() || script.max.is_some()).then(|| {
                 Obj::new()
-                    .link(script.min.map(coordinate))
-                    .link(script.max.map(coordinate))
+                    .link(script.min.map(base_coord))
+                    .link(script.max.map(base_coord))
                     .u16(0)
             });
             let table = Obj::new().link(Some(values)).link(extent).u16(0);
@@ -142,13 +142,13 @@ pub(super) fn read_base(face: &Face<'_>) -> Result<Option<Base>> {
                 max: None,
             };
             for index in 0..values.len() {
-                if let Some(value) = base_coord(values.coord(index))? {
+                if let Some(value) = read_coord(values.coord(index))? {
                     read.values.insert(tag(index)?, value);
                 }
             }
             if let Some(extent) = script.default_min_max().map_err(unreadable)? {
-                read.min = base_coord(extent.min_coord())?;
-                read.max = base_coord(extent.max_coord())?;
+                read.min = read_coord(extent.min_coord())?;
+                read.max = read_coord(extent.max_coord())?;
             }
             let (name, _) = list.record(index).ok_or_else(unexpected)?;
             scripts.insert(Tag(name.0), read);
@@ -158,12 +158,12 @@ pub(super) fn read_base(face: &Face<'_>) -> Result<Option<Base>> {
     Ok(Some(Base(axes)))
 }
 
-fn base_coord(
+fn read_coord(
     coord: std::result::Result<Option<BaseCoord<'_>>, sofel::ReadError>,
-) -> Result<Option<Scalar>> {
+) -> Result<Option<i16>> {
     coord
         .map_err(unreadable)?
-        .map(|coord| read_scalar(coord.coordinate(), coord.device().map_err(unreadable)?))
+        .map(|coord| read_fixed(coord.coordinate(), coord.device().map_err(unreadable)?))
         .transpose()
 }
 

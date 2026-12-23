@@ -2,12 +2,12 @@
 //! subtables of a lookup join into the rules that they came from; anything
 //! that the writer does not make is an error.
 
-use super::{Anchors, Attachment, Context, Feature, LangSys, Layout, Lookup};
-use super::{DEFAULT_LANGUAGE, PairValue, Pairs, Params, Reverse, Rules, Tag};
+use super::{Anchors, Attachment, Context, Feature, FeatureVariation, LangSys, Layout, Lookup};
+use super::{DEFAULT_LANGUAGE, PairValue, Pairs, Params, Point, Reverse, Rules, Tag};
 use crate::compose_layout::Table;
 use crate::font_data::{Face, coverage_glyphs, sofel};
 use crate::glyphs::invalid_output;
-use crate::glyphs::value::{Point, read_adjustment, read_anchor};
+use crate::glyphs::value::{read_adjustment, read_anchor};
 use crate::{Error, Result};
 use sofel::ReadError;
 use sofel::gpos::{AnchorMatrix, AnchorResult, MarkArray, PosSubtable};
@@ -69,7 +69,49 @@ pub(in crate::glyphs) fn read(face: &Face<'_>, table: Table) -> Result<Option<La
         let tag = script_list.tag(index).ok_or_else(unexpected)?;
         scripts.insert(Tag(tag.0), languages);
     }
-    Ok(Some(Layout { lookups, scripts }))
+    Ok(Some(Layout {
+        lookups,
+        scripts,
+        variations: variations(&layout, &features)?,
+    }))
+}
+
+fn variations(
+    layout: &LayoutTable<'_>,
+    features: &FeatureList<'_>,
+) -> Result<Vec<FeatureVariation>> {
+    let Some(table) = layout.feature_variations().map_err(unreadable)? else {
+        return Ok(Vec::new());
+    };
+    (0..table.len())
+        .map(|index| {
+            let record = table.record(index).ok_or_else(unexpected)?;
+            let set = present(record.conditions())?;
+            let conditions = (0..set.len())
+                .map(|i| {
+                    present(set.condition(i))?
+                        .axis_range()
+                        .ok_or_else(unexpected)
+                })
+                .collect::<Result<_>>()?;
+            let substitutions = present(record.substitutions())?;
+            let features = (0..substitutions.len())
+                .map(|i| {
+                    let record = substitutions.record(i).ok_or_else(unexpected)?;
+                    let table = present(record.feature())?;
+                    let words = table.as_chunks::<2>().0;
+                    let mut words = words.iter().map(|word| u16::from_be_bytes(*word)).skip(1);
+                    let count = usize::from(words.next().ok_or_else(unexpected)?);
+                    let lookups = words.take(count).collect();
+                    Ok((feature(features, record.feature_index())?, lookups))
+                })
+                .collect::<Result<_>>()?;
+            Ok(FeatureVariation {
+                conditions,
+                features,
+            })
+        })
+        .collect()
 }
 
 fn lang_sys(system: &sofel::layout::LangSys<'_>, features: &FeatureList<'_>) -> Result<LangSys> {

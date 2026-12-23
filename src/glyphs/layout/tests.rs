@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::font_data::{Face, sofel};
-use crate::glyphs::value::Scalar;
+use crate::glyphs::variation::Space;
 use crate::glyphs::{Manifest, build};
 use crate::probe::{ShapeRequest, Target, shape, validate};
 use sofel::jstf::{JstfModKind, JstfSide};
@@ -63,6 +63,13 @@ const SAMPLES: [(&str, &str, &str); 5] = [
         "8e4798f2937d826a250f40d401f46c6f62c0adc440043937880216de1e49c1af",
     ),
 ];
+
+fn fixed(default: i16) -> Value {
+    Value {
+        default,
+        deltas: None,
+    }
+}
 
 fn folder() -> crate::tempfile::TempDir {
     let dir = crate::tempfile::tempdir().unwrap();
@@ -449,7 +456,7 @@ fn assert_divided(layout: &Layout, table: Table) {
 
 fn advance(value: i16) -> PairValue {
     let first = Adjustment {
-        x_advance: Scalar::Fixed(value),
+        x_advance: fixed(value),
         ..Adjustment::default()
     };
     (first, Adjustment::default())
@@ -487,7 +494,7 @@ fn adr0086_i2_pairs_that_overflow_a_subtable_are_divided() {
 
 #[test]
 fn adr0086_i2_attachments_that_overflow_a_subtable_are_divided() {
-    let point = |glyph: u16| Point(Scalar::Fixed(glyph as i16), Scalar::Fixed(-5));
+    let point = |glyph: u16| value::Point(fixed(glyph as i16), fixed(-5));
     let attachment = |marks: u16, targets: u16| Attachment {
         classes: 2,
         marks: (1..=marks)
@@ -1114,8 +1121,9 @@ fn adr0086_i2_a_table_with_other_values_does_not_pass_the_readback() {
     let resolved = |body: &str| {
         let manifest = manifest("", body, dir.path()).unwrap();
         let bounds = |_| Some([100, 80, 400, 680]);
-        super::super::opentype::resolve(&manifest, Older::default(), Vec::new(), 19, &bounds)
-            .unwrap()
+        let space = Space::new(&manifest.variation, &Default::default()).unwrap();
+        let values = Values::new(&space, &[]);
+        super::super::opentype::resolve(&manifest, Older::default(), &values, 19, &bounds).unwrap()
     };
     let written = resolved(&body);
     let mut tables = written.write().unwrap();

@@ -2,7 +2,7 @@
 
 use super::layout::{Names, present, unexpected, unreadable};
 use super::manifest::ranged;
-use super::value::{Scalar, math_value, read_scalar};
+use super::value::{math_value, read_fixed};
 use super::{invalid_manifest, layout_overflow_of};
 use crate::Result;
 use crate::compose_layout::{Obj, coverage};
@@ -28,10 +28,10 @@ pub struct Math {
 pub struct MathGlyph {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub italic_correction: Option<Scalar>,
+    pub italic_correction: Option<i16>,
     /// The x coordinate where an accent attaches.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub accent: Option<Scalar>,
+    pub accent: Option<i16>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extended: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,8 +60,8 @@ pub struct MathKerns {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MathKern {
-    pub heights: Vec<Scalar>,
-    pub values: Vec<Scalar>,
+    pub heights: Vec<i16>,
+    pub values: Vec<i16>,
 }
 
 /// The larger glyphs of a glyph and the parts that build any size.
@@ -156,10 +156,10 @@ const DEGREE_RAISE: &str = "radicalDegreeBottomRaisePercent";
 pub(super) struct Resolved {
     /// The bits of the constants of [`HEAD`].
     head: [u16; 4],
-    values: Vec<Scalar>,
+    values: Vec<i16>,
     degree_raise: i16,
-    italics: BTreeMap<u16, Scalar>,
-    accents: BTreeMap<u16, Scalar>,
+    italics: BTreeMap<u16, i16>,
+    accents: BTreeMap<u16, i16>,
     extended: BTreeSet<u16>,
     /// Top right, top left, bottom right and bottom left, as in the table.
     kerns: BTreeMap<u16, [Option<MathKern>; 4]>,
@@ -207,7 +207,7 @@ pub(super) fn resolve(names: &Names<'_>, math: &Math, bounds: Bounds<'_>) -> Res
         head,
         values: VALUES
             .iter()
-            .map(|name| int16(name).map(Scalar::Fixed))
+            .map(|name| int16(name))
             .collect::<Result<_>>()?,
         degree_raise: int16(DEGREE_RAISE)?,
         italics: BTreeMap::new(),
@@ -348,7 +348,7 @@ pub(super) fn write(math: &Resolved) -> Result<Vec<u8>> {
 }
 
 /// A MathItalicsCorrectionInfo or a MathTopAccentAttachment.
-fn values(values: &BTreeMap<u16, Scalar>) -> Option<Obj> {
+fn values(values: &BTreeMap<u16, i16>) -> Option<Obj> {
     (!values.is_empty()).then(|| {
         values.values().fold(
             Obj::new()
@@ -380,8 +380,7 @@ fn kern_info(kerns: &BTreeMap<u16, [Option<MathKern>; 4]>) -> Option<Obj> {
 
 fn construction_table(construction: &Construction) -> Obj {
     let assembly = (!construction.assembly.is_empty()).then(|| {
-        let header =
-            math_value(Obj::new(), Scalar::default()).u16(construction.assembly.len() as u16);
+        let header = math_value(Obj::new(), 0).u16(construction.assembly.len() as u16);
         construction.assembly.iter().fold(header, |obj, part| {
             obj.words(&[
                 part.glyph,
@@ -477,12 +476,12 @@ pub(super) fn read(face: &Face<'_>) -> Result<Option<Resolved>> {
     Ok(Some(read))
 }
 
-fn scalar(value: Option<MathValue<'_>>) -> Result<Scalar> {
+fn scalar(value: Option<MathValue<'_>>) -> Result<i16> {
     let value = value.ok_or_else(unexpected)?;
-    read_scalar(value.value(), value.device().map_err(unreadable)?)
+    read_fixed(value.value(), value.device().map_err(unreadable)?)
 }
 
-fn read_values(table: Option<MathValueTable<'_>>) -> Result<BTreeMap<u16, Scalar>> {
+fn read_values(table: Option<MathValueTable<'_>>) -> Result<BTreeMap<u16, i16>> {
     let Some(table) = table else {
         return Ok(BTreeMap::new());
     };

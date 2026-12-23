@@ -5,6 +5,7 @@
 //! [`write`] turns the resolved tables into bytes and [`read`] turns the
 //! bytes back into the same types, so a build compares the two.
 
+mod narrow;
 mod read;
 mod schema;
 #[cfg(test)]
@@ -18,15 +19,19 @@ pub use schema::{
 };
 pub(super) use write::write;
 
-use super::invalid_manifest;
-use super::value::{Adjustment, Point};
+use super::value::{self, Value, Values};
+use super::variation::Condition;
+use super::{Manifest, invalid_manifest};
 use crate::compose_emoji::{self, ContextRule as Context, ReverseRule as Reverse};
-use crate::compose_layout::{KernPairs, Table};
+use crate::compose_layout::{KernPairs, KernVariations, Table};
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The language tag of a script's default language system.
 pub(super) const DEFAULT_LANGUAGE: Tag = Tag(*b"dflt");
+
+type Adjustment = value::Adjustment<Value>;
+type Point = value::Point<Value>;
 
 /// The first name ID for the strings of features.
 pub(super) const FIRST_NAME_ID: u16 = 256;
@@ -127,7 +132,7 @@ impl<'a> Names<'a> {
 
     /// A map of single substitutions. A group maps to a group of as many
     /// glyphs, in the order of their lists.
-    fn singles(&self, map: &BTreeMap<String, String>) -> Result<BTreeMap<u16, u16>> {
+    pub(super) fn singles(&self, map: &BTreeMap<String, String>) -> Result<BTreeMap<u16, u16>> {
         let mut rules = BTreeMap::new();
         for (from, to) in map {
             let pairs: Vec<(u16, u16)> = match (from.starts_with('@'), to.starts_with('@')) {
@@ -184,7 +189,17 @@ fn filled<T>(rules: Vec<T>, key: &str) -> Result<Vec<T>> {
 pub(super) struct Layout {
     pub(super) lookups: Vec<Lookup>,
     /// The language systems of each script, by language tag.
-    pub(super) scripts: BTreeMap<Tag, BTreeMap<Tag, LangSys>>,
+    pub(super) scripts: Scripts,
+    /// The features that change where conditions hold, in the order that a
+    /// shaper tries them (ADR 0087).
+    pub(super) variations: Vec<FeatureVariation>,
+}
+
+/// The other lookups that features have where every condition holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct FeatureVariation {
+    pub(super) conditions: Vec<Condition>,
+    pub(super) features: BTreeMap<Feature, BTreeSet<u16>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -319,8 +334,17 @@ pub(super) struct Older {
     /// The GSUB lookups, each with the feature that registers it.
     pub(super) substitutions: Vec<(Option<[u8; 4]>, compose_emoji::Lookup)>,
     pub(super) kerning: KernPairs,
+    /// The deltas of the kern pairs that vary.
+    pub(super) kern_variations: KernVariations,
     /// The scripts whose default language systems have the features.
     pub(super) scripts: Vec<[u8; 4]>,
+}
+
+/// A `[[substitution]]` with glyph ids and the conditions of the free axes.
+pub(super) struct Switch {
+    pub(super) feature: Tag,
+    pub(super) conditions: Vec<Condition>,
+    pub(super) rules: BTreeMap<u16, u16>,
 }
 
 /// Where each named lookup is.
@@ -348,6 +372,91 @@ impl LookupIndex<'_> {
     }
 }
 
+/// Adds the lookups of the substitutions after the others, their features
+/// to every language system, and the conditions of the features.
+fn add_switches(gsub: &mut Layout, switches: Vec<Switch>) -> Result<()> {
+    let mut lookups = Vec::with_capacity(switches.len());
+    for switch in &switches {
+        lookups.push(if switch.rules.is_empty() {
+            None
+        } else {
+            let index = short(gsub.lookups.len())?;
+            gsub.lookups
+                .push(plain(Rules::Single(switch.rules.clone())));
+            Some(index)
+        });
+    }
+    // The substitution that applies where no condition of the others holds.
+    let always = switches
+        .iter()
+        .zip(&lookups)
+        .find(|(switch, _)| switch.conditions.is_empty())
+        .and_then(|(switch, lookup)| Some((switch.feature, (*lookup)?)));
+    let tags: BTreeSet<Tag> = switches
+        .iter()
+        .zip(&lookups)
+        .filter(|(_, lookup)| lookup.is_some())
+        .map(|(switch, _)| switch.feature)
+        .collect();
+
+    // A script that the GSUB does not have falls back to one of these.
+    let fallbacks = [Tag(*b"DFLT"), Tag(*b"latn")];
+    if !fallbacks.iter().any(|tag| gsub.scripts.contains_key(tag)) {
+        for script in fallbacks {
+            let languages = gsub.scripts.entry(script).or_default();
+            languages.insert(DEFAULT_LANGUAGE, LangSys::default());
+        }
+    }
+    let mut features = BTreeSet::new();
+    for system in gsub.scripts.values_mut().flat_map(BTreeMap::values_mut) {
+        for tag in &tags {
+            let required = system.required.take_if(|feature| feature.tag == *tag);
+            let is_required = required.is_some();
+            let given = required.or_else(|| {
+                let given = system.features.iter().find(|feature| feature.tag == *tag);
+                given.cloned()
+            });
+            let mut feature = given.unwrap_or(Feature {
+                tag: *tag,
+                lookups: BTreeSet::new(),
+                params: None,
+            });
+            system.features.remove(&feature);
+            feature.lookups.extend(
+                always
+                    .filter(|(feature, _)| feature == tag)
+                    .map(|(_, lookup)| lookup),
+            );
+            features.insert(feature.clone());
+            if is_required {
+                system.required = Some(feature);
+            } else {
+                system.features.insert(feature);
+            }
+        }
+    }
+    gsub.variations = switches
+        .into_iter()
+        .zip(lookups)
+        .filter(|(switch, _)| !switch.conditions.is_empty())
+        .map(|(switch, lookup)| {
+            let changed = features.iter().filter_map(|feature| {
+                let mut lookups = feature.lookups.clone();
+                if let Some((_, always)) = always {
+                    lookups.remove(&always);
+                }
+                lookups.extend(lookup.filter(|_| switch.feature == feature.tag));
+                (lookups != feature.lookups).then(|| (feature.clone(), lookups))
+            });
+            FeatureVariation {
+                features: changed.collect(),
+                conditions: switch.conditions,
+            }
+        })
+        .collect();
+    Ok(())
+}
+
 /// The resolved `[[lookup]]` and `[[feature]]`.
 pub(super) struct Resolved<'a> {
     /// The tables, when there is a `[[lookup]]` or a `[[feature]]`.
@@ -370,12 +479,19 @@ pub(super) struct MarkFilters<'a> {
 
 pub(super) fn resolve<'a>(
     names: &Names<'_>,
-    lookups: &'a [LookupEntry],
-    features: &[FeatureEntry],
+    values: &Values<'_>,
+    manifest: &'a Manifest,
+    switches: Vec<Switch>,
     filters: &MarkFilters<'_>,
     older: Older,
 ) -> Result<Resolved<'a>> {
-    if lookups.is_empty() && features.is_empty() {
+    let (lookups, features) = (&manifest.lookups, &manifest.features);
+    let empty_scripts = &manifest.cut.scripts;
+    if lookups.is_empty()
+        && features.is_empty()
+        && switches.is_empty()
+        && empty_scripts.iter().all(BTreeSet::is_empty)
+    {
         return Ok(Resolved {
             gsub: None,
             gpos: None,
@@ -397,7 +513,8 @@ pub(super) fn resolve<'a>(
     }
     if !older.kerning.is_empty() {
         registry.older(&older.scripts, *b"kern").gpos(0);
-        gpos.lookups.push(plain(older_kerning(&older.kerning)));
+        gpos.lookups
+            .push(plain(older_kerning(&older.kerning, &older.kern_variations)));
     }
 
     let mut index = LookupIndex::default();
@@ -422,7 +539,7 @@ pub(super) fn resolve<'a>(
     let (mut marks, mut ligatures) = (BTreeSet::new(), BTreeSet::new());
     let mut max_context = 0;
     for entry in lookups {
-        let lookup = lookup(names, entry, filters, &index).map_err(|error| Error {
+        let lookup = lookup(names, values, entry, filters, &index).map_err(|error| Error {
             message: format!("The lookup {:?}: {}", entry.name, error.message),
             ..error
         })?;
@@ -446,6 +563,22 @@ pub(super) fn resolve<'a>(
     let [gsub_scripts, gpos_scripts] = registry.finish()?;
     gsub.scripts = gsub_scripts;
     gpos.scripts = gpos_scripts;
+    let switched = switches.iter().any(|switch| !switch.rules.is_empty());
+    for (layout, scripts, written) in [
+        (&mut gsub, &empty_scripts[0], switched),
+        (&mut gpos, &empty_scripts[1], false),
+    ] {
+        if written || !layout.scripts.is_empty() {
+            for script in scripts {
+                let default = || BTreeMap::from([(DEFAULT_LANGUAGE, LangSys::default())]);
+                layout.scripts.entry(*script).or_insert_with(default);
+            }
+        }
+    }
+    if switched {
+        max_context = max_context.max(1);
+        add_switches(&mut gsub, switches)?;
+    }
     let present = |layout: Layout| (layout != Layout::default()).then_some(layout);
     Ok(Resolved {
         gsub: present(gsub),
@@ -487,11 +620,14 @@ fn older_rules(lookup: compose_emoji::Lookup) -> Rules {
     }
 }
 
-fn older_kerning(kerning: &KernPairs) -> Rules {
+fn older_kerning(kerning: &KernPairs, variations: &KernVariations) -> Rules {
     let glyphs = kerning.iter().flat_map(|(left, rights)| {
         rights.iter().map(|(right, value)| {
             let first = Adjustment {
-                x_advance: super::value::Scalar::Fixed(*value),
+                x_advance: Value {
+                    default: *value,
+                    deltas: variations.get(&(*left, *right)).copied(),
+                },
                 ..Adjustment::default()
             };
             ((*left, *right), (first, Adjustment::default()))
@@ -508,6 +644,7 @@ fn older_kerning(kerning: &KernPairs) -> Rules {
 
 fn lookup(
     names: &Names<'_>,
+    values: &Values<'_>,
     entry: &LookupEntry,
     filters: &MarkFilters<'_>,
     index: &LookupIndex<'_>,
@@ -544,11 +681,16 @@ fn lookup(
             | class
             | if mark_set.is_some() { 0x0010 } else { 0 },
         mark_set,
-        rules: rules(names, &entry.rules, index)?,
+        rules: rules(names, values, &entry.rules, index)?,
     })
 }
 
-fn rules(names: &Names<'_>, rules: &LookupRules, index: &LookupIndex<'_>) -> Result<Rules> {
+fn rules(
+    names: &Names<'_>,
+    values: &Values<'_>,
+    rules: &LookupRules,
+    index: &LookupIndex<'_>,
+) -> Result<Rules> {
     let table = rules.table();
     Ok(match rules {
         LookupRules::Single { map } => Rules::Single(names.singles(map)?),
@@ -593,14 +735,14 @@ fn rules(names: &Names<'_>, rules: &LookupRules, index: &LookupIndex<'_>) -> Res
                 .collect::<Result<_>>()?;
             Rules::Reverse(filled(rules, "rules")?)
         }
-        LookupRules::Adjust { values } => {
-            let values = values
+        LookupRules::Adjust { values: entries } => {
+            let entries = entries
                 .iter()
-                .map(|(name, value)| Ok((names.glyph(name)?, *value)))
+                .map(|(name, value)| Ok((names.glyph(name)?, values.adjustment(value)?)))
                 .collect::<Result<Vec<_>>>()?;
-            Rules::Adjust(filled(values, "values")?.into_iter().collect())
+            Rules::Adjust(filled(entries, "values")?.into_iter().collect())
         }
-        LookupRules::Pair { pairs } => Rules::Pair(self::pairs(names, pairs)?),
+        LookupRules::Pair { pairs } => Rules::Pair(self::pairs(names, values, pairs)?),
         LookupRules::Cursive { anchors } => {
             let anchors = anchors
                 .iter()
@@ -610,26 +752,43 @@ fn rules(names: &Names<'_>, rules: &LookupRules, index: &LookupIndex<'_>) -> Res
                             "The cursive glyph {name:?} needs an entry or an exit."
                         )));
                     }
-                    Ok((names.glyph(name)?, (anchors.entry, anchors.exit)))
+                    let point = |anchor: &Option<value::Point>| {
+                        anchor.as_ref().map(|at| values.point(at)).transpose()
+                    };
+                    Ok((
+                        names.glyph(name)?,
+                        (point(&anchors.entry)?, point(&anchors.exit)?),
+                    ))
                 })
                 .collect::<Result<Vec<_>>>()?;
             Rules::Cursive(filled(anchors, "anchors")?.into_iter().collect())
         }
-        LookupRules::MarkToBase { marks, bases } => {
-            Rules::MarkToBase(attachment(names, marks, bases, "bases", class_anchors)?)
-        }
-        LookupRules::MarkToMark { marks, bases } => {
-            Rules::MarkToMark(attachment(names, marks, bases, "bases", class_anchors)?)
-        }
+        LookupRules::MarkToBase { marks, bases } => Rules::MarkToBase(attachment(
+            names,
+            values,
+            marks,
+            bases,
+            "bases",
+            class_anchors,
+        )?),
+        LookupRules::MarkToMark { marks, bases } => Rules::MarkToMark(attachment(
+            names,
+            values,
+            marks,
+            bases,
+            "bases",
+            class_anchors,
+        )?),
         LookupRules::MarkToLigature { marks, ligatures } => Rules::MarkToLigature(attachment(
             names,
+            values,
             marks,
             ligatures,
             "ligatures",
-            |classes, components: &Vec<BTreeMap<String, Point>>| {
+            |values, classes, components: &Vec<BTreeMap<String, value::Point>>| {
                 let components = components
                     .iter()
-                    .map(|points| class_anchors(classes, points))
+                    .map(|points| class_anchors(values, classes, points))
                     .collect::<Result<_>>()?;
                 filled(components, "The components of a ligature")
             },
@@ -728,10 +887,11 @@ fn context(
 /// order of their names.
 fn attachment<S, T>(
     names: &Names<'_>,
+    values: &Values<'_>,
     marks: &BTreeMap<String, Mark>,
     targets: &BTreeMap<String, S>,
     key: &str,
-    anchors: impl Fn(&BTreeMap<&str, u16>, &S) -> Result<T>,
+    anchors: impl Fn(&Values<'_>, &BTreeMap<&str, u16>, &S) -> Result<T>,
 ) -> Result<Attachment<T>> {
     let class_names: BTreeSet<&str> = marks.values().map(|mark| mark.class.as_str()).collect();
     if class_names.len() > 65535 {
@@ -743,13 +903,13 @@ fn attachment<S, T>(
         .map(|(name, mark)| {
             Ok((
                 names.glyph(name)?,
-                (classes[mark.class.as_str()], mark.anchor),
+                (classes[mark.class.as_str()], values.point(&mark.anchor)?),
             ))
         })
         .collect::<Result<Vec<_>>>()?;
     let resolved_targets = targets
         .iter()
-        .map(|(name, target)| Ok((names.glyph(name)?, anchors(&classes, target)?)))
+        .map(|(name, target)| Ok((names.glyph(name)?, anchors(values, &classes, target)?)))
         .collect::<Result<Vec<_>>>()?;
     Ok(Attachment {
         classes: classes.len() as u16,
@@ -759,15 +919,16 @@ fn attachment<S, T>(
 }
 
 fn class_anchors(
+    values: &Values<'_>,
     classes: &BTreeMap<&str, u16>,
-    points: &BTreeMap<String, Point>,
+    points: &BTreeMap<String, value::Point>,
 ) -> Result<Anchors> {
     let mut anchors = vec![None; classes.len()];
     for (class, point) in points {
         let index = classes.get(class.as_str()).ok_or_else(|| {
             invalid_manifest(format!("No mark has the class {class:?} of an anchor."))
         })?;
-        anchors[usize::from(*index)] = Some(*point);
+        anchors[usize::from(*index)] = Some(values.point(point)?);
     }
     Ok(anchors)
 }
@@ -775,13 +936,16 @@ fn class_anchors(
 /// Splits the pairs into glyph pairs and class pairs. The classes are the
 /// glyphs that the same rules name, so rules may share glyphs as long as no
 /// two of them adjust one pair of glyphs.
-fn pairs(names: &Names<'_>, rules: &[PairRule]) -> Result<Pairs> {
+fn pairs(names: &Names<'_>, values: &Values<'_>, rules: &[PairRule]) -> Result<Pairs> {
     let mut pairs = Pairs::default();
     let mut class_rules = Vec::new();
     for rule in rules {
         let left = names.set(&rule.left, "The left of a pair")?;
         let right = names.set(&rule.right, "The right of a pair")?;
-        let value = (rule.first, rule.second);
+        let value = (
+            values.adjustment(&rule.first)?,
+            values.adjustment(&rule.second)?,
+        );
         if left.len() > 1 || right.len() > 1 {
             class_rules.push((left, right, value));
         } else {
@@ -819,7 +983,17 @@ fn pairs(names: &Names<'_>, rules: &[PairRule]) -> Result<Pairs> {
         }
     }
     if pairs == Pairs::default() {
-        return Err(invalid_manifest("No pair adjusts anything."));
+        if rules
+            .iter()
+            .all(|rule| rule.first.is_zero() && rule.second.is_zero())
+        {
+            return Err(invalid_manifest("No pair adjusts anything."));
+        }
+        // The masters adjust something, but not at the fixed axes. A
+        // lookup needs a rule, so one pair keeps its 0.
+        let (left, right, value) = &class_rules[0];
+        let pair = (*left.first().unwrap(), *right.first().unwrap());
+        pairs.glyphs.insert(pair, *value);
     }
     Ok(pairs)
 }
@@ -853,7 +1027,8 @@ struct Registered {
     params: Option<Params>,
 }
 
-type Scripts = BTreeMap<Tag, BTreeMap<Tag, LangSys>>;
+/// The language systems of each script, by language tag.
+pub(super) type Scripts = BTreeMap<Tag, BTreeMap<Tag, LangSys>>;
 
 /// The features of each script and language.
 #[derive(Default)]

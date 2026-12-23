@@ -7,9 +7,13 @@
 //! the values of the masters into a default value and one delta for each
 //! variation region, after it applies the axes that a profile fixes.
 
+mod substitution;
 pub(super) mod tables;
 
-use super::manifest::{Glyph, name_is_valid, ranged, utf16_text};
+pub(super) use substitution::Condition;
+pub use substitution::{Substitution, SubstitutionFeature};
+
+use super::manifest::{Glyph, name_is_valid, utf16_text};
 use super::outline::{Contour, Segment, reversed};
 use super::truetype::{self, GlyfPoint};
 use super::{coordinate_out_of_range, invalid_manifest};
@@ -38,6 +42,8 @@ pub struct Variation {
     pub instances: Vec<NamedInstance>,
     #[serde(rename = "axis_value", skip_serializing_if = "Vec::is_empty")]
     pub axis_values: Vec<AxisValue>,
+    #[serde(rename = "substitution", skip_serializing_if = "Vec::is_empty")]
+    pub substitutions: Vec<Substitution>,
 }
 
 /// One `[[axis]]`.
@@ -127,49 +133,6 @@ pub(super) fn is_false(value: &bool) -> bool {
     !value
 }
 
-/// An integer, or one integer for each named master.
-#[derive(Deserialize)]
-#[serde(
-    untagged,
-    expecting = "expected an integer or a table of an integer for `default` and each master"
-)]
-pub(super) enum RawValue {
-    Same(i64),
-    Masters(BTreeMap<String, i64>),
-}
-
-impl RawValue {
-    /// The default value and the values of the masters that have one.
-    pub(super) fn read(
-        self,
-        key: &str,
-        masters: &[Master],
-    ) -> Result<(i16, BTreeMap<String, i16>)> {
-        let range = i64::from(i16::MIN)..=i64::from(i16::MAX);
-        let int16 = |value| ranged(key, value, range.clone()).map(|value| value as i16);
-        let mut values = match self {
-            RawValue::Same(value) => return Ok((int16(value)?, BTreeMap::new())),
-            RawValue::Masters(values) => values,
-        };
-        let default = values.remove(DEFAULT_MASTER).ok_or_else(|| {
-            invalid_manifest(format!("A {key} for masters needs a `default` value."))
-        })?;
-        let values = values
-            .into_iter()
-            .map(|(name, value)| {
-                if masters.iter().any(|master| master.name == name) {
-                    int16(value).map(|value| (name, value))
-                } else {
-                    Err(invalid_manifest(format!(
-                        "A {key} refers to the missing master {name:?}."
-                    )))
-                }
-            })
-            .collect::<Result<_>>()?;
-        Ok((int16(default)?, values))
-    }
-}
-
 /// A 16.16 number, as `fvar` and `STAT` keep axis values.
 fn fixed(value: f64) -> i32 {
     (value * 65536.0).round() as i32
@@ -248,11 +211,13 @@ impl Axis {
         Ok(pairs)
     }
 
-    /// The normalized coordinate of a value, a multiple of 1/16384, as
-    /// `fvar` and `avar` give it.
-    fn normalized(&self, value: f64) -> Result<f64> {
-        let one = f64::from(ONE);
-        let linear = self.linear(value) * one;
+    /// The normalized coordinate of a value in 2.14, as `fvar` and `avar`
+    /// give it: OpenType calculates in 16.16 and then adds 2 and drops two
+    /// bits, which is not the same as rounding once.
+    fn coordinate(&self, value: f64) -> Result<i16> {
+        // 16.16 numbers in units of 1/16384.
+        let round = |value: f64| (value * 4.0).round() / 4.0;
+        let linear = round(self.linear(value) * f64::from(ONE));
         let segments = self.segments()?;
         let mapped = segments
             .windows(2)
@@ -261,7 +226,7 @@ impl Axis {
             .map_or(linear, |(start, end)| {
                 start[1] + (linear - start[0]) * (end[1] - start[1]) / (end[0] - start[0])
             });
-        Ok(mapped.round() / one)
+        Ok((((round(mapped) * 4.0) as i32 + 2) >> 2) as i16)
     }
 
     fn check(&self) -> Result<()> {
@@ -410,6 +375,9 @@ impl Variation {
                 )));
             }
         }
+        self.substitutions
+            .iter()
+            .try_for_each(|entry| entry.check(self))?;
         Ok(())
     }
 }
@@ -466,7 +434,7 @@ impl Space {
             .iter()
             .map(|axis| {
                 pins.get(&axis.tag)
-                    .map(|value| axis.normalized(*value))
+                    .map(|value| Ok(f64::from(axis.coordinate(*value)?) / f64::from(ONE)))
                     .transpose()
             })
             .collect::<Result<Vec<_>>>()?;

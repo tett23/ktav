@@ -37,7 +37,10 @@ pub use math::{AssemblyPart, Math, MathGlyph, MathKern, MathKerns, Stretch};
 pub use profile::{DropTable, Profile};
 pub use value::{Adjustment, Point, Scalar};
 pub use variants::{Alternate, AlternateFeature, VariationSequence};
-pub use variation::{Axis, AxisValue, Location, Master, MasterMetrics, NamedInstance, Variation};
+pub use variation::{
+    Axis, AxisValue, Location, Master, MasterMetrics, NamedInstance, Substitution,
+    SubstitutionFeature, Variation,
+};
 
 use crate::compose_cff::{self, CffGlyph};
 use crate::compose_emoji::ContextRule;
@@ -54,7 +57,8 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use variation::{Drawing, Space, tables::Store};
+use value::Values;
+use variation::{Drawing, Space};
 
 pub(crate) fn invalid_manifest(message: impl Into<String>) -> Error {
     Error::new("invalid_manifest", message)
@@ -346,30 +350,17 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
             .collect(),
     )?;
     let contextual_length = add_contextual(&mut lookups, &manifest.contextual, &glyph_ids)?;
-    let (pairs, kern_deltas) = kern_pairs(manifest, &space, &glyph_ids)?;
-    let mut variations = Store::default();
-    let indices = kern_deltas
-        .iter()
-        .map(|(pair, deltas)| Ok((*pair, variations.row(deltas)?)))
-        .collect::<Result<KernVariations>>()?;
-    if !variations.is_empty() && cut.drops_table(DropTable::Gdef) {
-        return Err(invalid_manifest(
-            "The profile drops GDEF, which holds the deltas of the variable values.",
-        ));
-    }
-    let store = if variations.is_empty() {
-        Vec::new()
-    } else {
-        variations.bytes(&space)
-    };
+    let values = Values::new(&space, &manifest.variation.masters);
+    let (pairs, kern_variations) = kern_pairs(manifest, &values, &glyph_ids)?;
     let opentype = opentype::resolve(
         manifest,
         layout::Older {
             substitutions: lookups.clone(),
             kerning: pairs.clone(),
+            kern_variations: kern_variations.clone(),
             scripts: SCRIPTS.to_vec(),
         },
-        store,
+        &values,
         (ordered.len() + layers) as u16,
         &|glyph| metrics[usize::from(glyph)].bounds,
     )?;
@@ -388,10 +379,10 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         None
     } else {
         // ADR 0050, GPOS: one `kern` lookup of PairPos format 1 subtables.
-        let parts = if indices.is_empty() {
+        let parts = if kern_variations.is_empty() {
             (seams.kern_subtables)(&pairs)
         } else {
-            compose_layout::varied_kern_subtables(&pairs, &indices)
+            compose_layout::varied_kern_subtables(&pairs, &kern_variations)
         }
         .map_err(layout_overflow)?;
         let built: BuiltLayout = vec![(parts, vec![*b"kern"])];
@@ -399,7 +390,7 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
             *b"GPOS",
             (seams.write_gpos)(&SCRIPTS, &built).map_err(layout_overflow)?,
         ));
-        Some(BuiltGpos::kern(&SCRIPTS, &pairs, indices))
+        Some(BuiltGpos::kern(&SCRIPTS, &pairs, kern_variations))
     };
     // ADR 0051, usMaxContext の値: a ligature gives its component count, a
     // word ligature one more for its lookahead glyph; alternates without
@@ -993,40 +984,23 @@ fn ligature_lookup(ligatures: &[&Ligature], ids: &BTreeMap<&str, u16>) -> Lookup
     Lookup::Ligature(sets)
 }
 
-/// The deltas of the kern pairs that vary.
-type KernDeltas = BTreeMap<(u16, u16), Vec<i32>>;
-
 /// The kern pairs of the manifest by glyph id (ADR 0050) at the default of
-/// the free axes, and their deltas (ADR 0087). The names were checked
-/// against the manifest glyphs when it was read.
+/// the free axes, and the deltas of those that vary (ADR 0087). The names
+/// were checked against the manifest glyphs when it was read.
 fn kern_pairs(
     manifest: &Manifest,
-    space: &Space,
+    values: &Values<'_>,
     ids: &BTreeMap<&str, u16>,
-) -> Result<(KernPairs, KernDeltas)> {
+) -> Result<(KernPairs, KernVariations)> {
     let mut pairs = KernPairs::new();
-    let mut deltas = KernDeltas::new();
+    let mut variations = KernVariations::new();
     for entry in &manifest.kerning {
         let (left, right) = (ids[entry.left.as_str()], ids[entry.right.as_str()]);
-        let masters: Vec<_> = manifest
-            .variation
-            .masters
-            .iter()
-            .map(|master| entry.masters.get(&master.name).copied().map(i32::from))
-            .collect();
-        let value = space.resolve(i32::from(entry.value), &masters);
-        let default = i16::try_from(value.default).map_err(|_| {
-            coordinate_out_of_range(format!(
-                "The kerning of {:?} and {:?} is {}, outside -32768 to 32767.",
-                entry.left, entry.right, value.default
-            ))
-        })?;
-        pairs.entry(left).or_default().insert(right, default);
-        if value.deltas.iter().any(|delta| *delta != 0) {
-            deltas.insert((left, right), value.deltas);
-        }
+        let value = values.scalar(&entry.value)?;
+        pairs.entry(left).or_default().insert(right, value.default);
+        variations.extend(value.deltas.map(|deltas| ((left, right), deltas)));
     }
-    Ok((pairs, deltas))
+    Ok((pairs, variations))
 }
 
 /// The rules that the readback expects of a lookup.
