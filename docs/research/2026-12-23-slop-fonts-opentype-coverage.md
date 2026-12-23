@@ -49,7 +49,8 @@ ktav 1.0.0-rc9 は、合字、異体字、文脈による置き換え、カー�
 
 ### 書体ごとの機能
 
-すべての書体が持つ機能は、`aalt`、`afrc`、`c2pc`、`c2sc`、`calt`、`case`、`ccmp`、`cswh`、`cv01`–`cv07`、`dnom`、`frac`、`hist`、`lnum`、`locl`、`mark`、`mkmk`、`nalt`、`numr`、`onum`、`ordn`、`ornm`、`pcap`、`rand`、`salt`、`sinf`、`smcp`、`ss01`、`ss02`、`subs`、`sups`、`swsh`、`unic`、`zero` と、`rvrn` である。
+すべての書体が持つ機能は、`aalt`、`afrc`、`c2pc`、`c2sc`、`calt`、`case`、`ccmp`、`cswh`、`cv01`–`cv07`、`dnom`、`frac`、`hist`、`lnum`、`locl`、`mark`、`mkmk`、`nalt`、`numr`、`onum`、`ordn`、`ornm`、`pcap`、`rand`、`salt`、`sinf`、`smcp`、`ss01`、`ss02`、`subs`、`sups`、`swsh`、`unic`、`zero` である。
+太さの軸を持つ書体 (UD のほか) は、`rvrn` も持つ。
 
 | 書体 | 足す機能 |
 | --- | --- |
@@ -84,7 +85,7 @@ ktav 1.0.0-rc9 は、合字、異体字、文脈による置き換え、カー�
 | `CFF `、`glyf`、`loca` | 書ける | 読む | 入れる |
 | `GSUB`、`GPOS` | 一部の型だけ書ける | 読む | 入れる |
 | `GDEF`、`BASE`、`JSTF`、`MATH` | 書けない | 読む | 入れる。`JSTF` は Mono と Code に入れず、`MATH` は Math だけに入れる |
-| `fvar`、`avar`、`gvar`、`HVAR`、`MVAR`、`STAT` | 書けない | 読む | 入れる。`avar` は、軸の対応を曲げないので使わない |
+| `fvar`、`avar`、`gvar`、`HVAR`、`MVAR`、`STAT` | 書けない | 読む | 軸の無い UD のほかに入れる。`avar` は、軸の対応を曲げないので使わない |
 | `CFF2` | 書けない | 読む | 入れない。可変フォントは `glyf` で作る |
 | `COLR`、`CPAL` | 書ける | 読む | 入れない。色を持たない書体である |
 | `vhea`、`vmtx`、`VORG` | 必ず書く。`VORG` は CFF だけ | 読む | 入る。値は ktav の既定のまま |
