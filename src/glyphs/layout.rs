@@ -374,7 +374,14 @@ impl LookupIndex<'_> {
 
 /// Adds the lookups of the substitutions after the others, their features
 /// to every language system, and the conditions of the features.
-fn add_switches(gsub: &mut Layout, switches: Vec<Switch>) -> Result<()> {
+fn add_switches(gsub: &mut Layout, mut switches: Vec<Switch>) -> Result<()> {
+    // Nothing after a substitution without conditions can apply.
+    if let Some(last) = switches
+        .iter()
+        .position(|switch| switch.conditions.is_empty())
+    {
+        switches.truncate(last + 1);
+    }
     let mut lookups = Vec::with_capacity(switches.len());
     for switch in &switches {
         lookups.push(if switch.rules.is_empty() {
@@ -933,6 +940,27 @@ fn class_anchors(
     Ok(anchors)
 }
 
+/// Makes glyph pairs of the class pairs that move the second glyph when
+/// others of the same first class do not. A shaper passes over the second
+/// glyph of every pair in a subtable that can move it, and a class subtable
+/// ends the search for each of its first glyphs, so one first class cannot
+/// be in two of them.
+fn split_mixed_classes(pairs: &mut Pairs) {
+    let moves = |value: &PairValue| value.1 != Adjustment::default();
+    for (lefts, row) in &mut pairs.classes {
+        if row.keys().all(moves) || !row.keys().any(moves) {
+            continue;
+        }
+        for (value, rights) in row.extract_if(.., |value, _| moves(value)) {
+            for left in lefts {
+                for right in &rights {
+                    pairs.glyphs.entry((*left, *right)).or_insert(value);
+                }
+            }
+        }
+    }
+}
+
 /// Splits the pairs into glyph pairs and class pairs. The classes are the
 /// glyphs that the same rules name, so rules may share glyphs as long as no
 /// two of them adjust one pair of glyphs.
@@ -982,6 +1010,7 @@ fn pairs(names: &Names<'_>, values: &Values<'_>, rules: &[PairRule]) -> Result<P
             }
         }
     }
+    split_mixed_classes(&mut pairs);
     if pairs == Pairs::default() {
         if rules
             .iter()

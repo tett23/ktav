@@ -528,12 +528,17 @@ fn vary(
     space: &Space,
     files: &mut Files,
 ) -> Result<Prepared> {
-    if !default.layers.is_empty() {
-        return Err(svg_unsupported(
-            &default.svg,
-            "A font with axes requires monochrome glyphs.",
-        ));
-    }
+    let monochrome = |prepared: &Prepared| {
+        if prepared.layers.is_empty() {
+            Ok(())
+        } else {
+            Err(svg_unsupported(
+                &prepared.svg,
+                "A font with axes requires monochrome glyphs.",
+            ))
+        }
+    };
+    monochrome(&default)?;
     let drawing = |prepared: Prepared| Drawing {
         contours: prepared.contours,
         advance: prepared.advance,
@@ -547,6 +552,7 @@ fn vary(
             continue;
         }
         let prepared = prepare(glyph, &path, &files.read(manifest, &svg)?.glyph)?;
+        monochrome(&prepared)?;
         masters.push(Some((path, drawing(prepared))));
     }
     let (name, svg) = (default.name.clone(), default.svg.clone());

@@ -353,6 +353,23 @@ fn adr0087_i8_the_first_substitution_that_applies_is_the_only_one() {
             .collect();
         assert_eq!(shaped, names, "{at}");
     }
+
+    // Nothing after a substitution without conditions applies.
+    let always = r#"
+[[substitution]]
+conditions = {}
+tag = "rvrn"
+map = { i = "i.top" }
+[[substitution]]
+conditions = { wght = [600, 900] }
+tag = "rvrn"
+map = { i = "i.heavy" }
+"#;
+    let font = build(dir.path(), &layout(always), None);
+    for at in ["wght=400", "wght=700"] {
+        let glyph = glyph_ids(&font, "i", "", at)[0] as usize;
+        assert_eq!(WHOLE[glyph], "i.top", "{at}");
+    }
 }
 
 #[test]

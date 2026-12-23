@@ -522,6 +522,15 @@ fn adr0087_i7_masters_that_do_not_match_are_refused() {
         fs::write(dir.path().join(master).join("glyphs/i.svg"), &cubic).unwrap();
     }
     assert_eq!(code(dir.path(), &sample(""), None), "incompatible_masters");
+
+    // A master in colors.
+    let dir = folder();
+    let path = dir.path().join("black/glyphs/i.svg");
+    let colors = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 1000"><path fill="#f00" d="M50 100 L150 100 L150 880 L50 880 Z"/><path fill="#00f" d="M200 100 L250 100 L250 880 L200 880 Z"/></svg>"##;
+    fs::write(&path, colors).unwrap();
+    let error = try_build(dir.path(), &sample(""), None).unwrap_err();
+    assert_eq!(error.code, "svg_unsupported");
+    assert!(error.path.unwrap().ends_with("black/glyphs/i.svg"));
 }
 
 #[test]

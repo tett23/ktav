@@ -323,6 +323,23 @@ pairs = [
     assert_eq!(shaped(&pair, "ddb", "test"), "d=491 d@-9,0 b");
     assert_eq!(shaped(&pair, "ffaa", "test"), "f@3,0 f a a");
 
+    // Only a pair that moves its second glyph passes over it, also when
+    // another pair of the same left class moves it.
+    let mixed = font(&tested(
+        r#"[[lookup]]
+name = "rules"
+kind = "pair"
+pairs = [
+  { left = ["a", "d"], right = ["b"], first = { x_advance = -10 } },
+  { left = ["b", "c"], right = ["i"], first = { x_advance = -20 } },
+  { left = ["a", "d"], right = ["i", "c"], first = { x_advance = -30 }, second = { x = 9 } },
+  { left = ["d"], right = ["i"], first = { x_advance = -40 } },
+]"#,
+    ));
+    assert_eq!(shaped(&mixed, "abi", "test"), "a=490 b=480 i");
+    assert_eq!(shaped(&mixed, "aci", "test"), "a=470 c@9,0 i");
+    assert_eq!(shaped(&mixed, "di", "test"), "d=460 i");
+
     let cursive = font(&tested(
         r#"[[lookup]]
 name = "rules"
