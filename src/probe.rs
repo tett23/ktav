@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use sofel_color::{PaintOptions, Palette, Scratch as ColorScratch, scaled_glyph_extents};
 use sofel_font::inspect::{self as sofel_inspect, FaceError, FontInspection};
 use sofel_font::read::{self as sofel_read, GlyphId};
+use sofel_font::var::{Location, Variation};
 use sofel_font::{Font, HbScale};
 use sofel_glyph_render::{
     FaceImage, RenderedImage, render_glyph_color, render_text_color, render_text_gray_sfnt,
@@ -304,6 +305,54 @@ fn feature_items(list: &str) -> impl Iterator<Item = &str> {
 struct ShapeOptions {
     features: Vec<Feature>,
     properties: SegmentProperties,
+}
+
+/// Axis values for a variable font (ADR 0087). The default is the default
+/// of every axis.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Variations(Vec<Variation>);
+
+impl Variations {
+    /// Reads a list such as `wght=700,wdth=75`, separated by commas or
+    /// spaces, without reading a font.
+    pub fn parse(list: &str) -> Result<Variations> {
+        feature_items(list)
+            .map(|item| {
+                Variation::parse(item)
+                    .filter(|variation| variation.value.is_finite())
+                    .ok_or_else(|| {
+                        invalid_option(format!(
+                            "Expected an axis value such as wght=700, got {item:?}."
+                        ))
+                    })
+            })
+            .collect::<Result<_>>()
+            .map(Variations)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The location of the values in a font. A value outside its axis is
+    /// at the end of the axis.
+    fn location<'data>(&self, font: &Font<'data>) -> Result<Location<'data>> {
+        if let Some(missing) = self
+            .0
+            .iter()
+            .find(|variation| font.find_var_axis(variation.tag).is_none())
+        {
+            return Err(invalid_option(format!(
+                "The font has no axis {:?}.",
+                missing.tag.to_string()
+            )));
+        }
+        Ok(if self.is_empty() {
+            Location::default_ref().clone()
+        } else {
+            Location::new(font, None, &self.0)
+        })
+    }
 }
 
 fn invalid_option(message: String) -> Error {
@@ -1026,9 +1075,19 @@ fn open_font(target: &Target) -> Result<(u32, Font<'_>)> {
 }
 
 pub fn shape(target: &Target, request: &ShapeRequest) -> Result<Shaping> {
+    shape_at(target, request, &Variations::default())
+}
+
+/// Shapes with a variable font at the axis values (ADR 0087).
+pub fn shape_at(
+    target: &Target,
+    request: &ShapeRequest,
+    variations: &Variations,
+) -> Result<Shaping> {
     let options = request.parse()?;
     let (face, font) = open_font(target)?;
-    let instance = font.default_instance();
+    let location = variations.location(&font)?;
+    let instance = font.instance(&location);
     let outlines = Outlines::new(instance);
     let units_per_em = font.units_per_em();
     let upem = i32::from(units_per_em);
@@ -1124,9 +1183,19 @@ pub fn render_core_text(
 }
 
 pub fn render(target: &Target, request: &RenderRequest) -> Result<Image> {
+    render_at(target, request, &Variations::default())
+}
+
+/// Renders a variable font at the axis values (ADR 0087).
+pub fn render_at(
+    target: &Target,
+    request: &RenderRequest,
+    variations: &Variations,
+) -> Result<Image> {
     let drawing = request.parse()?;
     let (_, font) = open_font(target)?;
-    let outlines = Outlines::new(font.default_instance());
+    let location = variations.location(&font)?;
+    let outlines = Outlines::new(font.instance(&location));
     let ppem = request.ppem.get();
     let paint = request.color.map(|palette| PaintOptions {
         palette: Palette::Font(palette),
