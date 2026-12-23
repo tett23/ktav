@@ -32,6 +32,8 @@ mod glyph_edit;
 mod glyph_variants;
 #[path = "compose_suite/max_context.rs"]
 mod max_context;
+#[path = "compose_suite/slop_fonts.rs"]
+mod slop_fonts;
 #[path = "compose_suite/svg_contextual.rs"]
 mod svg_contextual;
 #[path = "compose_suite/svg_font_build.rs"]
