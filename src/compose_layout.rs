@@ -12,11 +12,13 @@ pub(crate) mod gsub;
 mod marks;
 #[cfg(test)]
 mod tests;
+mod varied;
 
 pub(crate) use edit::{
     SystemFeatures, check_gsub, covered, edited_gsub, feature_params, gsub_view,
 };
 pub(crate) use gsub::{Block, BuiltLookups, FaceGsub, GsubPlan, synthesize};
+pub(crate) use varied::{KernVariations, varied_kern_subtables};
 
 use crate::compose_ttf::Transform;
 use crate::font_data::{Face as FontRef, tag_text};
@@ -583,7 +585,7 @@ enum SourceSubtable {
 
 /// The table a layout comes from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Table {
+pub(crate) enum Table {
     Gpos,
     Gsub,
 }
@@ -2325,39 +2327,49 @@ fn base_axis(r: &Reader<'_>, at: usize, transform: &dyn Fn(f64) -> f64) -> Resul
 
 /// A table with offsets to child tables, laid out depth first.
 #[derive(Clone, Default)]
-struct Obj {
+pub(crate) struct Obj {
     data: Vec<u8>,
     links: Vec<(usize, Obj, bool)>,
 }
 
 impl Obj {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    fn u16(mut self, value: u16) -> Self {
+    pub(crate) fn u16(mut self, value: u16) -> Self {
         self.data.extend(value.to_be_bytes());
         self
     }
 
-    fn i16(mut self, value: i16) -> Self {
+    pub(crate) fn bytes(mut self, bytes: &[u8]) -> Self {
+        self.data.extend(bytes);
+        self
+    }
+
+    pub(crate) fn uint24(mut self, value: u32) -> Self {
+        self.data.extend(&value.to_be_bytes()[1..]);
+        self
+    }
+
+    pub(crate) fn i16(mut self, value: i16) -> Self {
         self.data.extend(value.to_be_bytes());
         self
     }
 
-    fn tag(mut self, tag: &[u8; 4]) -> Self {
+    pub(crate) fn tag(mut self, tag: &[u8; 4]) -> Self {
         self.data.extend(tag);
         self
     }
 
-    fn words(mut self, values: &[u16]) -> Self {
+    pub(crate) fn words(mut self, values: &[u16]) -> Self {
         self.data
             .extend(values.iter().flat_map(|value| value.to_be_bytes()));
         self
     }
 
     /// A 16-bit offset to `child`; `None` writes a null offset.
-    fn link(mut self, child: Option<Obj>) -> Self {
+    pub(crate) fn link(mut self, child: Option<Obj>) -> Self {
         if let Some(child) = child {
             self.links.push((self.data.len(), child, false));
         }
@@ -2365,14 +2377,14 @@ impl Obj {
         self
     }
 
-    fn link32(mut self, child: Obj) -> Self {
+    pub(crate) fn link32(mut self, child: Obj) -> Self {
         self.links.push((self.data.len(), child, true));
         self.data.extend([0, 0, 0, 0]);
         self
     }
 
     /// The bytes, or `None` when a 16-bit offset overflows.
-    fn build(&self) -> Option<Vec<u8>> {
+    pub(crate) fn build(&self) -> Option<Vec<u8>> {
         let mut out = self.data.clone();
         for (at, child, wide) in &self.links {
             out.resize(out.len().next_multiple_of(2), 0);
@@ -2400,7 +2412,7 @@ fn ranges(glyphs: impl Iterator<Item = u16>) -> Vec<(u16, u16)> {
 }
 
 /// Coverage format 1 or 2, whichever is smaller. The glyphs ascend.
-fn coverage(glyphs: impl Iterator<Item = u16>) -> Obj {
+pub(crate) fn coverage(glyphs: impl Iterator<Item = u16>) -> Obj {
     let list: Vec<u16> = glyphs.collect();
     let ranges = ranges(list.iter().copied());
     if 6 * ranges.len() < 2 * list.len() {
@@ -2417,7 +2429,7 @@ fn coverage(glyphs: impl Iterator<Item = u16>) -> Obj {
 }
 
 /// Class definition format 2 with ranges of consecutive glyphs of one class.
-fn class_def(classes: &BTreeMap<u16, u16>) -> Obj {
+pub(crate) fn class_def(classes: &BTreeMap<u16, u16>) -> Obj {
     let ranges = classes.iter().fold(
         Vec::<(u16, u16, u16)>::new(),
         |mut ranges, (&glyph, &class)| {
@@ -2671,22 +2683,14 @@ fn subtable_bytes(subtable: &OutSubtable) -> Result<Vec<Vec<u8>>> {
 
 /// A lookup ready to write: its flag, mark glyph set, and subtables with
 /// their lookup types.
-struct Written {
-    flag: u16,
-    mark_set: Option<u16>,
-    parts: Vec<(u16, Vec<u8>)>,
+pub(crate) struct Written {
+    pub(crate) flag: u16,
+    pub(crate) mark_set: Option<u16>,
+    pub(crate) parts: Vec<(u16, Vec<u8>)>,
 }
 
 /// Writes a `GPOS` or `GSUB` whose lookups are all extension lookups.
 fn write_layout(selection: &Selection, lookups: &[Written], kind: Table) -> Result<Vec<u8>> {
-    let name = kind.name();
-    let short = |value: usize| -> Result<u16> {
-        u16::try_from(value).map_err(|_| {
-            unsupported(format!(
-                "The output {name} exceeds its 16-bit offset limits."
-            ))
-        })
-    };
     // Features: one record per tag and lookups, in tag order.
     let mut records = BTreeSet::<FeatureRecord>::new();
     let record = |tag: &[u8; 4], lookups: &BTreeSet<u16>| (*tag, lookups.iter().copied().collect());
@@ -2731,6 +2735,27 @@ fn write_layout(selection: &Selection, lookups: &[Written], kind: Table) -> Resu
             ))
         },
     );
+    assemble(&script_list, &feature_list, lookups, None, kind)
+}
+
+/// Joins a script list, a feature list and lookups into a `GPOS` or `GSUB`
+/// whose lookups are all extension lookups. `variations` is a
+/// FeatureVariations table, which makes the version 1.1.
+pub(crate) fn assemble(
+    script_list: &Obj,
+    feature_list: &Obj,
+    lookups: &[Written],
+    variations: Option<&Obj>,
+    kind: Table,
+) -> Result<Vec<u8>> {
+    let name = kind.name();
+    let short = |value: usize| -> Result<u16> {
+        u16::try_from(value).map_err(|_| {
+            unsupported(format!(
+                "The output {name} exceeds its 16-bit offset limits."
+            ))
+        })
+    };
     let script_bytes = script_list.build().ok_or_else(|| {
         unsupported(format!(
             "The output {name} script list exceeds its offset limits."
@@ -2791,21 +2816,28 @@ fn write_layout(selection: &Selection, lookups: &[Written], kind: Table) -> Resu
     list.extend(tables);
     list.extend(payload);
 
-    let scripts_at = 10;
+    let scripts_at = if variations.is_some() { 14 } else { 10 };
     let features_at = scripts_at + script_bytes.len().next_multiple_of(2);
     let lookups_at = features_at + feature_bytes.len().next_multiple_of(2);
     let mut table = Obj::new()
         .u16(1)
-        .u16(0)
+        .u16(u16::from(variations.is_some()))
         .u16(short(scripts_at)?)
         .u16(short(features_at)?)
         .u16(short(lookups_at)?)
         .data;
+    table.resize(scripts_at, 0);
     for part in [script_bytes, feature_bytes] {
         table.extend(part);
         table.resize(table.len().next_multiple_of(2), 0);
     }
     table.extend(list);
+    if let Some(variations) = variations {
+        let too_large = || unsupported(format!("The output {name} exceeds its size limit."));
+        let at = u32::try_from(table.len()).map_err(|_| too_large())?;
+        table[10..14].copy_from_slice(&at.to_be_bytes());
+        table.extend(variations.build().ok_or_else(too_large)?);
+    }
     Ok(table)
 }
 
@@ -2887,12 +2919,18 @@ pub(crate) struct BuiltPositions {
     pub(crate) kind: u16,
     pub(crate) flag: u16,
     pub(crate) pairs: Option<Vec<(u16, u16, i16)>>,
+    /// The delta-set indices of the pairs that vary (ADR 0087).
+    pub(crate) variations: KernVariations,
 }
 
 impl BuiltGpos {
     /// The `GPOS` of one `kern` lookup of `pairs`, registered in the
     /// default language system of each script.
-    pub(crate) fn kern(scripts: &[[u8; 4]], pairs: &KernPairs) -> BuiltGpos {
+    pub(crate) fn kern(
+        scripts: &[[u8; 4]],
+        pairs: &KernPairs,
+        variations: KernVariations,
+    ) -> BuiltGpos {
         BuiltGpos {
             scripts: scripts
                 .iter()
@@ -2909,6 +2947,7 @@ impl BuiltGpos {
                         })
                         .collect(),
                 ),
+                variations,
             }],
         }
     }
@@ -2916,7 +2955,7 @@ impl BuiltGpos {
 
 /// Reads a face's `GPOS` for the readback of ADR 0050.
 pub(crate) fn read_built_gpos(font: &FontRef<'_>) -> Result<Option<BuiltGpos>> {
-    let Some(layout) = read_gpos(font)? else {
+    let Some(layout) = read_layout_mode(font, Table::Gpos, true)? else {
         return Ok(None);
     };
     let scripts = layout
@@ -2943,7 +2982,7 @@ pub(crate) fn read_built_gpos(font: &FontRef<'_>) -> Result<Option<BuiltGpos>> {
                 .iter()
                 .map(|subtable| match subtable {
                     SourceSubtable::PairGlyphs { formats, sets }
-                        if *formats == (KERN_FORMAT, 0) =>
+                        if matches!(*formats, (KERN_FORMAT | varied::VARIED_FORMAT, 0)) =>
                     {
                         Some(
                             sets.iter()
@@ -2958,6 +2997,20 @@ pub(crate) fn read_built_gpos(font: &FontRef<'_>) -> Result<Option<BuiltGpos>> {
                 })
                 .collect::<Option<Vec<_>>>()
                 .map(|parts| parts.concat()),
+            variations: lookup
+                .subtables
+                .iter()
+                .filter_map(|subtable| match subtable {
+                    SourceSubtable::PairGlyphs { sets, .. } => Some(sets),
+                    _ => None,
+                })
+                .flatten()
+                .flat_map(|(left, set)| {
+                    set.iter().filter_map(|(right, one, _)| {
+                        one.variations[2].map(|index| ((*left, *right), index))
+                    })
+                })
+                .collect(),
         })
         .collect();
     Ok(Some(BuiltGpos { scripts, lookups }))

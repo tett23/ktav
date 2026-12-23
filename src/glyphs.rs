@@ -3,29 +3,50 @@
 //!
 //! Builds CFF or TrueType outlines and records the inputs in build.json.
 
+mod base_jstf;
 pub mod batch;
 mod color;
 mod dyadic;
 pub mod edit;
+mod gdef;
+mod layout;
 mod manifest;
+mod math;
+mod opentype;
 mod outline;
+mod profile;
 mod tables;
 #[cfg(test)]
 mod tests;
 mod topology;
 mod truetype;
+mod value;
 mod variants;
+mod variation;
 
-pub use manifest::{
-    Boundary, Contextual, Feature, Font, Glyph, Kerning, Ligature, Manifest, Outline,
+pub use base_jstf::{Baseline, BaselineAxis, Justification, JustificationPriority};
+pub use gdef::GlyphDefinitions;
+pub use layout::{
+    ApplyLookup, ChainRule, CursiveAnchors, FeatureEntry, Ignore, LigatureRule, LookupEntry,
+    LookupRules, Mark, PairRule, ReverseRule, SequenceRule, SizeFeature, Tag,
 };
+pub use manifest::{
+    Boundary, Contextual, FaceDetails, Feature, Font, Glyph, Kerning, Ligature, Manifest, Outline,
+};
+pub use math::{AssemblyPart, Math, MathGlyph, MathKern, MathKerns, Stretch};
+pub use profile::{DropTable, Profile};
+pub use value::{Adjustment, Point, Scalar};
 pub use variants::{Alternate, AlternateFeature, VariationSequence};
+pub use variation::{
+    Axis, AxisValue, Location, Master, MasterMetrics, NamedInstance, Substitution,
+    SubstitutionFeature, Variation,
+};
 
 use crate::compose_cff::{self, CffGlyph};
 use crate::compose_emoji::ContextRule;
 use crate::compose_emoji::{self, Lookup};
 use crate::compose_layout::{
-    self, BuiltContext, BuiltGpos, BuiltGsub, BuiltLayout, BuiltRules, KernPairs,
+    self, BuiltContext, BuiltGpos, BuiltGsub, BuiltLayout, BuiltRules, KernPairs, KernVariations,
 };
 use crate::compose_ttf;
 use crate::font_data::{Face, GlyphId};
@@ -36,6 +57,8 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use value::Values;
+use variation::{Drawing, Space};
 
 pub(crate) fn invalid_manifest(message: impl Into<String>) -> Error {
     Error::new("invalid_manifest", message)
@@ -65,6 +88,13 @@ fn invalid_output(message: impl Into<String>) -> Error {
 
 fn layout_overflow(error: Error) -> Error {
     Error::new("layout_overflow", error.message)
+}
+
+fn layout_overflow_of(table: &str) -> Error {
+    Error::new(
+        "layout_overflow",
+        format!("The output {table} exceeds its 16-bit offset limits."),
+    )
 }
 
 /// The files of a build.
@@ -183,6 +213,8 @@ struct Prepared {
     advance: u16,
     contours: Vec<Contour>,
     layers: Vec<(Vec<Contour>, Fill)>,
+    /// How the glyph varies over the free axes (ADR 0087).
+    varied: Option<variation::VariedGlyph>,
 }
 
 /// An SVG file: its bytes' SHA-256 and its shapes.
@@ -202,20 +234,23 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
             manifest.glyphs.len() + usize::from(generated),
         ));
     }
-    let mut files: BTreeMap<PathBuf, Read> = BTreeMap::new();
+    let cut = &manifest.cut;
+    let space = Space::new(&manifest.variation, &cut.pins)?;
+    if space.is_variable() && font.outline != Outline::Glyf {
+        return Err(invalid_manifest(
+            "A variable font needs outline = \"glyf\"; fix every axis with a profile to use cff.",
+        ));
+    }
+    let mut files = Files::default();
     let mut prepared = Vec::new();
     for glyph in &manifest.glyphs {
-        let path = manifest.base.join(&glyph.svg);
-        if !files.contains_key(&path) {
-            let data = fs::read(&path)
-                .map_err(|error| svg_unreadable(&path, format!("cannot be read: {error}")))?;
-            let read = Read {
-                sha256: crate::sha256(&data),
-                glyph: outline::read(&path, &data, font.ascender, font.descender)?,
-            };
-            files.insert(path.clone(), read);
-        }
-        prepared.push(prepare(glyph, &path, &files[&path].glyph)?);
+        let read = files.read(manifest, &glyph.svg)?;
+        let default = prepare(glyph, &manifest.base.join(&glyph.svg), &read.glyph)?;
+        prepared.push(if manifest.variation.axes.is_empty() {
+            default
+        } else {
+            vary(manifest, glyph, default, &space, &mut files)?
+        });
     }
     let notdef = match prepared.iter().position(|glyph| glyph.name == ".notdef") {
         Some(index) => prepared.remove(index),
@@ -255,7 +290,7 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
     }
 
     // Glyphs in output order: the glyphs, then the layers.
-    let (outlines, metrics, color_glyphs) = encode_outlines(font.outline, &ordered)?;
+    let (outlines, metrics, color_glyphs) = encode_outlines(font, &ordered)?;
 
     let mut mapping: Vec<(u32, u16)> = manifest
         .glyphs
@@ -291,6 +326,11 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
                 .filter(|sequence| font.word_separators.contains(&sequence.base))
                 .map(|sequence| resolve(&sequence.glyph)),
         )
+        .chain(
+            cut.not_word
+                .iter()
+                .filter_map(|name| glyph_ids.get(name.as_str()).copied().map(Ok)),
+        )
         .collect::<Result<Vec<u16>>>()?;
     let word = word_glyphs(
         (ordered.len() + layers) as u16,
@@ -304,10 +344,28 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         manifest,
         &ids,
         &word,
-        variants::alternate_lookups(&alternates),
+        variants::alternate_lookups(&alternates)
+            .into_iter()
+            .filter(|(tag, _)| cut.keeps(*tag))
+            .collect(),
     )?;
     let contextual_length = add_contextual(&mut lookups, &manifest.contextual, &glyph_ids)?;
-    let expected_layout = if lookups.is_empty() {
+    let values = Values::new(&space, &manifest.variation.masters);
+    let (pairs, kern_variations) = kern_pairs(manifest, &values, &glyph_ids)?;
+    let opentype = opentype::resolve(
+        manifest,
+        layout::Older {
+            substitutions: lookups.clone(),
+            kerning: pairs.clone(),
+            kern_variations: kern_variations.clone(),
+            scripts: SCRIPTS.to_vec(),
+        },
+        &values,
+        (ordered.len() + layers) as u16,
+        &|glyph| metrics[usize::from(glyph)].bounds,
+    )?;
+    extra.extend(opentype.write()?);
+    let expected_layout = if lookups.is_empty() || opentype.has_layout {
         None
     } else {
         let (built, expected) = gsub_layout(&lookups, seams.lookup_subtables)?;
@@ -317,18 +375,22 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         ));
         Some(expected)
     };
-    let pairs = kern_pairs(manifest, &glyph_ids);
-    let expected_gpos = if pairs.is_empty() {
+    let expected_gpos = if pairs.is_empty() || opentype.has_layout {
         None
     } else {
         // ADR 0050, GPOS: one `kern` lookup of PairPos format 1 subtables.
-        let parts = (seams.kern_subtables)(&pairs).map_err(layout_overflow)?;
+        let parts = if kern_variations.is_empty() {
+            (seams.kern_subtables)(&pairs)
+        } else {
+            compose_layout::varied_kern_subtables(&pairs, &kern_variations)
+        }
+        .map_err(layout_overflow)?;
         let built: BuiltLayout = vec![(parts, vec![*b"kern"])];
         extra.push((
             *b"GPOS",
             (seams.write_gpos)(&SCRIPTS, &built).map_err(layout_overflow)?,
         ));
-        Some(BuiltGpos::kern(&SCRIPTS, &pairs))
+        Some(BuiltGpos::kern(&SCRIPTS, &pairs, kern_variations))
     };
     // ADR 0051, usMaxContext の値: a ligature gives its component count, a
     // word ligature one more for its lookahead glyph; alternates without
@@ -342,7 +404,8 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         .max()
         .unwrap_or(usize::from(!alternates.is_empty()))
         .max(if pairs.is_empty() { 0 } else { 2 })
-        .max(usize::from(contextual_length)) as u16;
+        .max(usize::from(contextual_length))
+        .max(usize::from(opentype.max_context)) as u16;
     if !color_glyphs.is_empty() {
         let (colr, cpal) = color::tables(&color_glyphs);
         extra.push((*b"COLR", colr));
@@ -352,8 +415,26 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
     let layout = tables::metrics(font, &metrics)?;
     let advances: Vec<u16> = metrics.iter().map(|glyph| glyph.advance).collect();
     let codepoints: Vec<u32> = mapping.iter().map(|(code, _)| *code).collect();
-    let postscript = compose_ttf::postscript_name(&font.family);
+    let postscript = tables::postscript_name(font);
     let mut head = tables::head(font, layout.bounds);
+    let mut os2 = tables::os2(font, &codepoints, &advances, max_context);
+    let mut post = tables::post(font);
+    let metrics = vary_metrics(manifest, &space, &mut os2, &mut post)?;
+    let mut names = opentype.strings.clone();
+    if space.is_variable() {
+        let varied: Vec<_> = ordered.iter().map(|glyph| glyph.varied.as_ref()).collect();
+        let output = variation::tables::build(
+            &manifest.variation,
+            &cut.pins,
+            &space,
+            &varied,
+            &metrics,
+            !cut.drops_table(DropTable::Stat),
+            layout::FIRST_NAME_ID + names.len() as u16,
+        )?;
+        extra.extend(output.tables);
+        names.extend(output.names);
+    }
     let (sfnt_version, filename) = match outlines {
         EncodedOutlines::Cff(outlines) => {
             let cff = compose_cff::cff_table(
@@ -378,16 +459,13 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         }
     };
     extra.extend([
-        (
-            *b"OS/2",
-            tables::os2(font, &codepoints, &advances, max_context),
-        ),
+        (*b"OS/2", os2),
         (*b"cmap", tables::cmap(&mapping, &sequences)),
         (*b"head", head),
         (*b"hhea", layout.hhea),
         (*b"hmtx", layout.hmtx),
-        (*b"name", tables::name(font, &postscript)),
-        (*b"post", tables::post(font)),
+        (*b"name", tables::name(font, &postscript, &names)?),
+        (*b"post", post),
         (*b"vhea", layout.vhea),
         (*b"vmtx", layout.vmtx),
     ]);
@@ -399,10 +477,10 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
         &mapping,
         &sequences,
         &advances,
-        expected_layout.as_ref(),
+        (!opentype.has_layout).then_some((expected_layout.as_ref(), expected_gpos.as_ref())),
         seams.word_ligatures,
-        expected_gpos.as_ref(),
     )?;
+    opentype.check(&bytes, &names)?;
     let findings = (seams.findings)(&bytes);
     if !findings.is_empty() {
         return Err(invalid_output(format!(
@@ -410,18 +488,116 @@ fn build_with(manifest: &Manifest, destination: &Path, seams: &Seams) -> Result<
             findings.join("; ")
         )));
     }
-    let svg: Vec<SvgRecord> = manifest
-        .glyphs
-        .iter()
-        .map(|glyph| &glyph.svg)
-        .collect::<BTreeSet<_>>()
+    let svg: Vec<SvgRecord> = files
+        .0
         .into_iter()
-        .map(|svg| SvgRecord {
-            path: svg.clone(),
-            sha256: files[&manifest.base.join(svg)].sha256.clone(),
+        .map(|(path, read)| SvgRecord {
+            path,
+            sha256: read.sha256,
         })
         .collect();
     publish(manifest, destination, filename, &bytes, svg)
+}
+
+/// The SVG files of a build by their path in the manifest.
+#[derive(Default)]
+struct Files(BTreeMap<PathBuf, Read>);
+
+impl Files {
+    fn read(&mut self, manifest: &Manifest, svg: &Path) -> Result<&Read> {
+        if !self.0.contains_key(svg) {
+            let path = manifest.base.join(svg);
+            let data = fs::read(&path)
+                .map_err(|error| svg_unreadable(&path, format!("cannot be read: {error}")))?;
+            let (ascender, descender) = (manifest.font.ascender, manifest.font.descender);
+            let read = Read {
+                sha256: crate::sha256(&data),
+                glyph: outline::read(&path, &data, ascender, descender)?,
+            };
+            self.0.insert(svg.to_owned(), read);
+        }
+        Ok(&self.0[svg])
+    }
+}
+
+/// Resolves a glyph with the SVG of each master (ADR 0087).
+fn vary(
+    manifest: &Manifest,
+    glyph: &Glyph,
+    default: Prepared,
+    space: &Space,
+    files: &mut Files,
+) -> Result<Prepared> {
+    let monochrome = |prepared: &Prepared| {
+        if prepared.layers.is_empty() {
+            Ok(())
+        } else {
+            Err(svg_unsupported(
+                &prepared.svg,
+                "A font with axes requires monochrome glyphs.",
+            ))
+        }
+    };
+    monochrome(&default)?;
+    let drawing = |prepared: Prepared| Drawing {
+        contours: prepared.contours,
+        advance: prepared.advance,
+    };
+    let mut masters = Vec::with_capacity(manifest.variation.masters.len());
+    for master in &manifest.variation.masters {
+        let svg = master.svg.join(&glyph.svg);
+        let path = manifest.base.join(&svg);
+        if master.sparse && !path.try_exists().unwrap_or(true) {
+            masters.push(None);
+            continue;
+        }
+        let prepared = prepare(glyph, &path, &files.read(manifest, &svg)?.glyph)?;
+        monochrome(&prepared)?;
+        masters.push(Some((path, drawing(prepared))));
+    }
+    let (name, svg) = (default.name.clone(), default.svg.clone());
+    let default = drawing(default);
+    let (resolved, varied) = variation::glyph(
+        space,
+        &manifest.variation,
+        &name,
+        (&svg, &default),
+        &masters,
+    )?;
+    Ok(Prepared {
+        name,
+        svg,
+        advance: resolved.advance,
+        contours: resolved.contours,
+        layers: Vec::new(),
+        varied,
+    })
+}
+
+/// Resolves the metrics of the masters and writes their defaults.
+fn vary_metrics(
+    manifest: &Manifest,
+    space: &Space,
+    os2: &mut [u8],
+    post: &mut [u8],
+) -> Result<[variation::Varying; 4]> {
+    let int16 = |table: &[u8], at: usize| i16::from_be_bytes([table[at], table[at + 1]]);
+    let base = [
+        int16(os2, 88),
+        int16(post, 8),
+        int16(post, 10),
+        int16(os2, 86),
+    ];
+    let metrics = variation::tables::metrics(&manifest.variation, space, base)?;
+    let mut set = |post_table: bool, at: usize, index: usize| {
+        let table = if post_table { &mut *post } else { &mut *os2 };
+        table[at..at + 2].copy_from_slice(&(metrics[index].default as i16).to_be_bytes());
+    };
+    set(false, 88, 0);
+    set(true, 8, 1);
+    set(true, 10, 2);
+    set(false, 86, 3);
+    Ok(metrics)
 }
 
 enum EncodedOutlines {
@@ -430,11 +606,11 @@ enum EncodedOutlines {
 }
 
 fn encode_outlines(
-    outline: Outline,
+    font: &Font,
     ordered: &[&Prepared],
 ) -> Result<(EncodedOutlines, Vec<tables::Metrics>, ColorGlyphs)> {
     let mut metrics = Vec::new();
-    if outline == Outline::Glyf {
+    if font.outline == Outline::Glyf {
         let mut outlines = Vec::new();
         for glyph in ordered {
             if !glyph.layers.is_empty() {
@@ -443,7 +619,12 @@ fn encode_outlines(
                     "TrueType builds require monochrome glyphs.",
                 ));
             }
-            let encoded = truetype::encode(&glyph.svg, &glyph.name, &glyph.contours)?;
+            let source = match &glyph.varied {
+                Some(varied) => truetype::Source::Points(&varied.contours),
+                None if font.overlap => truetype::Source::Overlapping(&glyph.contours),
+                None => truetype::Source::Checked(&glyph.contours),
+            };
+            let encoded = truetype::encode(&glyph.svg, &glyph.name, source)?;
             metrics.push(tables::Metrics {
                 advance: glyph.advance,
                 bounds: encoded.bounds,
@@ -548,6 +729,7 @@ fn prepare(glyph: &Glyph, path: &Path, read: &outline::Glyph) -> Result<Prepared
             .flat_map(|(contours, _)| contours.clone())
             .collect(),
         layers: if monochrome { Vec::new() } else { shapes },
+        varied: None,
     })
 }
 
@@ -589,6 +771,7 @@ fn generated_notdef(font: &Font) -> Prepared {
         advance: advance as u16,
         contours,
         layers: Vec::new(),
+        varied: None,
     }
 }
 
@@ -807,17 +990,23 @@ fn ligature_lookup(ligatures: &[&Ligature], ids: &BTreeMap<&str, u16>) -> Lookup
     Lookup::Ligature(sets)
 }
 
-/// The kern pairs of the manifest by glyph id (ADR 0050). The names were
-/// checked against the manifest glyphs when it was read.
-fn kern_pairs(manifest: &Manifest, ids: &BTreeMap<&str, u16>) -> KernPairs {
+/// The kern pairs of the manifest by glyph id (ADR 0050) at the default of
+/// the free axes, and the deltas of those that vary (ADR 0087). The names
+/// were checked against the manifest glyphs when it was read.
+fn kern_pairs(
+    manifest: &Manifest,
+    values: &Values<'_>,
+    ids: &BTreeMap<&str, u16>,
+) -> Result<(KernPairs, KernVariations)> {
     let mut pairs = KernPairs::new();
+    let mut variations = KernVariations::new();
     for entry in &manifest.kerning {
-        pairs
-            .entry(ids[entry.left.as_str()])
-            .or_default()
-            .insert(ids[entry.right.as_str()], entry.value);
+        let (left, right) = (ids[entry.left.as_str()], ids[entry.right.as_str()]);
+        let value = values.scalar(&entry.value)?;
+        pairs.entry(left).or_default().insert(right, value.default);
+        variations.extend(value.deltas.map(|deltas| ((left, right), deltas)));
     }
-    pairs
+    Ok((pairs, variations))
 }
 
 /// The rules that the readback expects of a lookup.
@@ -887,15 +1076,15 @@ fn gsub_layout(
 
 /// Reads the output back (ADR 0045, 書き出しと記録): its glyph count,
 /// cmap, variation sequences, advances, GSUB lookups and GPOS kern pairs
-/// (ADR 0050) must be the manifest's.
+/// (ADR 0050) must be the manifest's. Without a `layout`, the tables of
+/// ADR 0086 hold the lookups, and [`opentype::Tables::check`] reads them.
 fn check_output(
     bytes: &[u8],
     mapping: &[(u32, u16)],
     sequences: &[compose_ttf::Sequence],
     advances: &[u16],
-    layout: Option<&BuiltGsub>,
+    layout: Option<(Option<&BuiltGsub>, Option<&BuiltGpos>)>,
     word_ligatures: fn(&BuiltGsub) -> WordLigatures,
-    gpos: Option<&BuiltGpos>,
 ) -> Result<()> {
     let read = |error: crate::font_data::FontError| invalid_output(error.to_string());
     let face = Face::new(bytes).map_err(read)?;
@@ -935,6 +1124,9 @@ fn check_output(
             )));
         }
     }
+    let Some((layout, gpos)) = layout else {
+        return Ok(());
+    };
     let actual =
         compose_layout::read_built_gsub(&face).map_err(|error| invalid_output(error.message))?;
     if actual.as_ref() != layout {
@@ -971,6 +1163,8 @@ struct SvgRecord {
 #[derive(Serialize)]
 struct Record<'a> {
     manifest: &'a Manifest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<&'a Profile>,
     svg: Vec<SvgRecord>,
     font_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -995,6 +1189,7 @@ fn publish(
         .tempdir_in(parent)?;
     let record = Record {
         manifest,
+        profile: manifest.cut.profile.as_ref(),
         svg,
         font_sha256: crate::sha256(bytes),
         font_name: (manifest.font.outline == Outline::Glyf || !manifest.contextual.is_empty())

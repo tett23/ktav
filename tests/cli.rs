@@ -3271,3 +3271,126 @@ fn adr0085_a3_project_help_names_manifest() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains(expected), "{stdout}");
 }
+
+/// ADR 0087: `font build --profile` and `--variations` of `font shape` and
+/// `font render`.
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+#[test]
+fn adr0087_a1_a2_profiles_and_variations_reach_the_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let square = |width: u32| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 1000"><path d="M50 100 H{} V800 H50 Z"/></svg>"#,
+            width - 50
+        )
+    };
+    std::fs::create_dir(dir.path().join("black")).unwrap();
+    std::fs::write(dir.path().join("a.svg"), square(400)).unwrap();
+    std::fs::write(dir.path().join("black/a.svg"), square(600)).unwrap();
+    let manifest = dir.path().join("font.toml");
+    std::fs::write(
+        &manifest,
+        r#"
+[font]
+family = "Test"
+version = "1.000"
+outline = "glyf"
+
+[[glyph]]
+name = "a"
+svg = "a.svg"
+codepoint = "U+0061"
+
+[[axis]]
+tag = "wght"
+name = "Weight"
+min = 400
+default = 400
+max = 900
+
+[[master]]
+name = "black"
+location = { wght = 900 }
+svg = "black"
+
+[[profile]]
+name = "text-bold"
+outline = "cff"
+location = { wght = 650 }
+"#,
+    )
+    .unwrap();
+    let manifest = manifest.to_str().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    let (whole, bold) = (path("whole"), path("bold"));
+    json(&state, &["font", "build", manifest, "--to", &whole]);
+    json(
+        &state,
+        &[
+            "font",
+            "build",
+            manifest,
+            "--to",
+            &bold,
+            "--profile",
+            "text-bold",
+        ],
+    );
+    let advance = |file: &str, more: &[&str]| {
+        let arguments = [&["font", "shape", "--file", file, "--text", "a"], more].concat();
+        json(&state, &arguments)["glyphs"][0]["x_advance"].clone()
+    };
+    let (variable, fixed) = (format!("{whole}/font.ttf"), format!("{bold}/font.otf"));
+    assert_eq!(advance(&variable, &[]), 400);
+    assert_eq!(advance(&variable, &["--variations", "wght=900"]), 600);
+    assert_eq!(advance(&variable, &["--variations", "wght=650"]), 500);
+    assert_eq!(advance(&fixed, &[]), 500);
+    let width = |more: &[&str]| {
+        let png = path("a.png");
+        let arguments = [
+            &[
+                "font", "render", "--file", &variable, "--ppem", "100", "--glyph", "1",
+            ],
+            &["--output", png.as_str()][..],
+            more,
+        ]
+        .concat();
+        json(&state, &arguments)["width"].clone()
+    };
+    assert_eq!(width(&[]), 30);
+    assert_eq!(width(&["--variations", "wght=900"]), 50);
+    for (arguments, code) in [
+        (
+            vec![
+                "font",
+                "shape",
+                "--file",
+                &variable,
+                "--text",
+                "a",
+                "--variations",
+                "wdth=75",
+            ],
+            "invalid_shape_option",
+        ),
+        (
+            vec![
+                "font",
+                "build",
+                manifest,
+                "--to",
+                &bold,
+                "--profile",
+                "none",
+            ],
+            "unknown_profile",
+        ),
+    ] {
+        let arguments = [&["--json"][..], &arguments].concat();
+        let output = run(&state, &arguments);
+        assert_eq!(output.status.code(), Some(1));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(code), "{error}");
+    }
+}

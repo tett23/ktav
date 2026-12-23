@@ -149,6 +149,9 @@ enum FontCommand {
         manifest: PathBuf,
         #[arg(long, value_name = "DIR")]
         to: PathBuf,
+        /// Build the profile of this name from the manifest.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
     },
     /// Edit the glyphs of a managed font with SVG glyphs and a TOML manifest.
     Edit {
@@ -178,6 +181,9 @@ enum FontCommand {
         text: String,
         #[command(flatten)]
         options: ShapeOptions,
+        /// Axis values such as wght=700,wdth=75.
+        #[arg(long, value_name = "LIST")]
+        variations: Option<String>,
     },
     /// Render a glyph or a line of text to a PNG file.
     Render {
@@ -212,6 +218,9 @@ enum FontCommand {
         character: Option<char>,
         #[command(flatten)]
         options: ShapeOptions,
+        /// Axis values such as wght=700,wdth=75.
+        #[arg(long, value_name = "LIST")]
+        variations: Option<String>,
         /// Draw color glyphs and bitmap strikes.
         #[arg(long)]
         color: bool,
@@ -297,6 +306,10 @@ impl ShapeOptions {
             language: self.language,
         }
     }
+}
+
+fn axis_values(list: Option<String>) -> ktav_fonts::Result<probe::Variations> {
+    probe::Variations::parse(&list.unwrap_or_default())
 }
 
 fn parse_code_point(value: &str) -> std::result::Result<char, String> {
@@ -1002,8 +1015,18 @@ fn execute_font(
         (None, None) => unreachable!("clap requires FONT_ID or --file"),
     };
     match command {
-        FontCommand::Build { manifest, to } => {
-            let manifest = ktav_fonts::glyphs::Manifest::from_path(&manifest)?;
+        FontCommand::Build {
+            manifest: path,
+            to,
+            profile,
+        } => {
+            let mut manifest = ktav_fonts::glyphs::Manifest::from_path(&path)?;
+            if let Some(name) = profile {
+                manifest = manifest.profile(&name).map_err(|mut error| {
+                    error.path = Some(path);
+                    error
+                })?;
+            }
             emit(json, &ktav_fonts::glyphs::build(&manifest, &to)?, |build| {
                 format!("Built {}", build.font.display())
             })?;
@@ -1068,12 +1091,14 @@ fn execute_font(
             target,
             text,
             options,
+            variations,
         } => {
             let request = options.request(text);
             request.check()?;
+            let variations = axis_values(variations)?;
             emit(
                 json,
-                &probe::shape(&load(target)?.0, &request)?,
+                &probe::shape_at(&load(target)?.0, &request, &variations)?,
                 display_shaping,
             )?;
         }
@@ -1085,6 +1110,7 @@ fn execute_font(
             glyph,
             character,
             options,
+            variations,
             color,
             palette,
             output,
@@ -1101,9 +1127,16 @@ fn execute_font(
                 color: color.then(|| palette.unwrap_or(0)),
             };
             request.check()?;
+            let variations = axis_values(variations)?;
             let (target, path) = load(target)?;
             let image = match backend {
-                RenderBackend::Sofel => probe::render(&target, &request)?,
+                RenderBackend::Sofel => probe::render_at(&target, &request, &variations)?,
+                RenderBackend::CoreText if !variations.is_empty() => {
+                    return Err(Error::new(
+                        "render_failed",
+                        "Could not render: Core Text does not support --variations",
+                    ));
+                }
                 RenderBackend::CoreText => {
                     probe::render_core_text(&target, path.as_deref(), &request)?
                 }

@@ -737,16 +737,17 @@ mod store {
 
     fn ensure_store_directory(root: &Path) -> Result<PathBuf> {
         let dir = root.join(STORE_DIR);
-        match fs::symlink_metadata(&dir) {
-            Ok(meta) if meta.file_type().is_dir() => Ok(dir),
-            Ok(_) => Err(invalid_store(
+        // Another process may create it first, so what is there decides.
+        match fs::create_dir(&dir) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+            _ => {}
+        }
+        if fs::symlink_metadata(&dir)?.file_type().is_dir() {
+            Ok(dir)
+        } else {
+            Err(invalid_store(
                 "Use a regular .ktav directory inside the workspace.",
-            )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(&dir)?;
-                Ok(dir)
-            }
-            Err(error) => Err(error.into()),
+            ))
         }
     }
 

@@ -102,7 +102,7 @@ enum SourceLookup {
 }
 
 /// A chained rule with glyph sets in each position, closest backtrack first.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ContextRule {
     pub(crate) backtrack: Vec<BTreeSet<u16>>,
     pub(crate) input: Vec<BTreeSet<u16>>,
@@ -115,7 +115,7 @@ type LigatureSet = Vec<(Vec<u16>, u16)>;
 
 /// A reverse chained single substitution with glyph sets in each context
 /// position, closest backtrack first.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReverseRule {
     pub(crate) backtrack: Vec<BTreeSet<u16>>,
     pub(crate) lookahead: Vec<BTreeSet<u16>>,

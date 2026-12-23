@@ -1,0 +1,2 @@
+# build.json records the hash of these files, so tests need the same bytes everywhere.
+tests/fixtures/svg-fonts/** text eol=lf
