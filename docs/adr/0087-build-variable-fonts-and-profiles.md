@@ -1,6 +1,6 @@
 # ADR 0087: マニフェストから可変フォントと、機能を絞ったフォントを作る
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

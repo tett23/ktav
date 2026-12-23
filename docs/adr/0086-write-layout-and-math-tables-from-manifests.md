@@ -1,6 +1,6 @@
 # ADR 0086: マニフェストからレイアウトの表と数式の表を書く
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
