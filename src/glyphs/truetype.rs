@@ -9,7 +9,7 @@ use std::path::Path;
 pub(super) const MAX_SPLIT_DEPTH: usize = 16;
 type Point = [f64; 2];
 type ExactPoint = [Dyadic; 2];
-type GlyfPoint = (i16, i16, bool);
+pub(super) type GlyfPoint = (i16, i16, bool);
 
 pub(super) struct Glyph {
     bytes: Vec<u8>,
@@ -93,7 +93,8 @@ fn approximate(cubic: [ExactPoint; 4], depth: usize, points: &mut Vec<GlyfPoint>
     approximate(right, depth + 1, points)
 }
 
-fn contour_points(contour: &[Segment]) -> Result<Vec<GlyfPoint>> {
+/// The points of a contour, with its last one even if that is the first.
+pub(super) fn open_points(contour: &[Segment]) -> Result<Vec<GlyfPoint>> {
     let mut current = exact([0.0, 0.0])?;
     let mut points = Vec::new();
     for segment in contour {
@@ -114,13 +115,18 @@ fn contour_points(contour: &[Segment]) -> Result<Vec<GlyfPoint>> {
             }
         }
     }
+    Ok(points)
+}
+
+fn contour_points(contour: &[Segment]) -> Result<Vec<GlyfPoint>> {
+    let mut points = open_points(contour)?;
     if points.len() > 1 && points.first() == points.last() {
         points.pop();
     }
     Ok(points)
 }
 
-fn rounded_contour(points: &[GlyfPoint]) -> Contour {
+pub(super) fn rounded_contour(points: &[GlyfPoint]) -> Contour {
     let mut segments = Vec::new();
     let mut points = points
         .iter()
@@ -157,8 +163,16 @@ pub(super) fn checked_points(contours: &[Contour]) -> Result<Vec<Vec<GlyfPoint>>
     Ok(contours)
 }
 
-fn encode_contours(contours: &[Contour]) -> Result<Glyph> {
-    let contours = checked_points(contours)?;
+/// The rounded points of contours whose arrangement is not checked, for a
+/// font that allows overlaps (ADR 0087).
+fn unchecked_points(contours: &[Contour]) -> Result<Vec<Vec<GlyfPoint>>> {
+    contours
+        .iter()
+        .map(|contour| contour_points(&outline::reversed(contour)))
+        .collect()
+}
+
+fn encode_points(contours: &[Vec<GlyfPoint>]) -> Result<Glyph> {
     let mut all_points = contours.iter().flatten();
     let bounds = all_points.next().map(|&(x, y, _)| {
         all_points.fold([x, y, x, y], |[min_x, min_y, max_x, max_y], &(x, y, _)| {
@@ -170,7 +184,7 @@ fn encode_contours(contours: &[Contour]) -> Result<Glyph> {
     let contour_count = u16::try_from(contours.len())
         .map_err(|_| coordinate_out_of_range("A glyph has more than 65535 contours."))?;
     let bytes = if let Some(bounds) = bounds {
-        glyf::encode_simple(&contours, true, bounds)?
+        glyf::encode_simple(contours, true, bounds)?
     } else {
         Vec::new()
     };
@@ -182,12 +196,33 @@ fn encode_contours(contours: &[Contour]) -> Result<Glyph> {
     })
 }
 
-pub(super) fn encode(path: &Path, name: &str, contours: &[Contour]) -> Result<Glyph> {
-    encode_contours(contours).map_err(|mut error| {
-        error.message = format!("{}: glyph {name:?}. {}", path.display(), error.message);
-        error.path = Some(path.to_owned());
-        error
-    })
+pub(super) fn in_glyph(mut error: Error, path: &Path, name: &str) -> Error {
+    error.message = format!("{}: glyph {name:?}. {}", path.display(), error.message);
+    error.path = Some(path.to_owned());
+    error
+}
+
+/// Where the points of a glyph come from.
+pub(super) enum Source<'a> {
+    /// Contours whose arrangement must stay the same (ADR 0060).
+    Checked(&'a [Contour]),
+    /// Contours that may overlap.
+    Overlapping(&'a [Contour]),
+    /// Points of a variable glyph.
+    Points(&'a [Vec<GlyfPoint>]),
+}
+
+pub(super) fn encode(path: &Path, name: &str, source: Source<'_>) -> Result<Glyph> {
+    match source {
+        Source::Checked(contours) => {
+            checked_points(contours).and_then(|points| encode_points(&points))
+        }
+        Source::Overlapping(contours) => {
+            unchecked_points(contours).and_then(|points| encode_points(&points))
+        }
+        Source::Points(points) => encode_points(points),
+    }
+    .map_err(|error| in_glyph(error, path, name))
 }
 
 /// The generated TrueType tables use long loca and four-byte glyph alignment.

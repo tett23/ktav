@@ -38,5 +38,7 @@ mod svg_contextual;
 mod svg_font_build;
 #[path = "compose_suite/svg_kerning.rs"]
 mod svg_kerning;
+#[path = "compose_suite/variable_font.rs"]
+mod variable_font;
 #[path = "compose_suite/word_ligatures.rs"]
 mod word_ligatures;

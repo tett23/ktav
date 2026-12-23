@@ -27,9 +27,11 @@ pub struct GlyphDefinitions {
 }
 
 /// A `GDEF` with glyph ids: the members of the glyph classes 1 to 4 and of
-/// the mark attachment classes, and the other lists.
+/// the mark attachment classes, the other lists, and the bytes of the
+/// ItemVariationStore of ADR 0087, which are empty without deltas.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Gdef {
+    pub(super) store: Vec<u8>,
     classes: BTreeMap<u16, BTreeSet<u16>>,
     mark_classes: BTreeMap<u16, BTreeSet<u16>>,
     mark_sets: Vec<BTreeSet<u16>>,
@@ -97,6 +99,7 @@ pub(super) fn resolve(
         .map(|(class, (name, glyphs))| Ok((class, names.set(glyphs, name)?)))
         .collect::<Result<Vec<_>>>()?;
     Ok(Gdef {
+        store: Vec::new(),
         classes: members(classes),
         mark_classes: members(class_of(mark_classes, "mark_classes")?.into_iter()),
         mark_sets: definitions
@@ -172,9 +175,15 @@ pub(super) fn write(gdef: &Gdef) -> Result<Vec<u8>> {
                 obj.link(Some(coordinate(*caret)))
             })
     });
+    let varies = !gdef.store.is_empty();
     let sets = !gdef.mark_sets.is_empty();
+    let minor = match (varies, sets) {
+        (true, _) => 3,
+        (false, true) => 2,
+        (false, false) => 0,
+    };
     let table = Obj::new()
-        .words(&[1, if sets { 2 } else { 0 }])
+        .words(&[1, minor])
         .link(classes(&gdef.classes))
         .link(attach_list)
         .link(caret_list)
@@ -184,6 +193,13 @@ pub(super) fn write(gdef: &Gdef) -> Result<Vec<u8>> {
         table.link(Some(gdef.mark_sets.iter().fold(header, |obj, glyphs| {
             obj.link32(coverage(glyphs.iter().copied()))
         })))
+    } else if varies {
+        table.link(None)
+    } else {
+        table
+    };
+    let table = if varies {
+        table.link32(Obj::new().bytes(&gdef.store))
     } else {
         table
     };
@@ -212,6 +228,11 @@ pub(super) fn read(face: &Face<'_>) -> Result<Option<Gdef>> {
         Ok(table.as_ref().map(class_members).unwrap_or_default())
     };
     let mut read = Gdef {
+        // The writer puts the store last.
+        store: match gdef.item_var_store_offset() {
+            None | Some(0) => Vec::new(),
+            Some(offset) => data.get(offset as usize..).ok_or_else(unexpected)?.to_vec(),
+        },
         classes: classes(gdef.glyph_class_def())?,
         mark_classes: classes(gdef.mark_attach_class_def())?,
         ..Gdef::default()

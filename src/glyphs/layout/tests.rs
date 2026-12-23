@@ -1114,13 +1114,14 @@ fn adr0086_i2_a_table_with_other_values_does_not_pass_the_readback() {
     let resolved = |body: &str| {
         let manifest = manifest("", body, dir.path()).unwrap();
         let bounds = |_| Some([100, 80, 400, 680]);
-        super::super::opentype::resolve(&manifest, Older::default(), 19, &bounds).unwrap()
+        super::super::opentype::resolve(&manifest, Older::default(), Vec::new(), 19, &bounds)
+            .unwrap()
     };
     let written = resolved(&body);
     let mut tables = written.write().unwrap();
     tables.push((*b"name", vec![0, 0, 0, 0, 0, 6]));
     let bytes = crate::compose_ttf::sfnt([0, 1, 0, 0], tables).unwrap();
-    written.check(&bytes).unwrap();
+    written.check(&bytes, &written.strings).unwrap();
     for (from, to) in [
         ("a = \"a.sc\"", "a = \"b.sc\""),
         ("anchor = [1, 2]", "anchor = [1, 3]"),
@@ -1136,7 +1137,8 @@ fn adr0086_i2_a_table_with_other_values_does_not_pass_the_readback() {
         ("axisHeight = 250", "axisHeight = 251"),
     ] {
         assert!(body.contains(from));
-        let error = resolved(&body.replace(from, to)).check(&bytes).unwrap_err();
+        let other = resolved(&body.replace(from, to));
+        let error = other.check(&bytes, &other.strings).unwrap_err();
         assert_eq!(error.code, "invalid_output", "{to}");
     }
 }

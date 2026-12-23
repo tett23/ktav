@@ -12,11 +12,13 @@ pub(crate) mod gsub;
 mod marks;
 #[cfg(test)]
 mod tests;
+mod varied;
 
 pub(crate) use edit::{
     SystemFeatures, check_gsub, covered, edited_gsub, feature_params, gsub_view,
 };
 pub(crate) use gsub::{Block, BuiltLookups, FaceGsub, GsubPlan, synthesize};
+pub(crate) use varied::{KernVariations, varied_kern_subtables};
 
 use crate::compose_ttf::Transform;
 use crate::font_data::{Face as FontRef, tag_text};
@@ -2340,6 +2342,11 @@ impl Obj {
         self
     }
 
+    pub(crate) fn bytes(mut self, bytes: &[u8]) -> Self {
+        self.data.extend(bytes);
+        self
+    }
+
     pub(crate) fn uint24(mut self, value: u32) -> Self {
         self.data.extend(&value.to_be_bytes()[1..]);
         self
@@ -2903,12 +2910,18 @@ pub(crate) struct BuiltPositions {
     pub(crate) kind: u16,
     pub(crate) flag: u16,
     pub(crate) pairs: Option<Vec<(u16, u16, i16)>>,
+    /// The delta-set indices of the pairs that vary (ADR 0087).
+    pub(crate) variations: KernVariations,
 }
 
 impl BuiltGpos {
     /// The `GPOS` of one `kern` lookup of `pairs`, registered in the
     /// default language system of each script.
-    pub(crate) fn kern(scripts: &[[u8; 4]], pairs: &KernPairs) -> BuiltGpos {
+    pub(crate) fn kern(
+        scripts: &[[u8; 4]],
+        pairs: &KernPairs,
+        variations: KernVariations,
+    ) -> BuiltGpos {
         BuiltGpos {
             scripts: scripts
                 .iter()
@@ -2925,6 +2938,7 @@ impl BuiltGpos {
                         })
                         .collect(),
                 ),
+                variations,
             }],
         }
     }
@@ -2932,7 +2946,7 @@ impl BuiltGpos {
 
 /// Reads a face's `GPOS` for the readback of ADR 0050.
 pub(crate) fn read_built_gpos(font: &FontRef<'_>) -> Result<Option<BuiltGpos>> {
-    let Some(layout) = read_gpos(font)? else {
+    let Some(layout) = read_layout_mode(font, Table::Gpos, true)? else {
         return Ok(None);
     };
     let scripts = layout
@@ -2959,7 +2973,7 @@ pub(crate) fn read_built_gpos(font: &FontRef<'_>) -> Result<Option<BuiltGpos>> {
                 .iter()
                 .map(|subtable| match subtable {
                     SourceSubtable::PairGlyphs { formats, sets }
-                        if *formats == (KERN_FORMAT, 0) =>
+                        if matches!(*formats, (KERN_FORMAT | varied::VARIED_FORMAT, 0)) =>
                     {
                         Some(
                             sets.iter()
@@ -2974,6 +2988,20 @@ pub(crate) fn read_built_gpos(font: &FontRef<'_>) -> Result<Option<BuiltGpos>> {
                 })
                 .collect::<Option<Vec<_>>>()
                 .map(|parts| parts.concat()),
+            variations: lookup
+                .subtables
+                .iter()
+                .filter_map(|subtable| match subtable {
+                    SourceSubtable::PairGlyphs { sets, .. } => Some(sets),
+                    _ => None,
+                })
+                .flatten()
+                .flat_map(|(left, set)| {
+                    set.iter().filter_map(|(right, one, _)| {
+                        one.variations[2].map(|index| ((*left, *right), index))
+                    })
+                })
+                .collect(),
         })
         .collect();
     Ok(Some(BuiltGpos { scripts, lookups }))

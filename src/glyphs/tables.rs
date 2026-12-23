@@ -214,8 +214,8 @@ pub(crate) fn postscript_name(font: &Font) -> String {
     }
 }
 
-/// The `name` table. `strings` are those of the features, which have the
-/// name IDs from 256.
+/// The `name` table. `strings` are those of the features and the axes, which
+/// have the name IDs from 256.
 pub(crate) fn name(font: &Font, postscript: &str, strings: &[String]) -> Result<Vec<u8>> {
     let style = font.face.style();
     let full = if style == "Regular" {

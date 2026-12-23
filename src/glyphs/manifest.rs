@@ -4,7 +4,9 @@ use super::base_jstf::{Baseline, Justification};
 use super::gdef::GlyphDefinitions;
 use super::layout::{FeatureEntry, LookupEntry, Older};
 use super::math::Math;
+use super::profile::{Cut, Profile};
 use super::variants::{self, Alternate, RawAlternate, RawVariationSequence, VariationSequence};
+use super::variation::{self, Axis, AxisValue, Master, NamedInstance, Variation};
 use super::{invalid_manifest, opentype};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -44,6 +46,15 @@ pub struct Manifest {
     pub justifications: Vec<Justification>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub math: Option<Math>,
+    /// The axes and the masters (ADR 0087).
+    #[serde(flatten)]
+    pub variation: Variation,
+    /// The other shapes of the font (ADR 0087).
+    #[serde(rename = "profile", skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<Profile>,
+    /// What the profile of this manifest leaves out.
+    #[serde(skip)]
+    pub(super) cut: Cut,
     /// The folder that relative SVG paths are read from.
     #[serde(skip)]
     pub base: PathBuf,
@@ -68,6 +79,10 @@ pub struct Font {
     pub word_separators: Vec<u32>,
     #[serde(skip_serializing_if = "Outline::is_cff")]
     pub outline: Outline,
+    /// Whether contours may overlap, so TrueType outlines are rounded
+    /// without a check of their arrangement (ADR 0087).
+    #[serde(skip_serializing_if = "variation::is_false")]
+    pub overlap: bool,
     #[serde(flatten)]
     pub face: FaceDetails,
 }
@@ -205,6 +220,9 @@ pub struct Kerning {
     pub left: String,
     pub right: String,
     pub value: i16,
+    /// The values in the masters that have their own (ADR 0087).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub masters: BTreeMap<String, i16>,
 }
 
 fn codepoints_text<S: serde::Serializer>(
@@ -252,6 +270,16 @@ struct RawManifest {
     #[serde(default)]
     justification: Vec<Justification>,
     math: Option<Math>,
+    #[serde(default)]
+    axis: Vec<Axis>,
+    #[serde(default)]
+    master: Vec<Master>,
+    #[serde(default)]
+    instance: Vec<NamedInstance>,
+    #[serde(default)]
+    axis_value: Vec<AxisValue>,
+    #[serde(default)]
+    profile: Vec<Profile>,
 }
 
 #[derive(Deserialize)]
@@ -280,6 +308,8 @@ struct RawFont {
     cap_height: Option<i64>,
     underline_position: Option<i64>,
     underline_thickness: Option<i64>,
+    #[serde(default)]
+    overlap: bool,
 }
 
 #[derive(Deserialize)]
@@ -307,7 +337,7 @@ struct RawLigature {
 struct RawKerning {
     left: String,
     right: String,
-    value: i64,
+    value: variation::RawValue,
 }
 
 /// The longest glyph name, including the names of color layers.
@@ -408,10 +438,17 @@ impl Manifest {
                 return Err(variants::unknown_glyph(name));
             }
         }
+        let variation = Variation {
+            axes: raw.axis,
+            masters: raw.master,
+            instances: raw.instance,
+            axis_values: raw.axis_value,
+        };
+        variation.check(&glyphs)?;
         let kerning = raw
             .kerning
             .into_iter()
-            .map(kerning)
+            .map(|entry| kerning(entry, &variation.masters))
             .collect::<Result<Vec<_>>>()?;
         let mut pairs = BTreeSet::new();
         for entry in &kerning {
@@ -455,12 +492,16 @@ impl Manifest {
             baselines: raw.baseline,
             justifications: raw.justification,
             math: raw.math,
+            variation,
+            profiles: raw.profile,
+            cut: Cut::default(),
             base: base.to_owned(),
         };
         // ADR 0086: find the errors of names and rules before any SVG is
         // read. The build resolves the manifest again with the glyph boxes.
         let count = u16::try_from(manifest.glyphs.len() + 1).unwrap_or(u16::MAX);
-        opentype::resolve(&manifest, Older::default(), count, &|_| None)?;
+        opentype::resolve(&manifest, Older::default(), Vec::new(), count, &|_| None)?;
+        manifest.check_profiles()?;
         Ok(manifest)
     }
 }
@@ -624,6 +665,7 @@ fn font(raw: RawFont) -> Result<Font> {
         word_separators,
         outline: raw.outline,
         face,
+        overlap: raw.overlap,
     })
 }
 
@@ -717,19 +759,20 @@ fn ligature(raw: RawLigature) -> Result<Ligature> {
 
 /// Checks a `[[kerning]]` (ADR 0050, マニフェストのキー). The glyph names
 /// are checked against the manifest by the caller.
-fn kerning(raw: RawKerning) -> Result<Kerning> {
+fn kerning(raw: RawKerning, masters: &[Master]) -> Result<Kerning> {
     if raw.left == ".notdef" || raw.right == ".notdef" {
         return Err(invalid_manifest(".notdef cannot be in a kerning pair."));
     }
-    if raw.value == 0 {
+    let (value, masters) = raw.value.read("kerning value", masters)?;
+    if value == 0 && masters.values().all(|value| *value == 0) {
         return Err(invalid_manifest(
             "Use a kerning value other than 0; a pair of 0 changes nothing.",
         ));
     }
-    let value = ranged("kerning value", raw.value, -32768..=32767)?;
     Ok(Kerning {
         left: raw.left,
         right: raw.right,
-        value: value as i16,
+        value,
+        masters,
     })
 }

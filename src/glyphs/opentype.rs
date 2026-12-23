@@ -27,10 +27,12 @@ pub(super) struct Tables {
 }
 
 /// Resolves the manifest for a font of `count` glyphs, whose boxes `bounds`
-/// gives. Every error of the manifest is found without the boxes.
+/// gives. `store` has the bytes of the ItemVariationStore of the older
+/// kerning. Every error of the manifest is found without the boxes.
 pub(super) fn resolve(
     manifest: &Manifest,
     older: Older,
+    store: Vec<u8>,
     count: u16,
     bounds: math::Bounds<'_>,
 ) -> Result<Tables> {
@@ -44,7 +46,7 @@ pub(super) fn resolve(
         &gdef::filters(&definitions)?,
         older,
     )?;
-    let gdef = (has_layout || manifest.gdef.is_some())
+    let mut gdef = (has_layout || manifest.gdef.is_some())
         .then(|| {
             gdef::resolve(
                 &names,
@@ -55,6 +57,9 @@ pub(super) fn resolve(
             )
         })
         .transpose()?;
+    if !store.is_empty() {
+        gdef.get_or_insert_default().store = store;
+    }
     Ok(Tables {
         gdef,
         base: base_jstf::resolve_base(&manifest.baselines)?,
@@ -106,8 +111,9 @@ impl Tables {
             .collect()
     }
 
-    /// Reads the tables back and compares them with the manifest's.
-    pub(super) fn check(&self, bytes: &[u8]) -> Result<()> {
+    /// Reads the tables back and compares them with the manifest's. `names`
+    /// has the strings from the name ID 256.
+    pub(super) fn check(&self, bytes: &[u8], names: &[String]) -> Result<()> {
         let face = &Face::new(bytes).map_err(|error| invalid_output(error.to_string()))?;
         let same = [
             (
@@ -122,7 +128,7 @@ impl Tables {
             ("BASE", base_jstf::read_base(face)? == self.base),
             ("JSTF", base_jstf::read_jstf(face)? == self.jstf),
             ("MATH", math::read(face)? == self.math),
-            ("name", self.names_match(face)?),
+            ("name", names_match(face, names)?),
         ];
         match same.iter().find(|(_, same)| !same) {
             Some((table, _)) => Err(invalid_output(format!(
@@ -131,16 +137,16 @@ impl Tables {
             None => Ok(()),
         }
     }
+}
 
-    fn names_match(&self, face: &Face<'_>) -> Result<bool> {
-        let unreadable = |error: crate::font_data::FontError| invalid_output(error.to_string());
-        let names = face.name().map_err(unreadable)?;
-        let read = names
-            .records()
-            .filter(|record| record.name_id >= layout::FIRST_NAME_ID)
-            .map(|record| Ok((record.name_id, names.string(&record).map_err(unreadable)?)))
-            .collect::<Result<BTreeSet<_>>>()?;
-        let expected = (layout::FIRST_NAME_ID..).zip(self.strings.iter().cloned());
-        Ok(read == expected.collect())
-    }
+fn names_match(face: &Face<'_>, expected: &[String]) -> Result<bool> {
+    let unreadable = |error: crate::font_data::FontError| invalid_output(error.to_string());
+    let names = face.name().map_err(unreadable)?;
+    let read = names
+        .records()
+        .filter(|record| record.name_id >= layout::FIRST_NAME_ID)
+        .map(|record| Ok((record.name_id, names.string(&record).map_err(unreadable)?)))
+        .collect::<Result<BTreeSet<_>>>()?;
+    let expected = (layout::FIRST_NAME_ID..).zip(expected.iter().cloned());
+    Ok(read == expected.collect())
 }
