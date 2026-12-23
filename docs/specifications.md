@@ -746,7 +746,7 @@ Rust のライブラリでは、`glyphs::Manifest::from_path` でマニフェス
 `build.json` は、マニフェスト、各 SVG とフォントの SHA-256、TrueType または接続形を指定すると、出力名も記録する。
 [ADR 0045](adr/0045-build-fonts-from-svg.md)
 
-マニフェストは、`[font]`、`[[glyph]]`、`[[ligature]]`、`[[variation_sequence]]`、`[[alternate]]`、`[[kerning]]`、`[[contextual]]` の表と、「レイアウトの表と数式の表」の表を持ち、知らないキーは `invalid_manifest` の誤りにする。
+マニフェストは、`[font]`、`[[glyph]]`、`[[ligature]]`、`[[variation_sequence]]`、`[[alternate]]`、`[[kerning]]`、`[[contextual]]`、`[[axis]]`、`[[master]]`、`[[instance]]`、`[[axis_value]]`、`[[profile]]` の表と、「レイアウトの表と数式の表」の表を持ち、知らないキーは `invalid_manifest` の誤りにする。
 `[font]` の `family` (1 から 255 個の UTF-16 の符号単位) と `version` (`^[0-9]{1,5}\.[0-9]{1,5}$` に合い、整数の部分が 32767 以下) は必須である。
 `units_per_em` は 16 から 16384 で既定は 1000、`ascender` は 1 から 32767 で既定は `units_per_em` の 0.88 倍を丸めた値、`descender` は -32768 から 0 で既定は `ascender - units_per_em` である。
 `copyright`、`license`、`license_url` は任意で、どれも 1 から 8191 個の UTF-16 の符号単位であり、`license_url` は `http://` か `https://` で始まる。
@@ -765,7 +765,7 @@ TrueType の三次曲線は、三次に戻したときに両制御点の各軸�
 輪郭の座標は最近接整数に丸め、ちょうど中間ならゼロから遠い側の整数を選ぶ。
 [ADR 0054](adr/0054-cursive-svg-fonts.md)
 
-TrueType の輪郭は、丸め前後でトポロジーが同じと確認できる場合に書き出す。
+TrueType の輪郭は、可変フォントと `overlap = true` のフォントを除き、丸め前後でトポロジーが同じと確認できる場合に書き出す。
 曲線の制御点と端点、および直線の端点の列が等しければ、同じ輪郭と判断する。
 座標が変わる場合は、各輪郭が自己交差せず、どの輪郭対も交差せず、向きと包含関係が前後で一致すると確認できれば書き出す。
 交差がないことは、個々の曲線片の単調性と、制御凸包を外向きに丸めた境界の分離で確認する。
@@ -803,7 +803,7 @@ OS/2 の `usMaxContext` には、前の字形を含めずに、入力と後の�
 
 - `left`: 組の前の字形の名前。
 - `right`: 組の後ろの字形の名前。`left` と同じ字形でもよい。
-- `value`: `left` の送り幅に足す値。-32768 以上 32767 以下の 0 でない TOML の整数で、負なら詰め、正なら広げる。整数に等しい浮動小数 (`-40.0` など) は受けない。
+- `value`: `left` の送り幅に足す値。-32768 以上 32767 以下の 0 でない TOML の整数で、負なら詰め、正なら広げる。整数に等しい浮動小数 (`-40.0` など) は受けない。可変フォントでは、マスターごとの値の表も書ける。
 
 `left` と `right` は、`[[glyph]]` の `name` を指し、合字の字形と異体字の字形も指せる。
 層の字形 (`<name>.layer<n>`) は `[[glyph]]` の `name` ではないので、指すと `unknown_glyph` の誤りにする。
@@ -997,13 +997,78 @@ lookup の無い機能は、`size` なら GPOS に、ほかは GSUB に書く。
 `min_connector_overlap` は `[math]` に書く。
 
 公開の前に、出力を読み直して字形の数、cmap、異体字シーケンス、送り幅、GSUB の合字と異体字の lookup、語の合字ごとの型 6 の lookup の三つの部分表と呼ばれる型 4 の lookup の合字、`GPOS` の組の集合、「レイアウトの表と数式の表」の表の値がマニフェストと合うかを確かめ、`sofel_validate::validate` で検証する。
+
+可変フォントは、`[[axis]]` で軸を、`[[master]]` で軸の上の点ごとの SVG を足して作る。
+可変フォントを書けるのは `outline = "glyf"` だけで、ほかは `invalid_manifest` の誤りにする。
+[ADR 0087](adr/0087-build-variable-fonts-and-profiles.md)
+
+- `[[axis]]`: `tag` (英字で始まる 4 文字の ASCII の英数字)、`name`、`min`、`default`、`max` が必須である。任意の `map` は、軸の値の対 `[入力, 出力]` の列で、`avar` に書く。`min`、`default`、`max` は自分自身に対応し、`map` に書かなくてもよい。任意の `hidden` は、軸を隠す印を立てる。
+- `[[master]]`: `name`、`location` (軸のタグと値の表)、`svg` (ディレクトリ) が必須で、`sparse` と `metrics` は任意である。`name` は字形の名前の文字に `-` を足したもので、`default` は使えない。
+- `[[instance]]`: `name` と `location` の名前付きの組み合わせを `fvar` に足す。
+- `[[axis_value]]`: `axis`、`value`、`name` と、任意の `elidable`、`linked` を `STAT` に足す。
+
+`location` に書かない軸は、既定の値になる。
+マスターは、どの軸でも既定、最小、最大の値のどれかに置き、すべての軸が既定の点と、ほかのマスターと同じ点には置けない。
+既定の点の SVG は `[[glyph]]` の `svg` で、マスターの SVG は、マスターの `svg` のディレクトリから同じ相対パスで読む。
+マスターに SVG が無ければ `svg_unreadable` の誤りにするが、`sparse = true` なら、その字形へのそのマスターの差を 0 とする。
+マスターの送り幅は SVG の `viewBox` から求め、`advance` を持つ字形はどのマスターでも同じ送り幅にする。
+`metrics` は、`x_height`、`cap_height`、`underline_position`、`underline_thickness` の値を持ち、書かない値は変化しない。
+既定の値は、`x_height` と `cap_height` が 0、下線の二つが `post` に書く値である。
+[ADR 0087](adr/0087-build-variable-fonts-and-profiles.md)
+
+軸を持つマニフェストの字形は単色に限り、輪郭は、直線と二次の曲線だけで描き、マスターの間で輪郭の数、区間の数と種類をそろえる。
+三次の曲線か弧があるか、そろわなければ、字形とマスターの名前を示して `incompatible_masters` の誤りにする。
+可変フォントの輪郭は、トポロジーを確かめずに座標を最近接整数に丸める。
+静的なフォントでも、`[font]` に `overlap = true` を書けば、TrueType の輪郭のトポロジーを確かめない。
+TrueType の字形の最初の点には、どのフォントでも `OVERLAP_SIMPLE` を立てる。
+[ADR 0087](adr/0087-build-variable-fonts-and-profiles.md)
+
+可変フォントには、`fvar` と `STAT` を必ず、`avar` を `map` があるとき、`gvar` と `HVAR` をマスターがあるとき、`MVAR` をメトリクスに差があるときに書く。
+`gvar` は、差がすべて 0 の組を除き、すべての点の差を書く。
+二つ以上の軸を動かすマスターの差は、その点に効くほかのマスターの差の和を引いた残りである。
+`[[kerning]]` の `value` は、`{ default = -60, black = -90 }` のように `default` とマスターの名前ごとの値で書け、書かないマスターの差は 0 とする。
+カーニングの差は `GDEF` の `ItemVariationStore` に書き、`GPOS` から `VariationIndex` で指す。
+軸、名前付きの組み合わせ、軸の値の名前は、`name` の 256 以上の番号に書く。
+[ADR 0087](adr/0087-build-variable-fonts-and-profiles.md)
+
+`[[profile]]` は、一つのマニフェストから取り出すフォントの形を決め、`--profile NAME` か、ライブラリの `Manifest::profile(name)` で選ぶ。
+`--profile` を省くと、`[font]` のとおりに、すべての機能を持つフォントを作る。
+[ADR 0087](adr/0087-build-variable-fonts-and-profiles.md)
+
+| キー | 省いたとき | 意味 |
+| --- | --- | --- |
+| `name` | 必須 | マスターの `name` と同じ文字の規則の名前 |
+| `family`、`outline` | `[font]` の値 | 書体の名前と輪郭の形式 |
+| `style` | `Regular` | 名前 ID 2、4、6 と、`fsSelection` と `macStyle` の太字と斜体のビットに使う |
+| `weight` | `location` の `wght`、無ければ 400 | `usWeightClass`。1 から 1000 |
+| `width` | 5 | `usWidthClass`。1 から 9 |
+| `location` | 無し | 軸を値に固定する |
+| `static` | `false` | `true` なら、残りの軸も既定の値に固定する |
+| `features`、`drop_features` | 無し | 残す機能か、外す機能のタグ。同時には書けず、マニフェストに無い機能は誤りにする |
+| `drop_tables` | 無し | 外す表。`GDEF`、`BASE`、`JSTF`、`MATH`、`STAT` |
+
+固定した軸では、丸めた差に軸の係数を掛けて既定の値に足し、和を最近接整数に丸める。
+軸が残れば、残る軸の既定の点と各マスターの点で丸め、その間の差を書く。
+固定した値に合わない `[[instance]]` と、固定した軸の `[[axis_value]]` は書かない。
+すべての軸を固定すると、可変の表を持たない静的なフォントになる。`outline = "cff"` のプロファイルは、すべての軸を固定しなければならない。
+可変のカーニングが残るときに `GDEF` を外すと、`invalid_manifest` の誤りにする。
+[ADR 0087](adr/0087-build-variable-fonts-and-profiles.md)
+
+機能を外したプロファイルは、残した機能の lookup だけを書き、`cmap` と残した置換から届かない字形を外す。
+`aalt` は `[[alternate]]` から作るが、一つの機能として残すか外すかを選べ、残せば、外した機能の字形も候補に持つ。
+残した機能の規則がどれも届かない字形を要るときは、その機能の規則と字形を残す。
+語の字形の集合 `W` は、機能を外す前の `[[alternate]]` から決めるので、語の合字の当たる場所は変わらない。
+`build.json` の `manifest` は絞った後のマニフェストで、`profile` に選んだプロファイルを記録する。
+[ADR 0087](adr/0087-build-variable-fonts-and-profiles.md)
+
+公開の前に、出力を読み直して字形の数、cmap、異体字シーケンス、送り幅、GSUB の合字と異体字の lookup、語の合字ごとの型 6 の lookup の三つの部分表と呼ばれる型 4 の lookup の合字、`GPOS` の組の集合がマニフェストと合うかを確かめ、`sofel_validate::validate` で検証する。
 合わないか、指摘が一つでもあれば、公開せずに `invalid_output` の誤りにする。
 書き出しは、一時ディレクトリに作ってから `renameat` の `NOREPLACE` で公開する。
 誤りのコードは次のとおりで、どの誤りでも出力先に何も作らない。
 
 | コード | 起きるとき |
 | --- | --- |
-| `invalid_manifest` | TOML として読めない、知らないキーがある、値が範囲の外にある、必須のキーが無い、字形の名前か層の字形の名前が規則に合わない、`.notdef` が `codepoint` を持つ、`selector` が異体字セレクタの範囲の外にある、`[[alternate]]` の `feature` が表に無い、`glyph` と `alternate` が同じ字形を指す、`boundary` が表に無い値、`word_separators` の要素が範囲の外か重なる、語の合字の `components` に `W` に無い字形がある、`[[kerning]]` の `left` か `right` が `.notdef`、`value` が 0 か整数でない、「レイアウトの表と数式の表」の決まりに合わない |
+| `invalid_manifest` | TOML として読めない、知らないキーがある、値が範囲の外にある、必須のキーが無い、字形の名前か層の字形の名前が規則に合わない、`.notdef` が `codepoint` を持つ、`selector` が異体字セレクタの範囲の外にある、`[[alternate]]` の `feature` が表に無い、`glyph` と `alternate` が同じ字形を指す、`boundary` が表に無い値、`word_separators` の要素が範囲の外か重なる、語の合字の `components` に `W` に無い字形がある、`[[kerning]]` の `left` か `right` が `.notdef`、`value` が 0 か整数でない、「レイアウトの表と数式の表」の決まりに合わない、軸、マスター、プロファイルの値が決まりに合わない |
 | `duplicate_glyph_name` | 字形の名前が重なる (層の字形の名前を含む) |
 | `duplicate_codepoint` | 二つの字形が同じ符号位置を持つ |
 | `unknown_glyph` | 合字、異体字、カーニング、接続形、レイアウトの表と数式の表の指定が無い字形の名前を指す |
@@ -1018,6 +1083,7 @@ lookup の無い機能は、`size` なら GPOS に、ほかは GSUB に書く。
 | `svg_unreadable` | SVG のファイルか XML を読めない。`viewBox` が無いか、幅か高さが正でない |
 | `svg_unsupported` | 範囲の外の要素や属性の値がある、勾配の写像が特異である、符号つき面積の和が 0 の図形がある |
 | `coordinate_out_of_range` | 換算した値が範囲に収まらない |
+| `incompatible_masters` | 軸を持つマニフェストの字形に三次の曲線か弧があるか、輪郭がマスターの間で対応しない |
 | `curve_too_complex` | TrueType の三次曲線を 16 段で分割しても近似の誤差が上限を超える |
 | `outline_topology_changed` | TrueType への変換で輪郭のつぶれ、向き、包含関係、交差順の変化を検出した |
 | `outline_topology_unverified` | TrueType の輪郭のトポロジーを丸め前後で確認できない |
@@ -1275,7 +1341,7 @@ WASI、フェイスや `cmap` を読めない場合、または `compose` が使
 終了コードは、`0` が成功、`1` が操作を完了できなかった、`2` が使い方の誤り、`3` が検証を終えて `error` の指摘があった、を表す。
 終了コード `3` のときは、`--json` を付けても標準エラー出力に何も書かない。
 
-`shape` は、`--text` の文字列を既定のインスタンスで、フォントのユニットでシェーピングする。
+`shape` は、`--text` の文字列を、`--variations` の軸の値か既定のインスタンスで、フォントのユニットでシェーピングする。
 各グリフについて、グリフ ID、クラスター (文字の番号)、送り、ずれ、配置位置、グリフの範囲を返す。
 配置位置は、前にあるグリフの送りの和にずれを足した値である。
 グリフの範囲 `extents` は sofel の `Outlines::glyph_extents` が返した値であり、値が返らないときに限り `null` になる。
@@ -1289,6 +1355,14 @@ ktav はタグの中身の文字を確かめないので、`!!!` のようにど
 CLI の `--features` は、`-liga` のように `-` で始まる値も値として受けつける。
 [ADR 0037](adr/0037-settle-font-probe-details.md)
 
+`shape` と、`sofel` のバックエンドの `render` は、`--variations wght=700,wdth=75` で可変フォントの軸の値を受ける。
+一覧は、機能の一覧と同じく `,` と空白で区切る。
+読めない項目と有限の数でない値はフォントを読む前に、フォントに無い軸のタグは読んだ後に、`invalid_shape_option` で止める。
+軸の範囲の外の値は範囲の端に丸め、書かない軸は既定の値にする。
+`render` では、`--text`、`--glyph`、`--char` のどれとも組み合わせられる。
+ライブラリでは、`Variations::parse` で読んだ値を `shape_at` と `render_at` に渡す。
+[ADR 0087](adr/0087-build-variable-fonts-and-profiles.md)
+
 `render` の既定値は `--backend sofel` である。
 このバックエンドでは、`--ppem` の大きさで、`--text`、`--glyph`、`--char` のどれか一つを `--output` の PNG に描く。
 `--color` を付けないとアウトラインをグレースケールで描き、インクを黒、地を白にする。
@@ -1299,7 +1373,7 @@ PNG は同じディレクトリの一時ファイルに書いてから名前を�
 
 `--backend core-text` は、macOS に付属する Apple Color Emoji のフェイス 0 に対して、空でない `--text` をカラーの PNG に描く。
 `--ppem` はポイントサイズで、1 ポイントを 1 ピクセルとして扱う。
-シェーピングのオプションと既定以外のパレット指定はエラーになる。
+シェーピングのオプション、`--variations`、既定以外のパレット指定はエラーになる。
 入力を一行としてシェーピングした結果にフォールバックしたランや `.notdef` が含まれれば、出力先を作る前にエラーを返す。
 [ADR 0057](adr/0057-preview-apple-color-emoji-on-macos.md) を参照。
 
