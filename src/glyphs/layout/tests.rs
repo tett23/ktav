@@ -1064,7 +1064,7 @@ fn adr0086_i5_errors_leave_no_output() {
         format!("{}\n[gdef]\nmark_classes = {{ m = [\"grave\"] }}\nmark_sets = {{ m = [\"grave\"] }}", lookup("kind = \"single\"\nmap = { a = \"b\" }\nmark_class = \"m\"\nmark_set = \"m\"")),
         "[groups]\none = [\"@two\"]\ntwo = [\"a\", \"@one\"]".to_owned(),
         "[groups]\nthree = [\"a\", \"b\", \"c\"]\ntwo = [\"d\", \"f\"]\n[[lookup]]\nname = \"rules\"\nkind = \"single\"\nmap = { \"@three\" = \"@two\" }".to_owned(),
-        feature("tag = \"abc\"\nlookups = [\"small\"]"),
+        feature("tag = \"abcde\"\nlookups = [\"small\"]"),
         feature("tag = \"smcp\"\nlookups = [\"small\"]\nlabel = \"x\""),
         feature("tag = \"ss21\"\nlookups = [\"small\"]\nlabel = \"x\""),
         feature("tag = \"size\""),
@@ -1140,5 +1140,18 @@ fn adr0086_i2_a_table_with_other_values_does_not_pass_the_readback() {
         let other = resolved(&body.replace(from, to));
         let error = other.check(&bytes, &other.strings).unwrap_err();
         assert_eq!(error.code, "invalid_output", "{to}");
+    }
+}
+
+#[test]
+fn adr0086_i3_a_short_tag_is_padded_with_spaces() {
+    let body = |tag: &str, language: &str| {
+        format!(
+            "{SMALL}[[feature]]\ntag = \"{tag}\"\nlookups = [\"small\"]\nlanguages = [\"{language}\"]\n"
+        )
+    };
+    assert!(font(&body("ab", "TRK")) == font(&body("ab  ", "TRK ")));
+    for tag in ["", "abcde", "\u{e9}"] {
+        assert_eq!(error(&body(tag, "TRK")), "invalid_manifest", "{tag:?}");
     }
 }

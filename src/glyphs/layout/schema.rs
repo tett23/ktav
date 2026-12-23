@@ -8,9 +8,22 @@ use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// A tag of four printable ASCII characters.
+/// A tag of four printable ASCII characters. A manifest may leave out the
+/// spaces at its end.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Tag(pub [u8; 4]);
+
+impl Tag {
+    fn parse(text: &str) -> Option<Tag> {
+        let bytes = text.as_bytes();
+        let printable = bytes.iter().all(|byte| (0x20..=0x7E).contains(byte));
+        ((1..=4).contains(&bytes.len()) && printable).then(|| {
+            let mut tag = [b' '; 4];
+            tag[..bytes.len()].copy_from_slice(bytes);
+            Tag(tag)
+        })
+    }
+}
 
 impl std::fmt::Debug for Tag {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -32,15 +45,11 @@ impl<'de> Deserialize<'de> for Tag {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
-        <[u8; 4]>::try_from(text.as_bytes())
-            .ok()
-            .filter(|tag| tag.iter().all(|byte| (0x20..=0x7E).contains(byte)))
-            .map(Tag)
-            .ok_or_else(|| {
-                serde::de::Error::custom(format!(
-                    "use a tag of 4 printable ASCII characters, not {text:?}"
-                ))
-            })
+        Tag::parse(&text).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "use a tag of 1 to 4 printable ASCII characters, not {text:?}"
+            ))
+        })
     }
 }
 
