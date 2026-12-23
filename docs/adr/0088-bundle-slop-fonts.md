@@ -1,6 +1,6 @@
 # ADR 0088: Slop フォントの元データとビルド済みのフォントを同梱する
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
