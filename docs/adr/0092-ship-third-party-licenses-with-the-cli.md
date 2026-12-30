@@ -1,6 +1,6 @@
 # ADR 0092: 配布アーカイブに、組み込んだ第三者のライセンス文書を入れる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
