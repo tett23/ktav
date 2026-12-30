@@ -1,0 +1,127 @@
+#!/bin/sh
+# Writes the license documents of everything the release binaries link
+# (ADR 0092). Usage: bin/third-party-licenses OUT
+#
+# One directory serves every release target. A linked crate, a git
+# repository, the Rust standard library or a directory of licenses/ without
+# a document is an error, and so is an OUT that already exists.
+set -eu
+
+targets='x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc wasm32-wasip1'
+tab=$(printf '\t')
+
+fail() {
+  printf 'third-party-licenses: %s\n' "$*" >&2
+  exit 1
+}
+
+[ "$#" -eq 1 ] || fail 'usage: bin/third-party-licenses OUT'
+out=$1
+if [ -e "$out" ] || [ -L "$out" ]; then fail "$out already exists"; fi
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# The documents under a directory, down to a depth. A Rust source such as
+# license.rs is not a document.
+documents() {
+  find "$1" -maxdepth "$2" -name .git -prune -o -type f \( \
+    -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'COPYING*' -o \
+    -iname 'NOTICE*' -o -iname 'COPYRIGHT*' -o -iname 'UNLICENSE*' -o \
+    -iname 'THIRD_PARTY_*' \) ! -iname '*.rs' -print
+}
+
+# copy_documents FROM DEPTH TO: keeps the paths below FROM.
+copy_documents() {
+  documents "$1" "$2" > "$work/documents"
+  while IFS= read -r file; do
+    path=${file#"$1"/}
+    mkdir -p "$3/$(dirname "$path")"
+    cp "$file" "$3/$path"
+  done < "$work/documents"
+}
+
+# What each target links: no procedural macros, no build dependencies.
+for target in $targets; do
+  cargo tree --locked -e normal,no-proc-macro --prefix none \
+    --target "$target" --format '{p}' > "$work/tree"
+  sed 's/ (\*)$//' "$work/tree" >> "$work/trees"
+done
+awk '$1 != "ktav-fonts" && NF { sub(/^v/, "", $2); print $1 "\t" $2 }' \
+  "$work/trees" | sort -u > "$work/linked"
+[ -s "$work/linked" ] || fail 'cargo tree lists no crates'
+
+cargo metadata --locked --format-version 1 > "$work/metadata"
+jq -r '.packages[]
+  | [.name, .version, (.license // "-"), (.source // "-"), .manifest_path]
+  | @tsv' "$work/metadata" > "$work/packages"
+
+mkdir -p "$out"
+: > "$work/manifest"
+while IFS=$tab read -r name version; do
+  awk -F '\t' -v name="$name" -v version="$version" \
+    '$1 == name && $2 == version' "$work/packages" > "$work/package"
+  [ "$(wc -l < "$work/package")" -eq 1 ] ||
+    fail "cargo metadata does not have exactly one $name $version"
+  IFS=$tab read -r _ _ license source manifest < "$work/package"
+  directory=$(dirname "$manifest")
+  copy_documents "$directory" 9 "$out/$name-$version"
+  case $source in
+    git+*)
+      # A repository keeps the documents of its crates at the root.
+      repository=${source%%[?#]*}
+      repository=$(basename "$repository" .git)
+      top=$(git -C "$directory" rev-parse --show-toplevel)
+      copy_documents "$top" 1 "$out/$repository"
+      [ -d "$out/$repository" ] ||
+        fail "no license document at the root of $source ($name $version)"
+      ;;
+    *)
+      [ -d "$out/$name-$version" ] ||
+        fail "no license document in $name $version"
+      ;;
+  esac
+  printf '%s\t%s\t%s\t%s\n' "$name" "$version" "$license" "$source" >> "$work/manifest"
+done < "$work/linked"
+
+# The Rust standard library.
+library=$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html
+[ -f "$library" ] || fail "no license document of the Rust standard library: $library"
+mkdir "$out/rust"
+cp "$library" "$out/rust/"
+printf 'rust\t%s\t%s\t%s\n' "$(rustc --version | cut -d ' ' -f 2)" \
+  'MIT OR Apache-2.0' 'https://github.com/rust-lang/rust' >> "$work/manifest"
+
+# What no crate carries: ported code and wasi-libc.
+for directory in "$root"/licenses/*/; do
+  directory=${directory%/}
+  name=$(basename "$directory")
+  [ -f "$directory/SOURCE" ] || fail "no licenses/$name/SOURCE"
+  copy_documents "$directory" 9 "$out/$name"
+  [ -d "$out/$name" ] || fail "no license document in licenses/$name"
+  cp "$directory/SOURCE" "$out/$name/"
+  awk -F '\t' -v name="$name" '{ value[$1] = $2 }
+    END {
+      if (value["commit"] == "" || value["license"] == "" || value["repository"] == "") exit 1
+      printf "%s\t%s\t%s\t%s\n", name, value["commit"], value["license"], value["repository"]
+    }' "$directory/SOURCE" >> "$work/manifest" ||
+    fail "licenses/$name/SOURCE needs repository, commit and license"
+done
+
+LC_ALL=C sort "$work/manifest" > "$out/MANIFEST.tsv"
+cat > "$out/README" <<'EOF'
+The license documents of the third-party code in the ktav release binaries.
+
+The same directory is in the archive of every platform, so it also has the
+documents of code that only another platform uses.
+
+MANIFEST.tsv has one line for each component: its name, version or commit,
+license and source, separated by tabs. The documents of a crate are in
+<name>-<version>/, those of the crates of a git repository in the directory
+of the repository (sofel/), and those of the Rust standard library in rust/.
+fonttools/ is for the cu2qu algorithm, which ktav has ported to Rust, and
+wasi-libc/ is for the C library in ktav.wasm.
+
+Portions of this software are copyright (c) The FreeType Project
+(https://freetype.org). All rights reserved. See sofel/THIRD_PARTY_NOTICES.md.
+EOF
