@@ -8,28 +8,48 @@ use crate::Result;
 /// A point of a quadratic outline: x, y and whether it is on the curve.
 pub(crate) type Point = (f64, f64, bool);
 
+/// A `glyf` table and its `loca`, from which single glyphs are read.
+pub(crate) struct Table<'a> {
+    long: bool,
+    loca: &'a [u8],
+    glyf: &'a [u8],
+}
+
+impl<'a> Table<'a> {
+    pub(crate) fn new(head: &[u8], loca: &'a [u8], glyf: &'a [u8]) -> Result<Self> {
+        Ok(Self {
+            long: word(head, 50)? != 0,
+            loca,
+            glyf,
+        })
+    }
+
+    /// The description of one glyph.
+    pub(crate) fn glyph(&self, id: u16) -> Result<&'a [u8]> {
+        let offset = |index: usize| -> Result<usize> {
+            if self.long {
+                long_at(self.loca, index * 4).map(|value| value as usize)
+            } else {
+                word(self.loca, index * 2).map(|value| usize::from(value) * 2)
+            }
+        };
+        let index = usize::from(id);
+        let (start, end) = (offset(index)?, offset(index + 1)?);
+        self.glyf
+            .get(start..end)
+            .ok_or_else(|| unsupported_source(format!("glyf glyph {index} is out of bounds.")))
+    }
+}
+
 /// The glyph descriptions of a `glyf` table, by glyph id.
 pub(crate) fn read<'a>(
     head: &[u8],
-    loca: &[u8],
+    loca: &'a [u8],
     glyf: &'a [u8],
     count: u16,
 ) -> Result<Vec<&'a [u8]>> {
-    let long = word(head, 50)? != 0;
-    let offset = |index: usize| -> Result<usize> {
-        if long {
-            long_at(loca, index * 4).map(|value| value as usize)
-        } else {
-            word(loca, index * 2).map(|value| usize::from(value) * 2)
-        }
-    };
-    (0..usize::from(count))
-        .map(|index| {
-            let (start, end) = (offset(index)?, offset(index + 1)?);
-            glyf.get(start..end)
-                .ok_or_else(|| unsupported_source(format!("glyf glyph {index} is out of bounds.")))
-        })
-        .collect()
+    let table = Table::new(head, loca, glyf)?;
+    (0..count).map(|id| table.glyph(id)).collect()
 }
 
 /// `loca` and `glyf` of glyph descriptions, with the short format when its

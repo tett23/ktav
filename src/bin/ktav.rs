@@ -1,6 +1,7 @@
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use ktav_fonts::catalog;
 use ktav_fonts::compose::{ComposeMode, CompositeKind, Recipe};
+use ktav_fonts::glyphs::batch::parse_glyphs;
 use ktav_fonts::permissions::{self, Permission, PermissionUse, ProjectFont};
 use ktav_fonts::{
     CopyResult, EmbeddedText, Error, FontInfo, FontPurpose, FontSearchEntry, FontSelection,
@@ -238,6 +239,12 @@ enum FontBatchCommand {
     Inspect {
         #[arg(value_name = "FONT_ID")]
         font: String,
+        /// Axis values such as wght=700,wdth=75.
+        #[arg(long, value_name = "LIST")]
+        variations: Option<String>,
+        /// Read only these glyph IDs and their components, such as 34,3977.
+        #[arg(long, value_name = "LIST")]
+        glyphs: Option<String>,
     },
     /// Apply a versioned batch to a managed font edition.
     Apply {
@@ -1037,11 +1044,28 @@ fn execute_font(
                 format!("Edited {}", edit.font.display())
             })?;
         }
-        FontCommand::Batch(FontBatchCommand::Inspect { font }) => {
-            let view = open_library()?.inspect_font_for_batch(&font)?;
-            emit(json, &view, |view| {
-                format!("Read {} glyphs from face {}.", view.glyphs.len(), view.face)
-            })?;
+        FontCommand::Batch(FontBatchCommand::Inspect {
+            font,
+            variations,
+            glyphs,
+        }) => {
+            let axes = probe::Variations::axis_values(&variations.unwrap_or_default())?;
+            let glyphs = glyphs.as_deref().map(parse_glyphs).transpose()?;
+            let library = open_library()?;
+            let display =
+                |count: usize, face: u32| format!("Read {count} glyphs from face {face}.");
+            match glyphs {
+                Some(glyphs) => emit(
+                    json,
+                    &library.inspect_glyphs_for_batch(&font, &glyphs, &axes)?,
+                    |view| display(view.glyphs.len(), view.face),
+                )?,
+                None => emit(
+                    json,
+                    &library.inspect_font_for_batch_at(&font, &axes)?,
+                    |view| display(view.glyphs.len(), view.face),
+                )?,
+            }
         }
         FontCommand::Batch(FontBatchCommand::Apply { font, edits, to }) => {
             let with_path = |mut error: Error| {

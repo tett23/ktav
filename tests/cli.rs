@@ -1971,6 +1971,71 @@ fn adr0061_i1_batch_inspect_matches_the_library() {
 
 #[test]
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn adr0091_i8_batch_inspect_reads_selected_glyphs() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let (library, id, _) = managed_batch_fixture(&state);
+    let axes = std::collections::BTreeMap::new();
+    let whole = json(&state, &["font", "batch", "inspect", &id]);
+    let part = json(
+        &state,
+        &["font", "batch", "inspect", &id, "--glyphs", "2,1,2"],
+    );
+    let expected = library
+        .inspect_glyphs_for_batch(&id, &[2, 1, 2], &axes)
+        .unwrap();
+    assert_eq!(part, serde_json::to_value(expected).unwrap());
+    let glyphs = part["glyphs"].as_array().unwrap();
+    assert!(glyphs.len() >= 2);
+    for glyph in glyphs {
+        assert_eq!(
+            *glyph,
+            whole["glyphs"][glyph["id"].as_u64().unwrap() as usize]
+        );
+    }
+    let mut keys: Vec<_> = part.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "axis_values",
+            "face",
+            "glyphs",
+            "metrics",
+            "sha256",
+            "units_per_em"
+        ]
+    );
+}
+
+#[test]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn adr0091_i6_i10_batch_inspect_rejects_lists_without_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let (_, id, _) = managed_batch_fixture(&state);
+    for (option, list, code) in [
+        ("--variations", "wght", "invalid_shape_option"),
+        ("--variations", "wght=abc", "invalid_shape_option"),
+        ("--variations", "wght=500", "invalid_axes"),
+        ("--variations", "wght=500,wght=500", "invalid_axes"),
+        ("--glyphs", "", "invalid_glyphs"),
+        ("--glyphs", "one", "invalid_glyphs"),
+        ("--glyphs", "65535", "invalid_glyphs"),
+    ] {
+        let output = run(
+            &state,
+            &["--json", "font", "batch", "inspect", &id, option, list],
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let error: ktav_fonts::Error = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error.code, code, "{option} {list}");
+    }
+}
+
+#[test]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn adr0061_i2_batch_apply_publishes_the_same_font_and_record_as_the_library() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");

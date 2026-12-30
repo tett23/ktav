@@ -15,6 +15,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
+    collections::BTreeMap,
     fs,
     ops::Range,
     path::{Path, PathBuf},
@@ -530,6 +531,28 @@ impl Library {
     pub fn inspect_font_for_batch(&self, id: &str) -> Result<crate::glyphs::batch::FontView> {
         let target = self.probe_target(id)?;
         crate::glyphs::batch::inspect(&target.bytes, target.face.unwrap_or(0))
+    }
+
+    /// Reads a font edition at `axes`; an axis that is left out has its
+    /// default value (ADR 0091).
+    pub fn inspect_font_for_batch_at(
+        &self,
+        id: &str,
+        axes: &BTreeMap<String, f64>,
+    ) -> Result<crate::glyphs::batch::FontView> {
+        let target = self.probe_target(id)?;
+        crate::glyphs::batch::inspect_at(&target.bytes, target.face.unwrap_or(0), axes)
+    }
+
+    /// Reads only `glyphs` and their components at `axes` (ADR 0091).
+    pub fn inspect_glyphs_for_batch(
+        &self,
+        id: &str,
+        glyphs: &[u16],
+        axes: &BTreeMap<String, f64>,
+    ) -> Result<crate::glyphs::batch::GlyphsView> {
+        let target = self.probe_target(id)?;
+        crate::glyphs::batch::inspect_glyphs(&target.bytes, target.face.unwrap_or(0), glyphs, axes)
     }
 
     /// Applies a batch to a managed font edition (ADR 0055).

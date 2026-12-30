@@ -1,13 +1,13 @@
 //! Static instantiation of variable fonts (`fvar` / `avar` / `gvar` / `HVAR` / `VVAR`).
 
 use crate::compose_ttf::sfnt;
-use crate::font_data::{Face, GlyphId};
+use crate::font_data::{Face, GlyphId, Metrics};
 use crate::glyphs::edit::{OutGlyph, glyf, tables};
 use crate::{Error, Result};
 use sofel_font::Font;
 use sofel_font::read::{GlyphId as SofelGlyphId, Tag};
 use sofel_font::var::gvar::{HbScratch, Point};
-use sofel_font::var::{Location, Variation};
+use sofel_font::var::{Instance, Location, Variation};
 use std::collections::BTreeMap;
 
 /// A statically instantiated variable font.
@@ -199,84 +199,83 @@ fn encode_composite(components: &[glyf::Component], bounds: [i16; 4]) -> Result<
     Ok(out)
 }
 
-/// Instantiates a variable font at `axes` (or its default coordinates when
-/// `axes` is `None` or empty) and returns a static SFNT font without
-/// `fvar` / `avar` / `gvar` / `HVAR` / `VVAR` / `MVAR` / `cvar`.
-///
-/// Returns `Ok(None)` when the font is already static and `axes` is empty.
-pub(crate) fn instantiate(
-    bytes: &[u8],
-    face_index: u32,
-    axes: Option<&BTreeMap<String, f64>>,
-) -> Result<Option<Instantiated>> {
-    let read = |error: crate::font_data::FontError| unsupported(error.to_string());
-    let face = Face::from_index(bytes, face_index).map_err(read)?;
-    let Some(ResolvedAxes {
-        variations,
-        default_axes,
-    }) = resolve_axes(&face, axes)?
-    else {
-        return Ok(None);
-    };
+/// The variation of single `glyf` glyphs, which `instantiate` and the batch
+/// views share (ADR 0091).
+pub(crate) struct GlyfInstance<'a, 'font, 'data, 'loc, 'source> {
+    instance: Instance<'font, 'data, 'loc, 'source>,
+    glyf: glyf::Table<'a>,
+    hmtx: Metrics<'a>,
+    vmtx: Option<Metrics<'a>>,
+    has_hvar: bool,
+    has_vvar: bool,
+    default_v_advance: u16,
+    scratch: HbScratch,
+    budget: i64,
+}
 
-    if face.has(b"CFF2") || !face.has(b"glyf") || !face.has(b"loca") {
-        return Err(unsupported(
-            "Variable font static instantiation requires glyf/loca outlines.",
-        ));
+/// A varied glyph before its components are placed.
+pub(crate) struct VariedGlyph {
+    pub(crate) parsed: glyf::Parsed,
+    /// The description of a simple glyph.
+    encoded: Vec<u8>,
+    advance: u16,
+    lsb: i16,
+    /// The vertical advance and the stored top side bearing.
+    vertical: Option<(u16, i16)>,
+    /// The x of the left phantom point and the y of the top one.
+    origin: (f32, f32),
+}
+
+impl<'a, 'font, 'data, 'loc, 'source> GlyfInstance<'a, 'font, 'data, 'loc, 'source> {
+    pub(crate) fn new(
+        face: &Face<'a>,
+        instance: Instance<'font, 'data, 'loc, 'source>,
+    ) -> Result<Self> {
+        let read = |error: crate::font_data::FontError| unsupported(error.to_string());
+        if face.has(b"CFF2") || !face.has(b"glyf") || !face.has(b"loca") {
+            return Err(unsupported(
+                "Variable font static instantiation requires glyf/loca outlines.",
+            ));
+        }
+        let table = |tag: &[u8; 4], name: &str| {
+            face.table_data(tag)
+                .ok_or_else(|| unsupported(format!("The font has no {name} table.")))
+        };
+        let head = table(b"head", "head")?;
+        let hhea = table(b"hhea", "hhea")?;
+        Ok(Self {
+            instance,
+            hmtx: face.hmtx().map_err(read)?,
+            vmtx: match (face.table_data(b"vhea"), face.table_data(b"vmtx")) {
+                (Some(_), Some(_)) => Some(face.vmtx().map_err(read)?),
+                _ => None,
+            },
+            glyf: glyf::Table::new(head, table(b"loca", "loca")?, table(b"glyf", "glyf")?)?,
+            has_hvar: face.has(b"HVAR"),
+            has_vvar: face.has(b"VVAR"),
+            default_v_advance: i16_at(hhea, 4)?.saturating_sub(i16_at(hhea, 6)?).max(0) as u16,
+            scratch: HbScratch::default(),
+            budget: i64::MAX / 4,
+        })
     }
 
-    let sf_font = Font::new(bytes, face_index)
-        .map_err(|error| unsupported(format!("Unable to open variable font: {error:?}")))?;
-    let location = Location::new(&sf_font, None, &variations);
-    let instance = sf_font.instance(&location);
-
-    let count = u16::try_from(face.num_glyphs().map_err(read)?)
-        .map_err(|_| unsupported("Too many glyphs."))?;
-    let head = face
-        .table_data(b"head")
-        .ok_or_else(|| unsupported("The font has no head table."))?;
-    let hhea = face
-        .table_data(b"hhea")
-        .ok_or_else(|| unsupported("The font has no hhea table."))?;
-    let hmtx = face.hmtx().map_err(read)?;
-    let vmtx = match (face.table_data(b"vhea"), face.table_data(b"vmtx")) {
-        (Some(_), Some(_)) => Some(face.vmtx().map_err(read)?),
-        _ => None,
-    };
-    let loca = face
-        .table_data(b"loca")
-        .ok_or_else(|| unsupported("The font has no loca table."))?;
-    let glyf_table = face
-        .table_data(b"glyf")
-        .ok_or_else(|| unsupported("The font has no glyf table."))?;
-    let raw_glyphs = glyf::read(head, loca, glyf_table, count)?;
-    let has_hvar = face.has(b"HVAR");
-    let has_vvar = face.has(b"VVAR");
-    let default_v_advance = i16_at(hhea, 4)?.saturating_sub(i16_at(hhea, 6)?).max(0) as u16;
-
-    let mut scratch = HbScratch::default();
-    let mut budget = i64::MAX / 4;
-    let mut parsed_glyphs = Vec::with_capacity(usize::from(count));
-    let mut glyf_bytes = Vec::with_capacity(usize::from(count));
-    let mut advances = Vec::with_capacity(usize::from(count));
-    let mut lsbs = Vec::with_capacity(usize::from(count));
-    let mut verticals = Vec::with_capacity(usize::from(count));
-
-    for (index, raw) in raw_glyphs.iter().enumerate() {
-        let gid = index as u16;
+    /// The outline and the metrics of one glyph at the location.
+    pub(crate) fn glyph(&mut self, gid: u16) -> Result<VariedGlyph> {
+        let raw = self.glyf.glyph(gid)?;
         let glyph_id = GlyphId::from(gid);
         let sofel_gid = SofelGlyphId(u32::from(gid));
-        let old_adv = hmtx.advance(glyph_id).unwrap_or(0);
-        let old_lsb = hmtx.side_bearing(glyph_id).unwrap_or(0);
-        let (old_v_adv, old_tsb) = vmtx
+        let old_adv = self.hmtx.advance(glyph_id).unwrap_or(0);
+        let old_lsb = self.hmtx.side_bearing(glyph_id).unwrap_or(0);
+        let (old_v_adv, old_tsb) = self
+            .vmtx
             .as_ref()
             .map(|m| {
                 (
-                    m.advance(glyph_id).unwrap_or(default_v_advance),
+                    m.advance(glyph_id).unwrap_or(self.default_v_advance),
                     m.side_bearing(glyph_id).unwrap_or(0),
                 )
             })
-            .unwrap_or((default_v_advance, 0));
+            .unwrap_or((self.default_v_advance, 0));
         let old_box = glyf::header_box(raw).unwrap_or([0; 4]);
         let pp_left = f32::from(old_box[0]) - f32::from(old_lsb);
         let pp_right = pp_left + f32::from(old_adv);
@@ -336,13 +335,14 @@ pub(crate) fn instantiate(
         };
         let point_count = points.len();
         points.extend_from_slice(&phantoms);
-        let _ = instance
+        let _ = self
+            .instance
             .apply_gvar_hb(
                 u32::from(gid),
                 &mut points,
-                &mut scratch,
+                &mut self.scratch,
                 phantom_only,
-                &mut budget,
+                &mut self.budget,
             )
             .map_err(|error| {
                 unsupported(format!("gvar evaluation failed for glyph {gid}: {error:?}"))
@@ -396,71 +396,117 @@ pub(crate) fn instantiate(
             }
         };
 
-        let h_adv = if has_hvar {
-            instance.advance(sofel_gid).min(u32::from(u16::MAX)) as u16
+        let h_adv = if self.has_hvar {
+            self.instance.advance(sofel_gid).min(u32::from(u16::MAX)) as u16
         } else {
             clamp_u16(out_phantoms[1].x - out_phantoms[0].x)
         };
-        let v_adv = if has_vvar {
-            instance.v_advance(sofel_gid).clamp(0, i32::from(u16::MAX)) as u16
+        let v_adv = if self.has_vvar {
+            self.instance
+                .v_advance(sofel_gid)
+                .clamp(0, i32::from(u16::MAX)) as u16
         } else {
             clamp_u16(out_phantoms[2].y - out_phantoms[3].y)
         };
 
-        parsed_glyphs.push((updated_parsed, out_phantoms[0].x, out_phantoms[2].y));
-        glyf_bytes.push(encoded);
-        advances.push(h_adv);
-        lsbs.push(old_lsb);
-        verticals.push((v_adv, old_tsb));
+        Ok(VariedGlyph {
+            parsed: updated_parsed,
+            encoded,
+            advance: h_adv,
+            lsb: old_lsb,
+            vertical: self.vmtx.as_ref().map(|_| (v_adv, old_tsb)),
+            origin: (out_phantoms[0].x, out_phantoms[2].y),
+        })
     }
+}
 
-    // Resolve composite glyph bounding boxes and encode composites now that all
-    // simple glyphs are instantiated.
-    let parsed_only: Vec<glyf::Parsed> = parsed_glyphs.iter().map(|(p, _, _)| p.clone()).collect();
-    let mut out_glyphs = Vec::with_capacity(usize::from(count));
-    for (index, (parsed, pp0_x, pp2_y)) in parsed_glyphs.iter().enumerate() {
-        let bounds = match parsed {
-            glyf::Parsed::Empty => None,
-            glyf::Parsed::Simple { .. } => glyf::header_box(&glyf_bytes[index]),
-            glyf::Parsed::Composite(components) => {
-                let lookup = |id: u16| {
-                    parsed_only
-                        .get(usize::from(id))
-                        .cloned()
-                        .ok_or_else(|| unsupported("Missing composite component glyph."))
-                };
-                let expanded = glyf::expanded(index as u16, &lookup, 0)?;
-                let b = glyf::bounds(&expanded).map(|[x0, y0, x1, y1]| {
-                    [
-                        clamp_i16(x0 as f32),
-                        clamp_i16(y0 as f32),
-                        clamp_i16(x1 as f32),
-                        clamp_i16(y1 as f32),
-                    ]
-                });
-                glyf_bytes[index] = encode_composite(components, b.unwrap_or([0; 4]))?;
-                b
-            }
-        };
-        let lsb = match bounds {
-            Some(b) => clamp_i16(f32::from(b[0]) - pp0_x),
-            None => lsbs[index],
-        };
-        let vertical = vmtx.as_ref().map(|_| {
-            let (v_adv, old_tsb) = verticals[index];
-            let tsb = match bounds {
-                Some(b) => clamp_i16(pp2_y - f32::from(b[3])),
-                None => old_tsb,
+/// The description and the metrics of a varied glyph, with the box of its
+/// placed components. `varied` gives the varied glyphs of the font.
+pub(crate) fn placed(
+    id: u16,
+    glyph: &VariedGlyph,
+    varied: &dyn Fn(u16) -> Option<glyf::Parsed>,
+) -> Result<(Vec<u8>, OutGlyph)> {
+    let (data, bounds) = match &glyph.parsed {
+        glyf::Parsed::Empty => (Vec::new(), None),
+        glyf::Parsed::Simple { .. } => (glyph.encoded.clone(), glyf::header_box(&glyph.encoded)),
+        glyf::Parsed::Composite(components) => {
+            let lookup = |id: u16| {
+                varied(id).ok_or_else(|| unsupported("Missing composite component glyph."))
             };
-            (v_adv, tsb)
-        });
-        out_glyphs.push(OutGlyph {
-            advance: advances[index],
-            lsb,
+            let expanded = glyf::expanded(id, &lookup, 0)?;
+            let bounds = glyf::bounds(&expanded).map(|b| b.map(|value| clamp_i16(value as f32)));
+            (
+                encode_composite(components, bounds.unwrap_or([0; 4]))?,
+                bounds,
+            )
+        }
+    };
+    let (left, top) = glyph.origin;
+    Ok((
+        data,
+        OutGlyph {
+            advance: glyph.advance,
+            lsb: bounds.map_or(glyph.lsb, |b| clamp_i16(f32::from(b[0]) - left)),
             bounds,
-            vertical,
-        });
-    }
+            vertical: glyph.vertical.map(|(advance, bearing)| {
+                (
+                    advance,
+                    bounds.map_or(bearing, |b| clamp_i16(top - f32::from(b[3]))),
+                )
+            }),
+        },
+    ))
+}
+
+/// Instantiates a variable font at `axes` (or its default coordinates when
+/// `axes` is `None` or empty) and returns a static SFNT font without
+/// `fvar` / `avar` / `gvar` / `HVAR` / `VVAR` / `MVAR` / `cvar`.
+///
+/// Returns `Ok(None)` when the font is already static and `axes` is empty.
+pub(crate) fn instantiate(
+    bytes: &[u8],
+    face_index: u32,
+    axes: Option<&BTreeMap<String, f64>>,
+) -> Result<Option<Instantiated>> {
+    let read = |error: crate::font_data::FontError| unsupported(error.to_string());
+    let face = Face::from_index(bytes, face_index).map_err(read)?;
+    let Some(ResolvedAxes {
+        variations,
+        default_axes,
+    }) = resolve_axes(&face, axes)?
+    else {
+        return Ok(None);
+    };
+
+    let sf_font = Font::new(bytes, face_index)
+        .map_err(|error| unsupported(format!("Unable to open variable font: {error:?}")))?;
+    let location = Location::new(&sf_font, None, &variations);
+    let instance = sf_font.instance(&location);
+
+    let mut reader = GlyfInstance::new(&face, instance)?;
+    let count = u16::try_from(face.num_glyphs().map_err(read)?)
+        .map_err(|_| unsupported("Too many glyphs."))?;
+    let table = |tag: &[u8; 4], name: &str| {
+        face.table_data(tag)
+            .ok_or_else(|| unsupported(format!("The font has no {name} table.")))
+    };
+    let (head, hhea) = (table(b"head", "head")?, table(b"hhea", "hhea")?);
+    let varied = (0..count)
+        .map(|id| reader.glyph(id))
+        .collect::<Result<Vec<_>>>()?;
+    let lookup = |id: u16| {
+        varied
+            .get(usize::from(id))
+            .map(|glyph| glyph.parsed.clone())
+    };
+    let (glyf_bytes, out_glyphs): (Vec<_>, Vec<_>) = varied
+        .iter()
+        .zip(0..)
+        .map(|(glyph, id)| placed(id, glyph, &lookup))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
 
     let union = out_glyphs
         .iter()
@@ -511,7 +557,7 @@ pub(crate) fn instantiate(
     out_tables.push((*b"loca", loca_out));
     out_tables.push((*b"glyf", glyf_out));
     if let Some(vhea) = face.table_data(b"vhea")
-        && vmtx.is_some()
+        && face.has(b"vmtx")
     {
         let (vmtx_out, vhea_out) = tables::vertical(vhea, &out_glyphs)?;
         out_tables.push((*b"vhea", vhea_out));

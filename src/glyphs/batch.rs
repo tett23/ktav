@@ -10,11 +10,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub use super::BaselineAxis;
 pub use crate::compose_layout::batch::{
     AxisRange, GlyphSet, PairCondition, PairView, PositionValue, SubstitutedFeature,
 };
 pub use edit::batch_view::{
-    Component, FontView, GlyphView, NameView, OutlineView, QuadraticPoint, inspect,
+    BaselineView, Component, FontView, GlyphView, GlyphsView, MetricsView, NameView, OutlineView,
+    QuadraticPoint, inspect, inspect_at, inspect_glyphs, parse_glyphs,
 };
 
 /// An ordered set of edits for one exact edition and face.
