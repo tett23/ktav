@@ -51,11 +51,23 @@ jobs:
             fi
           fi
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - name: Collect the third-party licenses
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          bin/third-party-licenses "$RUNNER_TEMP/THIRD_PARTY_LICENSES"
+          tar -czf third-party-licenses.tar.gz -C "$RUNNER_TEMP" THIRD_PARTY_LICENSES
       - name: Record version check time
         id: timing
         run: |
           elapsed=$(bin/ci-elapsed-seconds)
           printf 'elapsed_seconds=%s\n' "$elapsed" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: third-party-licenses
+          path: third-party-licenses.tar.gz
+          if-no-files-found: error
 
   build:
     name: Build and test ${{ matrix.target }}
@@ -194,6 +206,10 @@ jobs:
           test -s out/build.json
           "$wasmtime" run --dir . "$wasm" --json font inspect --file out/font.otf |
             jq -e '.faces[0].family == "WASI Smoke" and .faces[0].character_count == 1'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-licenses
+          path: ${{ runner.temp }}
       - name: Package and checksum the CLI
         shell: bash
         run: |
@@ -214,9 +230,10 @@ jobs:
           trap 'rm -rf "$stage"' EXIT
           install -m 755 "$binary" "$stage/$cli"
           cp LICENSE README.md "$stage/"
+          tar -xzf "$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || printf '%s' "$RUNNER_TEMP")/third-party-licenses.tar.gz" -C "$stage"
           mkdir dist
           archive="ktav-$RELEASE_TAG-$RUST_TARGET.tar.gz"
-          tar -czf "dist/$archive" -C "$stage" "$cli" LICENSE README.md
+          tar -czf "dist/$archive" -C "$stage" "$cli" LICENSE README.md THIRD_PARTY_LICENSES
           cd dist
           if command -v shasum >/dev/null 2>&1; then
             digest=$(shasum -a 256 "$archive")
@@ -319,6 +336,16 @@ jobs:
             digest=$(sha256sum -- "$archive")
             printf '%s  %s\n' "${digest%% *}" "$archive" |
               cmp - "$archive.sha256"
+            # One MANIFEST.tsv for every archive (ADR 0092 I4).
+            contents=$(mktemp -d)
+            tar -xzf "$archive" -C "$contents"
+            licenses="$contents/THIRD_PARTY_LICENSES"
+            test -s "$licenses/MANIFEST.tsv"
+            if [[ -n "${first_licenses:-}" ]]; then
+              diff -r "$first_licenses" "$licenses"
+            else
+              first_licenses=$licenses
+            fi
             assets+=("$archive" "$archive.sha256")
           done
           printf '%s\n' "${assets[@]}" > "$RUNNER_TEMP/ktav-verified-assets"

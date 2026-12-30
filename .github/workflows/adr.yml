@@ -159,6 +159,10 @@ jobs:
               *) printf '%s\n' "$output" >&2; exit 1 ;;
             esac
           done
+      - name: Collect the third-party licenses
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: bin/third-party-licenses "$RUNNER_TEMP/THIRD_PARTY_LICENSES"
       - name: Run Clippy
         run: cargo +stable clippy --workspace --locked --all-targets -- -D warnings
       - name: Run Rust tests
@@ -193,8 +197,9 @@ jobs:
           ref: 369d62ff112cc6bbc49513e22cd4bafa60c0a907
           path: .dotfiles
           persist-credentials: false
-      - name: Test budget checks and issue reporting
+      - name: Test budget checks, issue reporting and license collection
         run: |
+          sh tests/third-party-licenses.sh
           sh tests/release-ci-budget.sh
           sh tests/budget-issues.sh
           sh tests/test-skip-budget.sh

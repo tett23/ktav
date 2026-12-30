@@ -1,5 +1,9 @@
 //! Cubic curves as quadratic splines (ADR 0047, 輪郭の形): a port of the
-//! steps of fontTools `cu2qu` (MIT, Lib/fontTools/cu2qu/cu2qu.py).
+//! steps of fontTools `cu2qu` (Lib/fontTools/cu2qu/cu2qu.py), rewritten in
+//! Rust.
+//!
+//! Copyright 2015 Google Inc. All Rights Reserved. Licensed under the Apache
+//! License, Version 2.0: see `licenses/fonttools/` (ADR 0092).
 //!
 //! The curve is split into n equal parts by its parameter, each part gets
 //! one quadratic control point, and the on-curve points between the parts

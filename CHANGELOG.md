@@ -9,6 +9,7 @@ This file starts after v1.0.0-rc9. Earlier changes are in [GitHub Releases](http
 - You can record a project permission for a font whose license terms ktav cannot judge, and for embedding Apache-2.0 and MIT fonts in PDF. `ktav license check --project` lists the terms with a digest. Read them, then pass the digest to `ktav license permission add --reviewed-terms`. [Decision](docs/adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md)
 - ktav recognizes the short OFL 1.1 notice used by many Google Fonts and the short Apache 2.0 notice in a font's name table. [Decision](docs/adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md)
 - `ktav license check --project` lists other documents in the font's folder in `nearby_documents`. [Decision](docs/adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md)
+- The release archives have `THIRD_PARTY_LICENSES/`, the license documents of the third-party code in the binary. [Decision](docs/adr/0092-ship-third-party-licenses-with-the-cli.md)
 
 ### Changed
 
