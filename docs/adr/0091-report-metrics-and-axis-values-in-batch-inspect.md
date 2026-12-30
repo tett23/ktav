@@ -1,6 +1,6 @@
 # ADR 0091: font batch inspect で基準の値と可変軸の輪郭を返す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
