@@ -34,6 +34,7 @@ pub mod sha256;
 mod system;
 pub mod tar;
 pub mod tempfile;
+mod terms;
 mod var_instance;
 pub mod zip;
 

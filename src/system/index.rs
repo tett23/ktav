@@ -122,6 +122,7 @@ impl From<&License> for EmbeddedLicense {
             multiple_faces: license.multiple_faces,
             internal_conflict: false,
             invalid_spdx: false,
+            known_conflict: false,
         }
     }
 }

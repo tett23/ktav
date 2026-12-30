@@ -3,6 +3,7 @@ use crate::{
     Error, FontPurpose, Result,
     license::{Format, Use},
     sha256,
+    sha256::{Sha256, hex},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -87,6 +88,11 @@ pub struct Permission {
     pub purpose: PermissionUse,
     pub basis: String,
     pub documents: Vec<PermissionDocument>,
+    /// The digest of the terms that the user read before adding this permission.
+    /// Not part of the ID, so that older versions of ktav can still read the file
+    /// (ADR 0090).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_terms: Option<String>,
 }
 
 impl Permission {
@@ -103,6 +109,9 @@ impl Permission {
         self.font.validate()?;
         if self.basis.trim().is_empty() || self.id != self.id()? {
             return Err(invalid_store("Invalid font permission identity or basis."));
+        }
+        if let Some(digest) = &self.reviewed_terms {
+            validate_digest(digest)?;
         }
         let mut paths = BTreeSet::new();
         for document in &self.documents {
@@ -176,6 +185,7 @@ pub(crate) fn add(
     purpose: PermissionUse,
     basis: &str,
     documents: &[PathBuf],
+    reviewed_terms: Option<String>,
 ) -> Result<Permission> {
     let basis = basis.trim();
     if basis.is_empty() {
@@ -201,6 +211,7 @@ pub(crate) fn add(
         purpose,
         basis: basis.to_owned(),
         documents,
+        reviewed_terms,
     };
     record.id = record.id()?;
     update(root, |store| {
@@ -279,30 +290,62 @@ pub(crate) fn project_bytes(root: &Path, relative: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// A visible file in a workspace folder. `file` is `None` when the entry is not a
+/// regular file inside the workspace or cannot be opened.
+pub(crate) struct DirectoryFile {
+    pub path: PathBuf,
+    pub file: Option<File>,
+}
+
+/// Opens the files in a workspace folder whose names `keep` selects, without following
+/// symbolic links or entering subfolders. The result is sorted by path.
 pub(crate) fn project_dir_files(
     root: &Path,
     relative_dir: &Path,
     keep: impl Fn(&str) -> bool,
-    max_bytes: usize,
-) -> Result<Vec<(PathBuf, String)>> {
+) -> Result<Vec<DirectoryFile>> {
     if !relative_dir.as_os_str().is_empty() {
         validate_relative(relative_dir)?;
     }
-    store::project_dir_files(root, relative_dir, keep, max_bytes)
+    let mut found = store::project_dir_files(root, relative_dir, |name| {
+        !name.starts_with('.') && keep(name)
+    })?;
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(found)
 }
 
-fn read_utf8_capped(file: File, max_bytes: usize) -> Option<String> {
-    if !file.metadata().ok()?.is_file() {
-        return None;
+/// Joins a file name to a verified folder with `/` on every platform.
+fn directory_file(folder: &Path, name: &str, file: Option<File>) -> DirectoryFile {
+    let mut parts: Vec<&str> = folder.iter().filter_map(|part| part.to_str()).collect();
+    parts.push(name);
+    DirectoryFile {
+        path: PathBuf::from(parts.join("/")),
+        file: file.filter(|file| file.metadata().is_ok_and(|data| data.is_file())),
     }
+}
+
+/// The SHA-256 of a license document and, when it is UTF-8 of at most
+/// `MAX_LICENSE_DOCUMENT_BYTES`, its text.
+pub(crate) fn read_license_document(mut file: File) -> io::Result<(String, Option<String>)> {
     let mut bytes = Vec::new();
-    file.take(max_bytes as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > max_bytes {
-        return None;
+    (&mut file)
+        .take(MAX_LICENSE_DOCUMENT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let mut digest = Sha256::new();
+    digest.update(&bytes);
+    let mut buffer = [0; 65_536];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => digest.update(&buffer[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
     }
-    String::from_utf8(bytes).ok()
+    let text = (bytes.len() <= MAX_LICENSE_DOCUMENT_BYTES)
+        .then(|| String::from_utf8(bytes).ok())
+        .flatten();
+    Ok((hex(digest.finalize()), text))
 }
 
 pub(crate) fn font_permissions(root: &Path) -> Result<Vec<Permission>> {
@@ -392,15 +435,15 @@ fn update<T>(root: &Path, edit: impl FnOnce(&mut Store) -> Result<T>) -> Result<
 #[cfg(unix)]
 mod store {
     use super::{
-        Error, Permission, Result, STORE_DIR, STORE_FILE, Store, invalid_store, parse_store,
-        validate_relative,
+        DirectoryFile, Error, Permission, Result, STORE_DIR, STORE_FILE, Store, directory_file,
+        invalid_store, parse_store, validate_relative,
     };
     use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, renameat, unlinkat};
     use rustix::io::Errno;
     use std::{
         fs::File,
         io::{self, Write},
-        path::{Path, PathBuf},
+        path::Path,
         sync::atomic::{AtomicU64, Ordering},
     };
 
@@ -459,8 +502,7 @@ mod store {
         root: &Path,
         relative_dir: &Path,
         keep: impl Fn(&str) -> bool,
-        max_bytes: usize,
-    ) -> Result<Vec<(PathBuf, String)>> {
+    ) -> Result<Vec<DirectoryFile>> {
         let dir_path = if relative_dir.as_os_str().is_empty() {
             root.to_path_buf()
         } else {
@@ -490,41 +532,21 @@ mod store {
         let mut found = Vec::new();
         for entry in entries.flatten() {
             let file_name = entry.file_name();
-            let Some(name) = file_name.to_str() else {
-                continue;
-            };
-            if !keep(name) {
-                continue;
-            }
-            let Ok(fd) = openat(&directory, name, REGULAR, Mode::empty()) else {
-                continue;
-            };
-            let canonical_file = match canonical_dir.join(name).canonicalize() {
-                Ok(path) => path,
-                Err(_) => continue,
-            };
-            if canonical_file.strip_prefix(root).is_err() {
+            // A name that is not UTF-8 cannot be opened below, so it counts as unreadable.
+            let name = file_name.to_string_lossy();
+            if !keep(&name) {
                 continue;
             }
-            let Some(text) = super::read_utf8_capped(File::from(fd), max_bytes) else {
-                continue;
-            };
-            let rel = if verified_rel.as_os_str().is_empty() {
-                PathBuf::from(name)
-            } else {
-                let mut parts: Vec<String> = verified_rel
-                    .components()
-                    .filter_map(|c| match c {
-                        std::path::Component::Normal(s) => s.to_str().map(ToOwned::to_owned),
-                        _ => None,
-                    })
-                    .collect();
-                parts.push(name.to_owned());
-                PathBuf::from(parts.join("/"))
-            };
-            found.push((rel, text));
+            let inside = canonical_dir
+                .join(name.as_ref())
+                .canonicalize()
+                .is_ok_and(|path| path.starts_with(root));
+            let file = openat(&directory, name.as_ref(), REGULAR, Mode::empty())
+                .ok()
+                .filter(|_| inside)
+                .map(File::from);
+            found.push(directory_file(verified_rel, &name, file));
         }
-        found.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(found)
     }
 
@@ -598,8 +620,8 @@ mod store {
 #[cfg(not(unix))]
 mod store {
     use super::{
-        Error, Permission, Result, STORE_DIR, STORE_FILE, Store, invalid_store, parse_store,
-        validate_relative,
+        DirectoryFile, Error, Permission, Result, STORE_DIR, STORE_FILE, Store, directory_file,
+        invalid_store, parse_store, validate_relative,
     };
     use crate::tempfile::NamedTempFile;
     use std::{
@@ -660,8 +682,7 @@ mod store {
         root: &Path,
         relative_dir: &Path,
         keep: impl Fn(&str) -> bool,
-        max_bytes: usize,
-    ) -> Result<Vec<(PathBuf, String)>> {
+    ) -> Result<Vec<DirectoryFile>> {
         let dir_path = if relative_dir.as_os_str().is_empty() {
             root.to_path_buf()
         } else {
@@ -691,47 +712,20 @@ mod store {
         let mut found = Vec::new();
         for entry in entries.flatten() {
             let file_name = entry.file_name();
-            let Some(name) = file_name.to_str() else {
-                continue;
-            };
-            if !keep(name) {
-                continue;
-            }
-            let candidate = current.join(name);
-            let Ok(meta) = fs::symlink_metadata(&candidate) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            // A name that is not Unicode cannot be opened below, so it counts as unreadable.
+            let name = file_name.to_string_lossy();
+            if !keep(&name) {
                 continue;
             }
-            let Ok(canonical_file) = candidate.canonicalize() else {
-                continue;
-            };
-            if canonical_file.strip_prefix(root).is_err() {
-                continue;
-            }
-            let Ok(file) = File::open(&candidate) else {
-                continue;
-            };
-            let Some(text) = super::read_utf8_capped(file, max_bytes) else {
-                continue;
-            };
-            let rel = if verified_rel.as_os_str().is_empty() {
-                PathBuf::from(name)
-            } else {
-                let mut parts: Vec<String> = verified_rel
-                    .components()
-                    .filter_map(|c| match c {
-                        std::path::Component::Normal(s) => s.to_str().map(ToOwned::to_owned),
-                        _ => None,
-                    })
-                    .collect();
-                parts.push(name.to_owned());
-                PathBuf::from(parts.join("/"))
-            };
-            found.push((rel, text));
+            let candidate = current.join(name.as_ref());
+            let regular = fs::symlink_metadata(&candidate)
+                .is_ok_and(|meta| meta.file_type().is_file())
+                && candidate
+                    .canonicalize()
+                    .is_ok_and(|path| path.starts_with(root));
+            let file = regular.then(|| File::open(&candidate).ok()).flatten();
+            found.push(directory_file(verified_rel, &name, file));
         }
-        found.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(found)
     }
 

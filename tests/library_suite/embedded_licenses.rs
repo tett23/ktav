@@ -459,7 +459,7 @@ const PROJECT_USE: [(&str, &str, &str); 3] = [
 ];
 
 #[test]
-fn adr0022_i1_a1_manual_eligibility_distinguishes_technical_and_license_denials() {
+fn adr0022_i1_a1_adr0090_i3_manual_eligibility_distinguishes_technical_and_license_denials() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
     let project = temp.path().join("project");
@@ -475,7 +475,7 @@ fn adr0022_i1_a1_manual_eligibility_distinguishes_technical_and_license_denials(
             Some(0),
             Some("Embedding and redistribution are prohibited."),
             "embedded_license_incomplete",
-            false,
+            true,
         ),
     ] {
         let bytes = permission_fixture(flags, license);
@@ -734,7 +734,14 @@ fn adr0022_i4_concurrent_adds_keep_each_permission_and_refuse_an_empty_basis() {
     };
     assert_eq!(
         library
-            .add_project_permission(root, &project_font, PermissionUse::PdfSubset, "  ", &[])
+            .add_project_permission(
+                root,
+                &project_font,
+                PermissionUse::PdfSubset,
+                "  ",
+                &[],
+                None
+            )
             .unwrap_err()
             .code,
         "missing_permission_basis",
@@ -800,6 +807,7 @@ fn adr0022_i5_project_permission_store_refuses_symlinks_and_invalid_records() {
             PermissionUse::PdfSubset,
             "Fixture owner confirms",
             &[],
+            None,
         )
     };
 

@@ -539,6 +539,9 @@ enum PermissionCommand {
         basis: String,
         #[arg(long = "document")]
         documents: Vec<PathBuf>,
+        /// Digest of the terms you have read, as shown by license check
+        #[arg(long, value_name = "SHA256")]
+        reviewed_terms: Option<String>,
     },
     /// Show the permissions recorded in this workspace.
     List {
@@ -1448,6 +1451,7 @@ fn execute_permission(library: &Library, command: PermissionCommand, json: bool)
             purpose,
             basis,
             documents,
+            reviewed_terms,
         } => {
             let font = ProjectFont {
                 path: font_path,
@@ -1462,6 +1466,7 @@ fn execute_permission(library: &Library, command: PermissionCommand, json: bool)
                     purpose.into(),
                     &basis,
                     &documents,
+                    reviewed_terms.as_deref(),
                 )?,
                 display_permission,
             )
@@ -1825,6 +1830,17 @@ fn display_license_report(report: &LicenseReport) -> String {
         }
         for reference in &font.references {
             lines.push(format!("  {} — {}", reference.rule, reference.url));
+        }
+        if let Some(terms) = &font.terms {
+            lines.push(terms.to_string());
+        }
+        if !font.nearby_documents.is_empty() {
+            lines.push("  Other documents in the font's folder, not used for this result:".into());
+            lines.extend(
+                font.nearby_documents
+                    .iter()
+                    .map(|path| format!("    {}", path.display())),
+            );
         }
     }
     for document in &report.documents {
