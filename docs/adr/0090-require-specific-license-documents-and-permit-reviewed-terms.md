@@ -1,6 +1,6 @@
 # ADR 0090: 汎用名のライセンス文書を別のフォントに当てず、規約を読んだうえでの個別許可を認める
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

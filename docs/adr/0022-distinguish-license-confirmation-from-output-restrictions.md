@@ -1,6 +1,6 @@
 # ADR 0022: フォント単位の出力許可を保存して用途別に照合する
 
-Status: accepted
+Status: superseded [{"part":"実装すること（個別確認が可能な範囲）","by":["docs/adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md"],"kind":"replace","note":"ktav が読み解けない規約と、Apache-2.0 と MIT の PDF 埋め込みを加える"},{"part":"個別許可を保存する","by":["docs/adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md"],"kind":"supplement","note":"読んだ規約のダイジェストを記録する"}]
 
 ## 文脈
 
