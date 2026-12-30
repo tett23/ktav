@@ -402,8 +402,10 @@ impl<'a, 'font, 'data, 'loc, 'source> GlyfInstance<'a, 'font, 'data, 'loc, 'sour
             clamp_u16(out_phantoms[1].x - out_phantoms[0].x)
         };
         let v_adv = if self.has_vvar {
+            // Sofel gives the signed advance of HarfBuzz, which runs down.
             self.instance
                 .v_advance(sofel_gid)
+                .wrapping_neg()
                 .clamp(0, i32::from(u16::MAX)) as u16
         } else {
             clamp_u16(out_phantoms[2].y - out_phantoms[3].y)

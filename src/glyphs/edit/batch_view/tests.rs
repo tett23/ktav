@@ -787,6 +787,25 @@ fn adr0091_i5_glyf_values_match_the_instantiated_font() {
 }
 
 #[test]
+fn glyf_vertical_advances_follow_vvar() {
+    let mut tables = glyf_variable();
+    tables.push((*b"VVAR", vvar(&rows(GLYF_COUNT, [-14, 6]), None, None)));
+    let bytes = font(&tables);
+    let plain = inspect(&bytes, 0).unwrap();
+    for (value, region) in [(900.0, 0), (200.0, 1)] {
+        for (glyph, default) in inspect_with(&bytes, value).glyphs.iter().zip(&plain.glyphs) {
+            assert_eq!(
+                i32::from(glyph.vertical.unwrap().0),
+                i32::from(default.vertical.unwrap().0)
+                    + i32::from(rows(GLYF_COUNT, [-14, 6])[usize::from(glyph.id)][region]),
+                "glyph {} at {value}",
+                glyph.id
+            );
+        }
+    }
+}
+
+#[test]
 fn adr0091_i6_components_that_cannot_be_placed_have_the_diagnostic_of_instantiate() {
     let bytes = glyf_broken(true);
     for glyph in [6, 7] {
