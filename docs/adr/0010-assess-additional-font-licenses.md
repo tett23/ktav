@@ -1,6 +1,6 @@
 # ADR 0010: OFL 以外のフォントの配布条件をライセンスごとに判定する
 
-Status: accepted
+Status: superseded [{"part":"実装すること（MIT と Apache-2.0 の PDF 埋め込みの行）","by":["docs/adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md"],"kind":"supplement","note":"確認した結果を個別許可として記録できるようにする"}]
 
 ## 文脈
 

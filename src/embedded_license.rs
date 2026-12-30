@@ -99,6 +99,10 @@ pub struct EmbeddedLicense {
     pub(crate) internal_conflict: bool,
     #[serde(skip)]
     pub(crate) invalid_spdx: bool,
+    /// The records name more than one known license, or one that ktav has no rules for,
+    /// so reading the terms cannot settle them (ADR 0090).
+    #[serde(skip)]
+    pub(crate) review_blocked: bool,
 }
 
 impl EmbeddedLicense {
@@ -140,7 +144,7 @@ impl EmbeddedLicense {
             return None;
         }
         let text = self.description.iter().find_map(embedded_text)?;
-        let body = if is_ofl_short_notice(text) {
+        let body = if short_notice_kind(text) == Some(LicenseKind::Ofl11) {
             include_str!("catalog/ofl-1.1.txt")
         } else {
             text
@@ -167,6 +171,7 @@ impl EmbeddedLicense {
             multiple_faces: false,
             internal_conflict: false,
             invalid_spdx: false,
+            review_blocked: false,
         }
     }
 
@@ -182,6 +187,9 @@ impl EmbeddedLicense {
             internal_conflict,
             invalid_spdx,
         } = assess_detail(&info);
+        let kinds = declared_kinds(&info);
+        let review_blocked = matches!(unique_kind(&kinds), UniqueKind::Conflict)
+            || kinds.contains(&LicenseKind::Other);
         let fs_type = match info.fs_type {
             FsType::Missing => EmbeddingFlags::Missing,
             FsType::Unreadable => EmbeddingFlags::Unreadable,
@@ -205,6 +213,7 @@ impl EmbeddedLicense {
             multiple_faces,
             internal_conflict,
             invalid_spdx,
+            review_blocked,
         }
     }
 }
@@ -329,14 +338,14 @@ fn assess_detail(info: &LicenseInfo) -> Assessment {
         };
     }
 
-    // ADR 0084: Strict matching for known standard OFL 1.1 short notices.
-    if !urls.is_empty()
-        && url_kind == Some(LicenseKind::Ofl11)
+    // ADR 0084, ADR 0090: a short notice needs a known URL of the same license in
+    // every name ID 14 record, and a copyright statement.
+    if let Some(kind) = short_notice_kind(raw_descriptions[0])
+        && url_kind == Some(kind)
         && url_kinds.len() == urls.len()
         && has_copyright
-        && is_ofl_short_notice(raw_descriptions[0])
     {
-        return out(Verified, Some(LicenseKind::Ofl11), urls_conflict, false);
+        return out(Verified, Some(kind), urls_conflict, false);
     }
 
     if let Some(kind) = identify_canonical_text(first) {
@@ -386,9 +395,63 @@ fn normalize_short_notice(text: &str) -> String {
     normalize(&replaced)
 }
 
-pub(crate) fn is_ofl_short_notice(text: &str) -> bool {
+/// OFL 1.1 notices that end with the URL of the FAQ, and the Apache 2.0 notice.
+/// Each may end with a period (ADR 0090).
+const SHORTEST_NOTICES: &[(LicenseKind, &str)] = &[
+    (
+        LicenseKind::Ofl11,
+        "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: http://scripts.sil.org/OFL",
+    ),
+    (
+        LicenseKind::Ofl11,
+        "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: https://scripts.sil.org/OFL",
+    ),
+    (
+        LicenseKind::Ofl11,
+        "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: https://openfontlicense.org",
+    ),
+    (
+        LicenseKind::Apache20,
+        "Licensed under the Apache License, Version 2.0",
+    ),
+];
+
+/// The license that `text` announces when it is exactly a known short notice.
+fn short_notice_kind(text: &str) -> Option<LicenseKind> {
     let normalized = normalize_short_notice(text);
-    OFL_SHORT_NOTICES.contains(&normalized.as_str())
+    if OFL_SHORT_NOTICES.contains(&normalized.as_str()) {
+        return Some(LicenseKind::Ofl11);
+    }
+    let sentence = normalized.strip_suffix('.').unwrap_or(&normalized);
+    SHORTEST_NOTICES
+        .iter()
+        .find(|(_, notice)| *notice == sentence)
+        .map(|(kind, _)| *kind)
+}
+
+/// Every known license that the description and URL records name, whether or not
+/// the records are enough to verify it.
+fn declared_kinds(info: &LicenseInfo) -> Vec<LicenseKind> {
+    let descriptions = info
+        .description
+        .iter()
+        .filter_map(decoded)
+        .flat_map(|text| {
+            let normalized = normalize(text);
+            spdx_kinds(text)
+                .into_iter()
+                .flatten()
+                .chain(crate::license_text::kind(text))
+                .chain(identify_canonical_text(&normalized))
+                .chain(kind_from_url(&normalized))
+                .chain(short_notice_kind(text))
+        });
+    let urls = info
+        .url
+        .iter()
+        .filter_map(decoded)
+        .filter_map(kind_from_url);
+    descriptions.chain(urls).collect()
 }
 
 enum UniqueKind {
@@ -408,33 +471,29 @@ fn unique_kind(kinds: &[LicenseKind]) -> UniqueKind {
     }
 }
 
+/// The license of each `SPDX-License-Identifier:` line, or `None` for an unknown one.
+pub(crate) fn spdx_kinds(text: &str) -> Vec<Option<LicenseKind>> {
+    text.lines()
+        .filter_map(|line| {
+            let (key, value) = line
+                .trim()
+                .trim_start_matches(['#', '/', '*', ';', '-'])
+                .trim()
+                .split_once(':')?;
+            key.trim()
+                .eq_ignore_ascii_case("SPDX-License-Identifier")
+                .then(|| crate::license::kind_from_spdx(value.trim().trim_end_matches("*/").trim()))
+        })
+        .collect()
+}
+
 /// Returns `Some(Some(kind))` when `SPDX-License-Identifier:` lines unambiguously
 /// resolve to one known `LicenseKind`, `Some(None)` when an SPDX line is present
 /// but unknown/conflicting, or `None` when no SPDX line is present.
 pub(crate) fn identify_spdx(text: &str) -> Option<Option<LicenseKind>> {
-    let mut found = Vec::new();
-    for line in text.lines() {
-        let trimmed = line
-            .trim()
-            .trim_start_matches(['#', '/', '*', ';', '-'])
-            .trim();
-        let Some((key, value)) = trimmed.split_once(':') else {
-            continue;
-        };
-        if !key.trim().eq_ignore_ascii_case("SPDX-License-Identifier") {
-            continue;
-        }
-        let id = value.trim().trim_end_matches("*/").trim();
-        match crate::license::kind_from_spdx(id) {
-            Some(kind) => found.push(kind),
-            None => return Some(None),
-        }
-    }
-    match unique_kind(&found) {
-        UniqueKind::None => None,
-        UniqueKind::Single(kind) => Some(Some(kind)),
-        UniqueKind::Conflict => Some(None),
-    }
+    let kinds = spdx_kinds(text);
+    let first = *kinds.first()?;
+    Some(first.filter(|_| kinds.iter().all(|kind| *kind == first)))
 }
 
 pub(crate) fn identify_canonical_text(normalized: &str) -> Option<LicenseKind> {
@@ -477,9 +536,9 @@ pub(crate) fn kind_from_url(raw: &str) -> Option<LicenseKind> {
         return crate::license::kind_from_spdx(spdx_id);
     }
     match normalized {
-        "openfontlicense.org/open-font-license-official-text" | "scripts.sil.org/ofl" => {
-            Some(LicenseKind::Ofl11)
-        }
+        "openfontlicense.org"
+        | "openfontlicense.org/open-font-license-official-text"
+        | "scripts.sil.org/ofl" => Some(LicenseKind::Ofl11),
         "opensource.org/license/mit" | "opensource.org/licenses/mit" => Some(LicenseKind::Mit),
         "www.apache.org/licenses/license-2.0" | "apache.org/licenses/license-2.0" => {
             Some(LicenseKind::Apache20)

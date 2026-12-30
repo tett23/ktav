@@ -144,7 +144,7 @@ fn separate_at_join(before: &Controls, after: &Controls) -> bool {
     let ray = |points: &mut dyn Iterator<Item = &BoxPoint>| {
         points.map(|p| difference(*p, *vertex)).find_map(|[x, y]| {
             let length = x.hypot(y);
-            (length > 0.0).then(|| [x / length, y / length])
+            (length > 0.0).then_some([x / length, y / length])
         })
     };
     let separator = match (ray(&mut first.iter().rev()), ray(&mut second.iter())) {

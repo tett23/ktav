@@ -312,6 +312,7 @@ URL は取り込んだフォントと文書の組ごとに一つ記録し、URL 
 `ktav license check --format FORMAT --font-use MODE [FONT_ID ...]` は、必要な文書と確認事項を返す。
 確認済み OFL 1.1 と IPA フォントライセンス 1.0 のフォントは、PDF の文書内だけに埋め込む場合と、HTML または EPUB に未改変で同梱する場合を区別する。
 MIT と Apache-2.0 は、未改変で同梱する場合の文書を返し、PDF への埋め込みは確認事項とする。
+確認した結果は、[プロジェクトの個別許可](#プロジェクトの個別許可)として登録できる。
 ライセンスの根拠が確認できない組も確認事項とする。
 OS フォントの ID も指定できる。
 埋め込み記録から添付文書を組み立てた場合は、JSON の `documents` に文書の本文を `text` として返す。
@@ -349,6 +350,7 @@ macOS の検索では、Core Text が列挙した通常ファイルの実パス�
 `--project`、`--font-path`、`--face`、`--sha256`、`--purpose`、`--basis` を指定する。
 用途には `pdf-subset`、`pdf-whole`、`html-bundle`、`epub-bundle` がある。
 添える文書が必要なら、そのプロジェクト内相対パスを `--document` で指定する。
+読むべき規約があるフォントでは、読んだ規約のダイジェストを `--reviewed-terms` で指定する（[規約を読んだうえでの個別許可](#規約を読んだうえでの個別許可)）。
 `list --project DIR` で許可を確認でき、`revoke --project DIR --id ID` で取り消せる。
 
 `--project` には、`manifest.toml` を持つ Golem のワークスペースのフォルダを渡す。
@@ -364,28 +366,91 @@ macOS の検索では、Core Text が列挙した通常ファイルの実パス�
 
 用途別レポートの `manual_confirmation_eligible` は、既存の判定が選択不可でも、確認済みの許可を記録できるかを示す。
 ライセンスの記録がない場合や、一貫した URL しか記録されていない場合に、埋め込みフラグが用途に適合すれば記録できる。
-ライセンス本文に未確認の制限が残っている場合や、技術上の制限がある場合は選択不可を維持する。
+技術上の制限がある場合は選択不可を維持する。
+`--project` を指定しない検査では、ライセンス本文に未確認の制限が残っている場合も `false` を返す。
+`--project` を指定した検査では、次の節の条件で記録できる。
 許可を適用したレポートは `manual_permission_id` と添付が必要な文書の相対パス、SHA-256 を返す。
 出力側は文書が出力計画に含まれることを確かめ、公開前に同じ許可を照合する。
-[ADR 0022](adr/0022-distinguish-license-confirmation-from-output-restrictions.md)
+[ADR 0022](adr/0022-distinguish-license-confirmation-from-output-restrictions.md)、[ADR 0090](adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md)
+
+### 規約を読んだうえでの個別許可
+
+プロジェクト検査で次の理由により止まったフォントは、利用者が規約を読んだことを示せば個別許可を登録できる。
+
+- `embedded_license_incomplete`、`embedded_license_unverified`：`name` テーブルに ktav が特定できない規約文がある。言語ごとに文が違う場合、URL が二つ以上ある場合、SPDX の識別子が不明な場合を含む。
+- `license_document_unverified`：隣の文書を既知のライセンスと確認できない。
+- `license_document_not_specific`：汎用名の文書を、このフォントに適用できない。
+- `license_review_required`：Apache-2.0 か MIT のフォントを PDF に埋め込む。`name` テーブル、隣の文書、カタログのどれで特定した場合も同じとする。HTML と EPUB への同梱は対象にしない。
+
+次の場合は登録できない。
+
+- `fsType` が用途を禁じるか、読めない。
+- フォントのファイルか `name` テーブルを読めない。
+- 既知のライセンスどうしが食い違う。`name` テーブルの中の食い違い、文書どうしの食い違い、文書とフォントの食い違いを含む。
+- `name` テーブルの説明か隣の文書が、GNU GPL のように ktav が規則を持たないライセンスの全文である。
+
+登録できるフォントの判定結果には、利用者が読む規約を `terms` として付ける。
+`terms.items` は、`name` テーブルの記録、隣の文書、同梱の全文の順に並ぶ。
+項目の種類は `source` が示す。
+
+| `source` | 内容 | 項目 |
+| --- | --- | --- |
+| `embedded` | `nameID` 0、13、14 のすべての記録。`name` テーブルでの順に並べる | `name_id`、`language_id`、`text` |
+| `document` | 隣の候補の文書。パスの順に並べる | `path`、`sha256`、`applied`、`text` |
+| `standard` | ktav に同梱した Apache-2.0 か MIT の全文。このフォントに適用した文書に全文が無いときに限る。SPDX の識別子だけの文書は全文に数えない | `kind`、`sha256`、`text` |
+
+`applied` は、このフォントのライセンスとして扱った文書で `true` になる。
+UTF-8 として読めない文書と 1 MiB を超える文書は、`text` を `null` とし、`applied` を `false` とする。
+Apache-2.0 と MIT で確認する点は、同じフォントの `reason` と `references` が示す。
+`terms.digest` は、`items` を JSON にしたバイト列の SHA-256 である。
+
+読めない候補の文書が隣にあるときは、ライセンスの記録が無いフォントと、URL だけのフォントにも `terms` を付ける。
+それ以外で、今の記録だけで登録できるフォントには `terms` を付けず、`--reviewed-terms` も求めない。
+
+`ktav license permission add` は、`--reviewed-terms` の値が今の `terms.digest` と一致したときだけ許可を保存する。
+値が無いか違えば、規約の一覧とダイジェストを載せた `terms_not_reviewed` の誤りを返す。
+保存した値は、許可の記録の `reviewed_terms` に入る。
+この値は許可の ID の計算に含めない。
+
+判定のたびに、記録の `reviewed_terms` と今の `terms.digest` を比べる。
+違えば `permission_terms_changed` で止め、今のフォルダにある文書と、登録し直す必要があることを `reason` に示す。
+隣の候補の文書を変える、足す、消すのいずれでも、`terms.digest` は変わる。
+ktav は、規約の内容が使用を許しているかを判定しない。
+[ADR 0090](adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md)
 
 ### 埋め込み OFL 短縮告知文と同梱ライセンス文書
 
-埋め込み `name` テーブルの判定では、`nameID 14` のすべての有効レコードが既知の OFL 1.1 URL に一致し、`nameID 13` のすべての有効レコードが引用符と空白の正規化後に既知の標準 OFL 1.1 短縮告知文（基本形または FAQ 付き形）と完全一致し、かつ `nameID 0` に空でない著作権表示がある場合に限り `OFL-1.1` として確認済みとする。
+埋め込み `name` テーブルの判定では、`nameID 14` のすべての有効レコードが既知の OFL 1.1 URL に一致し、`nameID 13` のすべての有効レコードが引用符と空白の正規化後に既知の標準 OFL 1.1 短縮告知文（基本形、FAQ 付き形、または FAQ の URL で終わる形）と完全一致し、かつ `nameID 0` に空でない著作権表示がある場合に限り `OFL-1.1` として確認済みとする。
 この経路で仮想の添付文書 `OFL-{digest}.txt` を組み立てるときは、短縮告知文の代わりに `nameID 0` と組み込みの OFL 1.1 全文を連結する。
-既知の OFL 1.1 URL を欠く場合や、短縮告知文に独自の文面が混ざる場合は `OFL-1.1` と判定しない。
-[ADR 0084](adr/0084-embedded-ofl-short-notice-and-project-license-documents.md)
+FAQ の URL で終わる形の URL は `http://scripts.sil.org/OFL`、`https://scripts.sil.org/OFL`、`https://openfontlicense.org` のいずれかとし、末尾の句点は省ける。
+`nameID 13` が `Licensed under the Apache License, Version 2.0`（末尾の句点は省ける）と一致し、`nameID 14` のすべての有効レコードが既知の Apache-2.0 の URL で、`nameID 0` に著作権表示がある場合は、`Apache-2.0` として確認済みとする。
+説明の中の URL と `nameID 14` の URL は、文字列として一致しなくてよい。
+既知の URL を欠く場合や、短縮告知文に独自の文面が混ざる場合は、どちらのライセンスとも判定しない。
+[ADR 0084](adr/0084-embedded-ofl-short-notice-and-project-license-documents.md)、[ADR 0090](adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md)
 
 プロジェクト検査（`ktav license check --project` および `Library::check_project_license`）では、カタログ一致と macOS 同梱フォント解決に該当しない場合、対象フォントと同じディレクトリ直下の同梱ライセンス文書を照合する。
-探索対象はプロジェクト境界内の通常ファイルに限り、親ディレクトリへの遡り、サブディレクトリへの再帰、シンボリックリンク、1 MiB を超えるファイル、および非 UTF-8 ファイルを拒否する。
-汎用名（`LICENSE`、`LICENCE`、`OFL`、`COPYING`、`UFL`）は同一ディレクトリ内の全フォントに適用し、個別対応名（`LICENSE-<KEY>` や `<KEY>-LICENSE` など）は正規化したキーが対象フォントのファイル名またはファミリー名と一致する場合だけ候補に含める。
-本文にフォルダ適用宣言が含まれる場合でも、個別対応名を持つ文書はファイル名一致を優先する。
-[ADR 0084](adr/0084-embedded-ofl-short-notice-and-project-license-documents.md)
+探索対象はプロジェクト境界内の通常ファイルに限り、親ディレクトリへの遡り、サブディレクトリへの再帰、シンボリックリンク、1 MiB を超えるファイル、および非 UTF-8 ファイルを判定の根拠にしない。
+汎用名（`LICENSE`、`LICENCE`、`OFL`、`COPYING`、`UFL`）の文書は、次のどちらかを満たすフォントだけに適用する。
 
-候補文書の種別は全文一致（`Ubuntu-font-1.0` を `UFL-1.0` として識別する規則を含む）と `SPDX-License-Identifier:` で特定し、全文と SPDX の矛盾、複数候補文書間の矛盾、埋め込み `Unreadable` や内部矛盾、未知または矛盾する埋め込み SPDX、既知の埋め込み種別との不一致、および必要な著作権表示（文書側または `nameID 0`）の欠落があれば `review` かつ `manual_confirmation_eligible: false` とする。
+1. `name` テーブルから既知のライセンスを一つに特定できる。
+2. `name` テーブルにライセンスの説明も URL も無く、同じディレクトリのフォントがすべて同じファミリーである。読めないフォントとシンボリックリンクのフォントは、別のファミリーとして扱う。
+
+どちらも満たさず、個別対応名の文書も無いフォントは `license_document_not_specific` で止める。
+`reason` には、適用しなかった文書のパス、理由、直し方を示す。
+個別対応名（`LICENSE-<KEY>` や `<KEY>-LICENSE` など）は正規化したキーが対象フォントのファイル名またはファミリー名と一致する場合だけ候補に含める。
+本文にフォルダ適用宣言が含まれる場合でも、個別対応名を持つ文書はファイル名一致を優先する。
+[ADR 0084](adr/0084-embedded-ofl-short-notice-and-project-license-documents.md)、[ADR 0090](adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md)
+
+同じディレクトリにあるほかの文書は、`nearby_documents` にパスを並べる。
+対象は拡張子が `txt`、`md`、`html`、`htm`、`pdf`、`rtf` の通常ファイルで、ライセンス文書の候補と、ほかのフォントの個別対応名文書を除く。
+この一覧は判定にも `terms.digest` にも影響しない。
+[ADR 0090](adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md)
+
+適用した文書の種別は全文一致（`Ubuntu-font-1.0` を `UFL-1.0` として識別する規則を含む）と `SPDX-License-Identifier:` で特定し、全文と SPDX の矛盾、複数の適用文書間の矛盾、埋め込み `Unreadable` や内部矛盾、未知または矛盾する埋め込み SPDX、既知の埋め込み種別との不一致、および必要な著作権表示（文書側または `nameID 0`）の欠落があれば `review` とする。
+このとき個別許可を登録できるかは、[規約を読んだうえでの個別許可](#規約を読んだうえでの個別許可)の条件で決まる。
 `OS/2.fsType` およびコレクション同梱制限は、埋め込み短縮告知文と同梱文書のいずれの結果よりも常に優先する。
 同梱文書で判定が確定したときは、すべての出力形式で `selection_basis` に `project_document`、`evidence_documents` にプロジェクト相対パスと SHA-256 を返し、本文や帰属表示の同梱が必要な `html` と `epub` では同じ実ファイルを `documents` に `required: true` および UTF-8 本文付きで含める。
-[ADR 0084](adr/0084-embedded-ofl-short-notice-and-project-license-documents.md)
+[ADR 0084](adr/0084-embedded-ofl-short-notice-and-project-license-documents.md)、[ADR 0090](adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md)
 
 ## Rust ライブラリと Aleph
 
