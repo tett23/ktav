@@ -988,3 +988,22 @@ fn adr0090_i4_i5_catalog_fonts_need_a_permission_for_apache_pdf_embedding() {
         );
     }
 }
+
+#[test]
+fn adr0090_i5_an_unknown_document_does_not_hide_the_license_that_the_font_names() {
+    let project = Workspace::new();
+    project
+        .put(
+            "a.otf",
+            font("Alpha", Some("SPDX-License-Identifier: MIT"), None),
+        )
+        .put("LICENSE.txt", "Terms of our own.");
+    let row = project.check("a.otf");
+    assert_eq!(reason_code(&row), "license_document_unverified");
+    let items = row["terms"]["items"].as_array().unwrap();
+    assert_eq!(items[items.len() - 2]["text"], "Terms of our own.");
+    let standard = items.last().unwrap();
+    assert_eq!(standard["source"], "standard");
+    assert_eq!(standard["kind"], "MIT");
+    assert_eq!(row["references"].as_array().unwrap().len(), 1);
+}

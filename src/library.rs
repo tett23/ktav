@@ -1248,15 +1248,22 @@ fn permit_after_review(
     embedded: &EmbeddedLicense,
     candidates: Vec<crate::project_license::Candidate>,
 ) {
-    let mut standard = None;
-    if let Some(kind) = row.license_kind {
-        row.reason = Some(license::embedding_review_reason(kind).into());
+    // The font's own records may name the license when a document next to it is unknown.
+    let kind = row
+        .license_kind
+        .or(embedded.kind)
+        .filter(|kind| crate::terms::standard_text(*kind).is_some());
+    if let Some(kind) = kind {
         row.references = license::references_for(kind, Use::Embedded);
-        standard = (!candidates
-            .iter()
-            .any(|candidate| candidate.applies_text_of(kind)))
-        .then_some(kind);
+        if row.license_kind.is_some() {
+            row.reason = Some(license::embedding_review_reason(kind).into());
+        }
     }
+    let standard = kind.filter(|kind| {
+        !candidates
+            .iter()
+            .any(|candidate| candidate.applies_text_of(*kind))
+    });
     row.manual_confirmation_eligible = true;
     row.terms = Some(license::Terms::new(
         embedded,
