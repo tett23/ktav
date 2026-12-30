@@ -254,14 +254,19 @@ Editing clients can call `Library::inspect_font_for_batch` to read the original 
 New TrueType outlines go through the same contour verification as SVG builds. [ADR 0060](docs/adr/0060-require-verified-topology-for-rounded-outlines.md)
 
 On macOS and Linux, editing clients can use the same operations from the command line.
-With `--json`, `inspect` returns a managed font's glyphs and positioning data.
+With `--json`, `inspect` returns a managed font's glyphs, positioning data, and the metrics that its tables hold, such as the x-height and the baselines.
 `apply` reads a version-one edit list and returns the paths to the published font and its edit record in the `font` and `record` JSON fields.
 [ADR 0061](docs/adr/0061-expose-font-batches-to-cli-clients.md)
 
 ```sh
 ktav font batch inspect "$font_id" --json
+ktav font batch inspect "$font_id" --glyphs 34,3977 --variations wght=700 --json
 ktav font batch apply "$font_id" edits.json --to ./edited --json
 ```
+
+`--variations` reads a variable font at the given axis values, and `--glyphs` reads only the given glyph IDs and the glyphs that they use as components.
+The two options can be combined, for example to redraw one glyph while a weight slider moves.
+Rust clients can call `Library::inspect_font_for_batch_at` and `Library::inspect_glyphs_for_batch`. [ADR 0091](docs/adr/0091-report-metrics-and-axis-values-in-batch-inspect.md)
 
 ## Inspect font files
 
