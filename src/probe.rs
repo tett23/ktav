@@ -330,6 +330,29 @@ impl Variations {
             .map(Variations)
     }
 
+    /// The values of a list by axis, for readers that take each axis once
+    /// (ADR 0091).
+    pub fn axis_values(list: &str) -> Result<BTreeMap<String, f64>> {
+        let Variations(variations) = Self::parse(list)?;
+        let mut values = BTreeMap::new();
+        for (variation, item) in variations.iter().zip(feature_items(list)) {
+            // `Variation` holds a 32-bit value; the text has the exact one.
+            let value = item
+                .rsplit(['=', '\'', '"'])
+                .next()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(f64::from(variation.value));
+            let tag = variation.tag.to_string();
+            if values.insert(tag.clone(), value).is_some() {
+                return Err(Error::new(
+                    "invalid_axes",
+                    format!("The axis {tag:?} has more than one value."),
+                ));
+            }
+        }
+        Ok(values)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

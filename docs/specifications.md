@@ -1355,13 +1355,80 @@ CFF の輪郭は移動、直線、三次曲線の制御点と閉じる操作を�
 対象のペアにクラスや文脈の調整が重なる場合は書き出せない。
 発行した `edit.json` の `batch` に元の操作列を記録する。
 
-macOS と Linux の `ktav font batch inspect FONT_ID --json` は、管理下のフォントを `Library::inspect_font_for_batch` で読み、同じ `FontView` を JSON で返す。
+macOS と Linux の `ktav font batch inspect FONT_ID --json` は、管理下のフォントを `Library::inspect_font_for_batch` と同じ読み方で読み、`FontView` を JSON で返す。
+`--variations` と `--glyphs` は、下の「軸の値」と「一部の字形」に書く。
 `ktav font batch apply FONT_ID EDITS_JSON --to DIR --json` は、版 1 の変更列 JSON を読み、`Library::edit_font_batch` に渡す。
 成功時の JSON では、`font` が発行したフォントのパス、`record` が編集記録のパスを示す。
 `--state-dir` で管理データの場所を指定できる。
 解析か検査に失敗したときは診断を JSON で標準エラーに出し、原本と出力先を変更しない。
 ライブラリが操作番号つきの診断を返したときは、その番号を残す。
 [ADR 0061](adr/0061-expose-font-batches-to-cli-clients.md)
+
+#### 基準の値
+
+`FontView` の `metrics` は、フォントの表にある基準の値を持つ。
+推定した値は持たず、フォントに無い値は `null` か空の列にする。
+値はどれもフォント単位の整数である。
+[ADR 0091](adr/0091-report-metrics-and-axis-values-in-batch-inspect.md)
+
+| 欄 | 値 | 値が無いとき |
+| --- | --- | --- |
+| `x_height`、`cap_height` | OS/2 の `sxHeight` と `sCapHeight` | OS/2 が無い、版が 2 より前、保存された値が 0 のどれかなら `null`。値が 0 なら、MVAR に差分があっても `null` |
+| `typo` | OS/2 の `[sTypoAscender, sTypoDescender, sTypoLineGap]` | OS/2 が無ければ `null` |
+| `win` | OS/2 の `[usWinAscent, usWinDescent]` | OS/2 が無ければ `null` |
+| `hhea` | hhea の `[ascender, descender, lineGap]` | hhea が無いフォントは `unsupported_source` で拒む |
+| `vhea` | vhea の、`hhea` と同じ並び | vhea が無ければ `null` |
+| `baselines` | BASE の値。要素は `axis` (`horizontal` か `vertical`)、`script`、`tag`、`value` を持つ。横、縦の順で、その中は BASE の表の順に並べる | BASE が無ければ空の列 |
+| `cjk` | OS/2 の `ulCodePageRange1` のビット 17 から 21 のどれかが立つか | OS/2 が無いときと版 0 では `false` |
+
+各字形の `vertical_origin` は、VORG が定める縦組みの原点の y 座標である。
+VORG が無ければ `null` とする。
+
+#### 軸の値
+
+`ktav font batch inspect` の `--variations LIST` と `Library::inspect_font_for_batch_at(id, &axes)` は、輪郭、送り、サイドベアリング、`metrics` を、渡した軸の値で返す。
+`LIST` の書式は `ktav font render` の `--variations` と同じである。
+`axis_values` には、すべての軸の値を入れる。
+渡さなかった軸は既定値とし、静的なフォントでは空とする。
+すべての軸が既定値なら、軸の値を渡さないときと同じ結果を返す。
+`sha256`、`face`、`names`、`characters`、`axes`、`pairs` は、軸の値によらず原本のままとする。
+[ADR 0091](adr/0091-report-metrics-and-axis-values-in-batch-inspect.md)
+
+受けられない軸の値は診断で拒む。
+書式の誤りは `invalid_shape_option` とする。
+軸の範囲を外れた値、フォントに無い軸、二度書いた軸、静的なフォントに渡した軸の値は、`invalid_axes` とする。
+`ktav font render` は範囲を外れた値を軸の端に寄せるが、`ktav font batch inspect` は寄せない。
+
+`glyf` の可変フォントでは、輪郭、送り、サイドベアリングを、静的なフォントを作るときと同じ計算で求める。
+このとき複合字形のフラグは書き直したものになる。
+存在しない部品と、32 段を超える部品の連鎖は、`unsupported_source` で拒む。
+
+CFF2 の可変フォントでは、輪郭に軸の値の重みを使い、送りに HVAR と VVAR の差分を足す。
+左サイドベアリングには HVAR の `LsbMap` の差分を足す。
+`LsbMap` が無ければ、輪郭の左端が既定の軸の値から動いた量を足す。
+上側サイドベアリングには VVAR の `TsbMap` の差分を足す。
+`TsbMap` が無ければ、縦組みの原点が動いた量を足し、輪郭の上端が動いた量を引く。
+輪郭の端は、制御点の端ではなく、曲線そのものの端である。
+対応表も輪郭も無い字形では、保存された値のままとする。
+
+ほかの値は、差分を足してから一度だけ整数に丸める。
+`vertical_origin` には VVAR の差分を、OS/2 と vhea の値には MVAR の差分を、`baselines` には BASE の差分を足す。
+hhea の値には MVAR に対応するタグが無いので、既定のままとする。
+
+#### 一部の字形
+
+`ktav font batch inspect` の `--glyphs LIST` と `Library::inspect_glyphs_for_batch(id, &glyphs, &axes)` は、指定した字形だけを読み、`GlyphsView` を返す。
+`LIST` は、`34,3977` のようにグリフ ID をコンマで区切った列である。
+`--variations` と組み合わせても、単独でも使える。
+[ADR 0091](adr/0091-report-metrics-and-axis-values-in-batch-inspect.md)
+
+`GlyphsView` は `sha256`、`face`、`units_per_em`、`axis_values`、`metrics`、`glyphs` を持ち、`names`、`characters`、`pairs` などの全体の情報を持たない。
+`glyphs` には、指定した字形と、それらが部品として直接または間接に使う字形を、グリフ ID の順に一度ずつ入れる。
+ほかの字形は、輪郭を読まず、軸の値での計算もしない。
+
+既定の軸の値では、存在しない部品の ID を飛ばし、循環する部品を一度だけたどる。
+既定以外の軸の値では、どちらも「軸の値」と同じ診断で拒む。
+空の列、数でない値、フォントに無いグリフ ID は、`invalid_glyphs` で拒む。
 
 ## フォントファイルを調べる
 

@@ -202,23 +202,44 @@ fn u32_at(data: &[u8], at: usize) -> Result<u32> {
 /// The Unicode subtables of the source cmap, in the order of ADR 0047.
 const UNICODE_SUBTABLES: [(u16, u16); 5] = [(3, 10), (0, 4), (0, 6), (3, 1), (0, 3)];
 
+/// `hmtx` or `vmtx`, which holds the metrics of every glyph.
+struct LongMetrics<'a> {
+    long: usize,
+    metrics: &'a [u8],
+}
+
+impl<'a> LongMetrics<'a> {
+    fn new(header: &[u8], metrics: &'a [u8], count: u16) -> Result<Self> {
+        let long = usize::from(u16_at(header, 34)?);
+        if long == 0 {
+            return Err(unsupported_source("A metrics header has no long metrics."));
+        }
+        let table = Self { long, metrics };
+        // The last glyph is the last one in the table.
+        if let Some(last) = count.checked_sub(1) {
+            table.get(last)?;
+        }
+        Ok(table)
+    }
+
+    fn get(&self, id: u16) -> Result<(u16, i16)> {
+        let id = usize::from(id);
+        let bearing = if id < self.long {
+            id * 4 + 2
+        } else {
+            self.long * 4 + (id - self.long) * 2
+        };
+        Ok((
+            u16_at(self.metrics, id.min(self.long - 1) * 4)?,
+            u16_at(self.metrics, bearing)? as i16,
+        ))
+    }
+}
+
 /// Long metrics of `hmtx` or `vmtx` for every glyph.
 fn long_metrics(header: &[u8], metrics: &[u8], count: u16) -> Result<Vec<(u16, i16)>> {
-    let long = usize::from(u16_at(header, 34)?);
-    if long == 0 {
-        return Err(unsupported_source("A metrics header has no long metrics."));
-    }
-    let mut last = 0;
-    (0..usize::from(count))
-        .map(|id| {
-            if id < long {
-                last = u16_at(metrics, id * 4)?;
-                Ok((last, u16_at(metrics, id * 4 + 2)? as i16))
-            } else {
-                Ok((last, u16_at(metrics, long * 4 + (id - long) * 2)? as i16))
-            }
-        })
-        .collect()
+    let table = LongMetrics::new(header, metrics, count)?;
+    (0..count).map(|id| table.get(id)).collect()
 }
 
 /// The variation sequences of a format 14 subtable at `data`.

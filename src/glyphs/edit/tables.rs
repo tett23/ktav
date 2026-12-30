@@ -6,6 +6,7 @@ use super::super::tables::UNICODE_RANGES;
 use super::{AddedGlyph, OutGlyph, int16, u16_at, u32_at, unsupported_source};
 use crate::Result;
 use crate::font_data::sofel::post::MAC_GLYPH_NAMES;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn set(data: &mut [u8], at: usize, value: u16) {
@@ -228,6 +229,65 @@ pub(crate) fn os2(
     Ok(out)
 }
 
+/// The glyph names of `post` versions 1 and 2, read in place.
+pub(crate) struct PostNames<'a> {
+    /// The glyphs that the table covers.
+    count: usize,
+    /// The name indices of version 2; version 1 has the standard order.
+    indices: Option<&'a [u8]>,
+    /// The strings of version 2, in order.
+    strings: Vec<&'a [u8]>,
+}
+
+impl<'a> PostNames<'a> {
+    /// `None` for a version without names.
+    pub(crate) fn read(data: &'a [u8], count: u16) -> Result<Option<Self>> {
+        match u32_at(data, 0)? {
+            0x0001_0000 => Ok(Some(Self {
+                count: usize::from(count),
+                indices: None,
+                strings: Vec::new(),
+            })),
+            0x0002_0000 => {
+                let count = usize::from(u16_at(data, 32)?);
+                let mut at = 34 + count * 2;
+                let indices = data
+                    .get(34..at)
+                    .ok_or_else(|| unsupported_source("A post name index is truncated."))?;
+                let mut strings = Vec::new();
+                while at < data.len() {
+                    let length = usize::from(data[at]);
+                    strings
+                        .push(data.get(at + 1..at + 1 + length).ok_or_else(|| {
+                            unsupported_source("A post glyph name is truncated.")
+                        })?);
+                    at += 1 + length;
+                }
+                Ok(Some(Self {
+                    count,
+                    indices: Some(indices),
+                    strings,
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn name(&self, id: usize) -> Option<Cow<'a, str>> {
+        let index = match self.indices {
+            Some(indices) => usize::from(u16_at(indices, id * 2).ok()?),
+            None => id,
+        };
+        match (index.checked_sub(MAC_GLYPH_NAMES.len()), self.indices) {
+            (Some(custom), Some(_)) => self
+                .strings
+                .get(custom)
+                .map(|bytes| String::from_utf8_lossy(bytes)),
+            _ => MAC_GLYPH_NAMES.get(index).copied().map(Cow::Borrowed),
+        }
+    }
+}
+
 /// The `post` table of the source and its glyph names.
 pub(crate) struct Post {
     data: Vec<u8>,
@@ -251,44 +311,22 @@ impl Post {
             strings: Vec::new(),
         };
         match version {
-            0x0001_0000 => {
-                post.indices = (0..count.min(258)).collect();
-                post.names = Some(
-                    (0..usize::from(count))
-                        .map(|id| MAC_GLYPH_NAMES.get(id).map(|name| (*name).to_owned()))
-                        .collect(),
-                );
-            }
+            0x0001_0000 => post.indices = (0..count.min(258)).collect(),
             0x0002_0000 => {
                 let glyphs = usize::from(u16_at(data, 32)?);
                 post.indices = (0..glyphs)
                     .map(|id| u16_at(data, 34 + id * 2))
                     .collect::<Result<_>>()?;
-                let mut at = 34 + glyphs * 2;
-                while at < data.len() {
-                    let length = usize::from(data[at]);
-                    let string = data
-                        .get(at + 1..at + 1 + length)
-                        .ok_or_else(|| unsupported_source("A post glyph name is truncated."))?;
-                    post.strings.push(string.to_vec());
-                    at += 1 + length;
-                }
-                post.names = Some(
-                    post.indices
-                        .iter()
-                        .map(|index| match index.checked_sub(258) {
-                            None => MAC_GLYPH_NAMES
-                                .get(usize::from(*index))
-                                .map(|name| (*name).to_owned()),
-                            Some(custom) => post
-                                .strings
-                                .get(usize::from(custom))
-                                .map(|bytes| String::from_utf8_lossy(bytes).into_owned()),
-                        })
-                        .collect(),
-                );
             }
             _ => {}
+        }
+        if let Some(names) = PostNames::read(data, count)? {
+            post.names = Some(
+                (0..names.count)
+                    .map(|id| names.name(id).map(Cow::into_owned))
+                    .collect(),
+            );
+            post.strings = names.strings.iter().map(|string| string.to_vec()).collect();
         }
         Ok(post)
     }
