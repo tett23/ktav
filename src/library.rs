@@ -9,6 +9,7 @@ use crate::license::{self, Format, LicenseReport, Use};
 use crate::local::LocalStore;
 use crate::matching::{Match, resolve, verified_license};
 use crate::permissions::{self, Permission, PermissionUse, ProjectFont};
+use crate::project_license::ProjectDocOutcome;
 use crate::{
     CopyResult, DocumentRole, Error, FontInfo, FontPurpose, FontSelection, FontSelectionBasis,
     LicenseDocument, LicenseKind, Origin, Result, SearchQuery, sha256, take_search_match,
@@ -820,13 +821,20 @@ impl Library {
                 .iter()
                 .find(|record| record.font == *font && record.purpose == purpose)
         {
-            permission.verify_documents(&root)?;
-            license::apply_manual_permission(&mut report, permission);
+            let terms = report.fonts[0].terms.as_ref();
+            if terms.map(|terms| &terms.digest) == permission.reviewed_terms.as_ref() {
+                permission.verify_documents(&root)?;
+                license::apply_manual_permission(&mut report, permission);
+            } else {
+                license::reject_changed_terms(&mut report);
+            }
         }
         Ok(report)
     }
 
     /// Rechecks the edition and restrictions before recording a portable permission.
+    /// `reviewed_terms` is the digest of the terms in the report of
+    /// `check_project_license`, and is required exactly when the report has terms.
     pub fn add_project_permission(
         &self,
         project: &Path,
@@ -834,6 +842,7 @@ impl Library {
         purpose: PermissionUse,
         basis: &str,
         documents: &[PathBuf],
+        reviewed_terms: Option<&str>,
     ) -> Result<Permission> {
         let root = permissions::project_root(project)?;
         let report = self.check_project_edition(&root, font, purpose, None, &[])?;
@@ -851,7 +860,27 @@ impl Library {
             };
             return Err(Error::new(code, message));
         }
-        permissions::add(&root, font, purpose, basis, documents)
+        let current = row.terms.as_ref().map(|terms| terms.digest.as_str());
+        if current != reviewed_terms {
+            return Err(Error::new(
+                "terms_not_reviewed",
+                match &row.terms {
+                    Some(terms) => format!(
+                        "Read the font's terms, then pass --reviewed-terms <DIGEST>.\n{}\n{terms}",
+                        row.reason.as_deref().unwrap_or_default()
+                    ),
+                    None => "The documents next to this font have changed, and it no longer has terms to review. Omit --reviewed-terms.".into(),
+                },
+            ));
+        }
+        permissions::add(
+            &root,
+            font,
+            purpose,
+            basis,
+            documents,
+            reviewed_terms.map(str::to_owned),
+        )
     }
 
     fn check_project_edition(
@@ -904,6 +933,7 @@ impl Library {
         font.version = metadata.version;
 
         let embedded = EmbeddedLicense::from_bytes(&bytes, expected.face, true);
+        let nearby = crate::project_license::nearby_documents(root, &font);
         let managed = self.find_project_edition(expected, id)?;
         if let Some(edition) = managed {
             if edition.sha256 != expected.sha256 || edition.face != expected.face {
@@ -922,18 +952,54 @@ impl Library {
                     std::slice::from_ref(&edition.id),
                     permission_use == PermissionUse::PdfWhole,
                 )?;
+                let mut candidates = crate::project_license::candidates(root, &font);
+                let outcome = crate::project_license::assess(
+                    root,
+                    &font,
+                    &embedded,
+                    edition.license_kind,
+                    &mut candidates,
+                );
                 let row = &mut report.fonts[0];
                 row.path = Some(expected.path.clone());
+                row.nearby_documents = nearby;
                 row.manual_confirmation_eligible = false;
+                if embedding_needs_review(row, purpose)
+                    && crate::purpose::technical_restriction(Some(&embedded), None, purpose)
+                        .is_none()
+                {
+                    let same_kind = embedded.kind.is_none() || embedded.kind == row.license_kind;
+                    match outcome {
+                        ProjectDocOutcome::Rejected {
+                            permission_allowed: false,
+                            detail,
+                            ..
+                        } => row.reason = detail.or(row.reason.take()),
+                        _ if same_kind
+                            && !embedded.review_blocked
+                            && embedded.status != crate::LicenseStatus::Unreadable =>
+                        {
+                            permit_after_review(row, &embedded, candidates);
+                        }
+                        _ => {}
+                    }
+                }
                 return Ok(report);
             }
         }
         if let Some(reason) = crate::purpose::technical_restriction(Some(&embedded), None, purpose)
         {
-            return Ok(deny(font, reason));
+            let mut report = deny(font, reason);
+            report.fonts[0].nearby_documents = nearby;
+            return Ok(report);
         }
-        match crate::project_license::assess(root, &font, &embedded) {
-            crate::project_license::ProjectDocOutcome::Matched {
+        let mut candidates = crate::project_license::candidates(root, &font);
+        let outcome = crate::project_license::assess(root, &font, &embedded, None, &mut candidates);
+        let mut detail = None;
+        // Whether the user may add a permission after reading terms that ktav cannot judge.
+        let mut review = false;
+        let mut report = match outcome {
+            ProjectDocOutcome::Matched {
                 kind,
                 documents,
                 attachments,
@@ -946,7 +1012,7 @@ impl Library {
                     _ => None,
                 };
                 let selection = crate::purpose::select(&font, None, metrics, purpose);
-                return Ok(project_report(
+                project_report(
                     format,
                     usage,
                     font,
@@ -955,13 +1021,17 @@ impl Library {
                     false,
                     documents,
                     attachments,
-                ));
+                )
             }
-            crate::project_license::ProjectDocOutcome::Rejected {
+            ProjectDocOutcome::Rejected {
                 reason,
+                detail: explanation,
+                permission_allowed,
                 evidence_documents,
             } => {
-                return Ok(project_report(
+                detail = explanation;
+                review = permission_allowed;
+                project_report(
                     format,
                     usage,
                     font,
@@ -970,24 +1040,40 @@ impl Library {
                     false,
                     evidence_documents,
                     Vec::new(),
-                ));
+                )
             }
-            crate::project_license::ProjectDocOutcome::None => {}
+            ProjectDocOutcome::None => {
+                let selection = crate::purpose::select(&font, Some(&embedded), None, purpose);
+                // A font without terms of its own needs only a basis, as in ADR 0022.
+                let eligible = crate::purpose::manual_confirmation_eligible(
+                    &font, &embedded, purpose, &selection,
+                ) && candidates.is_empty();
+                review = !eligible
+                    && embedded.kind.is_none()
+                    && !embedded.review_blocked
+                    && embedded.status != crate::LicenseStatus::Unreadable;
+                let source = embedded_source(font, bytes, &embedded);
+                project_report(
+                    format,
+                    usage,
+                    source.font,
+                    selection,
+                    None,
+                    eligible,
+                    Vec::new(),
+                    source.documents,
+                )
+            }
+        };
+        let row = &mut report.fonts[0];
+        row.nearby_documents = nearby;
+        if detail.is_some() {
+            row.reason = detail;
         }
-        let selection = crate::purpose::select(&font, Some(&embedded), None, purpose);
-        let eligible =
-            crate::purpose::manual_confirmation_eligible(&font, &embedded, purpose, &selection);
-        let source = embedded_source(font, bytes, &embedded);
-        Ok(project_report(
-            format,
-            usage,
-            source.font,
-            selection,
-            None,
-            eligible,
-            Vec::new(),
-            source.documents,
-        ))
+        if review || embedding_needs_review(row, purpose) {
+            permit_after_review(row, &embedded, candidates);
+        }
+        Ok(report)
     }
 
     fn find_project_edition(
@@ -1168,6 +1254,45 @@ fn project_font(font: &ProjectFont, id: Option<&str>) -> FontInfo {
         license_unconfirmed: true,
         available: true,
     }
+}
+
+/// Whether the font has a license that ADR 0010 leaves to the user for PDF embedding.
+fn embedding_needs_review(row: &license::FontReport, purpose: FontPurpose) -> bool {
+    matches!(purpose, FontPurpose::PdfEmbed { .. })
+        && row
+            .license_kind
+            .is_some_and(|kind| crate::terms::standard_text(kind).is_some())
+        && row.selection == Some(FontSelection::Disabled("license_review_required".into()))
+}
+
+/// Lets the user add a permission for this font after reading everything ktav found.
+fn permit_after_review(
+    row: &mut license::FontReport,
+    embedded: &EmbeddedLicense,
+    candidates: Vec<crate::project_license::Candidate>,
+) {
+    // The font's own records may name the license when a document next to it is unknown.
+    let kind = row
+        .license_kind
+        .or(embedded.kind)
+        .filter(|kind| crate::terms::standard_text(*kind).is_some());
+    if let Some(kind) = kind {
+        row.references = license::references_for(kind, Use::Embedded);
+        if row.license_kind.is_some() {
+            row.reason = Some(license::embedding_review_reason(kind).into());
+        }
+    }
+    let standard = kind.filter(|kind| {
+        !candidates
+            .iter()
+            .any(|candidate| candidate.applies_text_of(*kind))
+    });
+    row.manual_confirmation_eligible = true;
+    row.terms = Some(license::Terms::new(
+        embedded,
+        candidates.into_iter().map(Into::into),
+        standard,
+    ));
 }
 
 #[allow(clippy::too_many_arguments)]

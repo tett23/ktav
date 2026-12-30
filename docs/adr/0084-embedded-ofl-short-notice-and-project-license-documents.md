@@ -1,6 +1,6 @@
 # ADR 0084: 埋め込み OFL 短縮告知文の判定とプロジェクト同梱ライセンス文書の安全な照合を導入する
 
-Status: accepted
+Status: superseded [{"part":"1. 案 A: 埋め込み OFL 1.1 標準短縮告知文の厳格な判定","by":["docs/adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md"],"kind":"supplement","note":"FAQ の URL で終わる OFL 1.1 の告知文と Apache-2.0 の告知文を許可リストに加える"},{"part":"2.2 フォントと同梱ライセンス文書の対応付け","by":["docs/adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md"],"kind":"replace","note":"汎用名文書を適用するフォントを限る"},{"part":"2.3 ライセンス種別の特定と矛盾検出","by":["docs/adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md"],"kind":"supplement","note":"既知の同じライセンスを指す URL の表記の違いと、文書の未知の SPDX 識別子を、矛盾として扱わない"},{"part":"2.4 `OS/2.fsType` 優先、添付文書、および `manual_confirmation_eligible`","by":["docs/adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md"],"kind":"replace","note":"規約を示したうえでの個別許可を認める"}]
 
 ## 文脈
 

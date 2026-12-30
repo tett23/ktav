@@ -6,6 +6,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
+pub use crate::terms::{Terms, TermsItem};
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
@@ -75,6 +77,12 @@ pub struct FontReport {
     pub manual_confirmation_eligible: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manual_permission_id: Option<String>,
+    /// What to read before adding a project permission for this font.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terms: Option<Terms>,
+    /// Other documents in the font's folder. They do not affect the decision.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nearby_documents: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -403,6 +411,8 @@ fn assess(font: &FontInfo, usage: Use, supported: bool) -> FontReport {
         selection_basis: None,
         manual_confirmation_eligible: false,
         manual_permission_id: None,
+        terms: None,
+        nearby_documents: Vec::new(),
     };
     if !supported {
         return review(report, "Review how this output includes its font files.");
@@ -478,7 +488,7 @@ fn assess_policy(
     report
 }
 
-fn embedding_review_reason(kind: LicenseKind) -> &'static str {
+pub(crate) fn embedding_review_reason(kind: LicenseKind) -> &'static str {
     match kind {
         LicenseKind::Mit => {
             "Review which portions of the font are embedded and how the MIT notice applies."
@@ -670,6 +680,43 @@ pub(crate) fn apply_manual_permission(
     };
     report.status = row.status;
     report.documents = row.documents.clone();
+}
+
+/// Stops a permission whose terms are no longer the ones that the user read.
+pub(crate) fn reject_changed_terms(report: &mut LicenseReport) {
+    let row = &mut report.fonts[0];
+    let documents: Vec<String> = row
+        .terms
+        .iter()
+        .flat_map(|terms| &terms.items)
+        .filter_map(|item| match item {
+            TermsItem::Document { path, .. } => Some(path.display().to_string()),
+            _ => None,
+        })
+        .collect();
+    let documents = if documents.is_empty() {
+        "no license documents".into()
+    } else {
+        documents.join(", ")
+    };
+    let folder = row
+        .path
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .map_or_else(
+            || "The font's folder".into(),
+            |folder| folder.display().to_string(),
+        );
+    row.reason = Some(format!(
+        "The terms next to this font are not the ones reviewed for its permission. {folder} now has {documents}. Read the current terms and register the permission again."
+    ));
+    row.selection = Some(FontSelection::Disabled("permission_terms_changed".into()));
+    row.selection_basis = None;
+    row.status = Status::Review;
+    row.documents.clear();
+    row.body_credit_required = None;
+    refresh_summary(report);
 }
 
 fn refresh_summary(report: &mut LicenseReport) {

@@ -108,7 +108,7 @@ Use a native build to download catalogs, find system fonts, compose fonts, or ch
 
 ## Record a project font permission
 
-If you verified permission to include a font whose embedded license is missing or contains only a link, you can record that permission for one face and use. The example below assumes a project with `manifest.toml` and `fonts/Example.ttf`. Use your own documented basis for the permission.
+If you verified permission to include a font that ktav cannot verify by itself, you can record that permission for one face and use. The example below assumes a project with `manifest.toml` and `fonts/Example.ttf`. Use your own documented basis for the permission.
 
 ```sh
 font_digest=$(shasum -a 256 fonts/Example.ttf | cut -d ' ' -f 1)
@@ -121,9 +121,11 @@ git add .ktav/font-permissions.json
 
 Commit the permission file so that another checkout can use it with the same font and any required documents. The other checkout can start with an empty ktav library. You can choose `pdf-subset`, `pdf-whole`, `html-bundle`, or `epub-bundle` and supply required accompanying files with `--document PROJECT_RELATIVE_PATH`. Use `ktav license permission list --project .` to find a permission ID and `ktav license permission revoke --project . --id PERMISSION_ID` to remove it.
 
+When ktav finds license terms that it cannot judge, `license check` lists them with a digest. Read them, then pass the digest with `--reviewed-terms`. The permission stops working when the license documents next to the font change. See the [specification](docs/specifications.md#規約を読んだうえでの個別許可) for the fonts this covers.
+
 A permission applies only to the selected bytes, face, and use. ktav still checks embedding flags and required documents. When project-mode JSON reports `manual_permission_id`, the caller can recheck that same permission before publishing.
 
-In project mode, ktav also verifies standard OFL 1.1 short embedded notices (when paired with a known OFL 1.1 URL and non-empty copyright notice) and matching license documents in the same directory as the font file. When a project license document establishes the license terms, JSON reports `selection_basis: "project_document"` with `evidence_documents` (relative path and SHA-256), and `html` / `epub` bundle checks attach that real file in `documents` with `required: true` and its UTF-8 `text`. Symlinks, parent directories, subdirectories, files larger than 1 MiB, non-UTF-8 files, and conflicting notices are rejected.
+In project mode, ktav also verifies standard OFL 1.1 short embedded notices (when paired with a known OFL 1.1 URL and non-empty copyright notice) and matching license documents in the same directory as the font file. A document named only `LICENSE`, `OFL`, or `COPYING` applies when the font itself identifies its license, or when the font has no license information and every font in the folder belongs to one family. Otherwise, name the document after the font, such as `LICENSE-Example.txt`. When a project license document establishes the license terms, JSON reports `selection_basis: "project_document"` with `evidence_documents` (relative path and SHA-256), and `html` / `epub` bundle checks attach that real file in `documents` with `required: true` and its UTF-8 `text`. Symlinks, parent directories, subdirectories, files larger than 1 MiB, non-UTF-8 files, and conflicting notices are rejected.
 
 ## Compose fonts
 

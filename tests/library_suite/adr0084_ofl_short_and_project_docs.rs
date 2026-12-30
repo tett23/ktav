@@ -18,9 +18,9 @@ const STIX_DESCRIPTION: &str = "This Font Software is licensed under the STIX Fo
 const STIX_URL: &str = "http://www.stixfonts.org/user_license.html";
 const OFL_URL: &str = "http://scripts.sil.org/OFL";
 
-type NameRecord = (u16, u16, Vec<u8>);
+pub(super) type NameRecord = (u16, u16, Vec<u8>);
 
-fn utf16(value: &str) -> Vec<u8> {
+pub(super) fn utf16(value: &str) -> Vec<u8> {
     value.encode_utf16().flat_map(u16::to_be_bytes).collect()
 }
 
@@ -51,7 +51,7 @@ fn name_table(records: &[NameRecord]) -> Vec<u8> {
     result
 }
 
-fn build_collection(faces: &[(&[NameRecord], Option<u16>)]) -> Vec<u8> {
+pub(super) fn build_collection(faces: &[(&[NameRecord], Option<u16>)]) -> Vec<u8> {
     let mut bytes = b"ttcf\0\x01\0\0".to_vec();
     bytes.extend((faces.len() as u32).to_be_bytes());
     bytes.resize(12 + faces.len() * 4, 0);
@@ -95,7 +95,7 @@ fn build_collection(faces: &[(&[NameRecord], Option<u16>)]) -> Vec<u8> {
     bytes
 }
 
-fn standalone_font(records: &[NameRecord], flags: Option<u16>) -> Vec<u8> {
+pub(super) fn standalone_font(records: &[NameRecord], flags: Option<u16>) -> Vec<u8> {
     let collection = build_collection(&[(records, flags)]);
     let directory = 16;
     let mut single = collection[directory..].to_vec();
@@ -108,7 +108,7 @@ fn standalone_font(records: &[NameRecord], flags: Option<u16>) -> Vec<u8> {
     single
 }
 
-fn font_records(
+pub(super) fn font_records(
     family: &str,
     copyright: Option<&str>,
     description: Option<&str>,
@@ -131,7 +131,7 @@ fn font_records(
     records
 }
 
-fn check_project(
+pub(super) fn check_project(
     state: &Path,
     project: &Path,
     rel_path: &str,
@@ -155,7 +155,7 @@ fn check_project(
     serde_json::to_value(report).unwrap()
 }
 
-fn check_project_cli(
+pub(super) fn check_project_cli(
     state: &Path,
     project: &Path,
     format: &str,
@@ -634,7 +634,7 @@ fn adr0084_i5_a1_a2_mixed_folder_matches_exact_font_license_documents() {
 }
 
 #[test]
-fn adr0084_i6_conflicts_unreadable_and_missing_copyright_stay_review() {
+fn adr0084_i6_adr0090_i3_i4_conflicts_unreadable_and_missing_copyright_stay_review() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
 
@@ -676,7 +676,7 @@ fn adr0084_i6_conflicts_unreadable_and_missing_copyright_stay_review() {
     assert_eq!(r["fonts"][0]["status"], "review");
     assert_eq!(r["fonts"][0]["manual_confirmation_eligible"], false);
 
-    // 2. Embedded unknown SPDX + valid LICENSE.txt.
+    // 2. Embedded unknown SPDX + valid LICENSE.txt. The user may review it (ADR 0090 I3).
     let project_spdx = make_project("unknown-spdx");
     fs::write(project_spdx.join("fonts/LICENSE.txt"), &valid_ofl).unwrap();
     let spdx_font = standalone_font(
@@ -699,7 +699,7 @@ fn adr0084_i6_conflicts_unreadable_and_missing_copyright_stay_review() {
     );
     assert_eq!(r["fonts"][0]["selection"]["status"], "disabled");
     assert_eq!(r["fonts"][0]["status"], "review");
-    assert_eq!(r["fonts"][0]["manual_confirmation_eligible"], false);
+    assert_eq!(r["fonts"][0]["manual_confirmation_eligible"], true);
 
     // 3. Embedded MIT vs project LICENSE.txt OFL-1.1.
     let project_conflict = make_project("embed-conflict");
@@ -747,7 +747,7 @@ fn adr0084_i6_conflicts_unreadable_and_missing_copyright_stay_review() {
     assert_eq!(r["fonts"][0]["status"], "review");
     assert_eq!(r["fonts"][0]["manual_confirmation_eligible"], false);
 
-    // 5. Missing copyright in both LICENSE-Foo.txt and nameID 0.
+    // 5. Missing copyright in both LICENSE-Foo.txt and nameID 0. The user may review it (ADR 0090 I3).
     let project_nocopy = make_project("no-copyright");
     fs::write(project_nocopy.join("fonts/LICENSE-Foo.txt"), OFL).unwrap();
     let nocopy_font = standalone_font(&font_records("Foo", None, None, None), Some(0));
@@ -762,7 +762,7 @@ fn adr0084_i6_conflicts_unreadable_and_missing_copyright_stay_review() {
     );
     assert_eq!(r["fonts"][0]["selection"]["status"], "disabled");
     assert_eq!(r["fonts"][0]["status"], "review");
-    assert_eq!(r["fonts"][0]["manual_confirmation_eligible"], false);
+    assert_eq!(r["fonts"][0]["manual_confirmation_eligible"], true);
 }
 
 #[test]

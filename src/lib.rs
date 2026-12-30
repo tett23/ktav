@@ -34,6 +34,7 @@ pub mod sha256;
 mod system;
 pub mod tar;
 pub mod tempfile;
+mod terms;
 mod var_instance;
 pub mod zip;
 
@@ -56,32 +57,6 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
-
-#[cfg(test)]
-pub(crate) mod sha256_test_observer {
-    use std::cell::RefCell;
-
-    thread_local! {
-        static INPUTS: RefCell<Vec<(Vec<u8>, usize)>> = const { RefCell::new(Vec::new()) };
-    }
-
-    pub(crate) fn observe(bytes: &[u8]) {
-        INPUTS.with_borrow_mut(|inputs| {
-            for (input, count) in inputs {
-                *count += usize::from(input == bytes);
-            }
-        });
-    }
-
-    pub(crate) fn count<T>(inputs: &[&[u8]], run: impl FnOnce() -> T) -> (T, Vec<usize>) {
-        INPUTS.with_borrow_mut(|tracked| {
-            *tracked = inputs.iter().map(|input| (input.to_vec(), 0)).collect();
-        });
-        let output = run();
-        let counts = INPUTS.with_borrow_mut(|tracked| tracked.drain(..).map(|(_, n)| n).collect());
-        (output, counts)
-    }
-}
 
 /// Returns a lowercase hexadecimal SHA-256 digest.
 pub fn sha256(bytes: &[u8]) -> String {
@@ -246,4 +221,30 @@ fn conflict(path: &Path) -> Error {
     let mut error = Error::new("conflict", format!("File conflict at {}", path.display()));
     error.path = Some(path.to_path_buf());
     error
+}
+
+#[cfg(test)]
+pub(crate) mod sha256_test_observer {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static INPUTS: RefCell<Vec<(Vec<u8>, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn observe(bytes: &[u8]) {
+        INPUTS.with_borrow_mut(|inputs| {
+            for (input, count) in inputs {
+                *count += usize::from(input == bytes);
+            }
+        });
+    }
+
+    pub(crate) fn count<T>(inputs: &[&[u8]], run: impl FnOnce() -> T) -> (T, Vec<usize>) {
+        INPUTS.with_borrow_mut(|tracked| {
+            *tracked = inputs.iter().map(|input| (input.to_vec(), 0)).collect();
+        });
+        let output = run();
+        let counts = INPUTS.with_borrow_mut(|tracked| tracked.drain(..).map(|(_, n)| n).collect());
+        (output, counts)
+    }
 }
