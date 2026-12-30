@@ -22,7 +22,7 @@ use std::{
 
 const OFL: &str = include_str!("../../src/catalog/ofl-1.1.txt");
 const APACHE: &str = include_str!("../../src/catalog/licenses/Apache-2.0.txt");
-const GPL: &str = include_str!("../../src/catalog/licenses/GPL-3.0-only.txt");
+const GPL: &str = include_str!("../../src/catalog/licenses/GPL-2.0-only.txt");
 const PROHIBITED: &str = "Commercial use, redistribution and embedding are prohibited.";
 const FREE: &str = "Free for commercial use. Embedding in PDF documents is permitted.";
 const COPYRIGHT: Option<&str> = Some("Copyright 2024 Test Foundry");
@@ -482,6 +482,18 @@ fn adr0090_i4_technical_limits_unreadable_names_and_conflicts_refuse_permissions
         ("unreadable names", broken, Some(0), None),
         ("two licenses", two_licenses, Some(0), None),
         (
+            "license without rules in the font",
+            font_records("Alpha", COPYRIGHT, Some(GPL), None),
+            Some(0),
+            None,
+        ),
+        (
+            "license without rules against a document",
+            font_records("Alpha", COPYRIGHT, Some(GPL), None),
+            Some(0),
+            Some(("LICENSE-Alpha.txt", &ofl)),
+        ),
+        (
             "two SPDX lines",
             font_records("Alpha", COPYRIGHT, Some(&both), None),
             Some(0),
@@ -612,11 +624,12 @@ fn adr0090_i5_a3_apache_and_mit_pdf_embedding_needs_a_permission() {
                     "{label}"
                 ),
                 Some(text) => {
-                    assert_eq!(last["text"], text, "{label}");
-                    assert!(
-                        items.iter().all(|item| item["source"] != "standard"),
-                        "{label}"
-                    );
+                    // An identifier alone does not show the user the license.
+                    let abbreviated = text == mit;
+                    assert_eq!(items[1]["text"], text, "{label}");
+                    assert_eq!(items[1]["applied"], true, "{label}");
+                    assert_eq!(items.len(), 2 + usize::from(abbreviated), "{label}");
+                    assert_eq!(last["source"] == "standard", abbreviated, "{label}");
                 }
             }
             assert_eq!(

@@ -31,7 +31,7 @@ pub enum TermsItem {
         applied: bool,
         text: Option<String>,
     },
-    /// The text bundled with ktav, when no document has the text of a known license.
+    /// The text bundled with ktav, when no applied document has the full text.
     Standard {
         kind: LicenseKind,
         sha256: String,

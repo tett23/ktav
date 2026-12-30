@@ -36,6 +36,11 @@ impl Candidate {
         self.text.is_some()
     }
 
+    /// Whether the font uses this document and it has the full text of `kind`.
+    pub(crate) fn applies_text_of(&self, kind: LicenseKind) -> bool {
+        self.applied && self.text.as_deref().and_then(full_text_kind) == Some(kind)
+    }
+
     fn evidence(&self) -> LicenseDocument {
         LicenseDocument {
             path: self.path.clone(),
@@ -162,7 +167,7 @@ pub(crate) fn assess(
         let documents = evidence(candidates, Candidate::readable);
         return rejected("embedded_license_unreadable", false, documents);
     }
-    if embedded.known_conflict {
+    if embedded.review_blocked {
         let documents = evidence(candidates, Candidate::readable);
         return rejected("embedded_license_unverified", false, documents);
     }
@@ -300,9 +305,14 @@ enum DocKind {
     Unknown,
 }
 
+/// The license whose full text `text` has, unlike a mere SPDX identifier.
+fn full_text_kind(text: &str) -> Option<LicenseKind> {
+    license_text::kind(text)
+        .or_else(|| embedded_license::identify_canonical_text(&embedded_license::normalize(text)))
+}
+
 fn identify_document_kind(text: &str) -> DocKind {
-    let text_kind = license_text::kind(text)
-        .or_else(|| embedded_license::identify_canonical_text(&embedded_license::normalize(text)));
+    let text_kind = full_text_kind(text);
     let spdx = embedded_license::spdx_kinds(text);
     let mut kinds = text_kind.into_iter().chain(spdx.iter().copied().flatten());
     let first = kinds.next();

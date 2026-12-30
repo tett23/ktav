@@ -953,7 +953,7 @@ impl Library {
                             ..
                         } => row.reason = detail.or(row.reason.take()),
                         _ if same_kind
-                            && !embedded.known_conflict
+                            && !embedded.review_blocked
                             && embedded.status != crate::LicenseStatus::Unreadable =>
                         {
                             permit_after_review(row, &embedded, candidates);
@@ -1027,7 +1027,7 @@ impl Library {
                 ) && candidates.is_empty();
                 review = !eligible
                     && embedded.kind.is_none()
-                    && !embedded.known_conflict
+                    && !embedded.review_blocked
                     && embedded.status != crate::LicenseStatus::Unreadable;
                 let source = embedded_source(font, bytes, &embedded);
                 project_report(
@@ -1252,7 +1252,10 @@ fn permit_after_review(
     if let Some(kind) = row.license_kind {
         row.reason = Some(license::embedding_review_reason(kind).into());
         row.references = license::references_for(kind, Use::Embedded);
-        standard = (!candidates.iter().any(|candidate| candidate.applied)).then_some(kind);
+        standard = (!candidates
+            .iter()
+            .any(|candidate| candidate.applies_text_of(kind)))
+        .then_some(kind);
     }
     row.manual_confirmation_eligible = true;
     row.terms = Some(license::Terms::new(

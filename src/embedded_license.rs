@@ -99,9 +99,10 @@ pub struct EmbeddedLicense {
     pub(crate) internal_conflict: bool,
     #[serde(skip)]
     pub(crate) invalid_spdx: bool,
-    /// The records name more than one known license.
+    /// The records name more than one known license, or one that ktav has no rules for,
+    /// so reading the terms cannot settle them (ADR 0090).
     #[serde(skip)]
-    pub(crate) known_conflict: bool,
+    pub(crate) review_blocked: bool,
 }
 
 impl EmbeddedLicense {
@@ -170,7 +171,7 @@ impl EmbeddedLicense {
             multiple_faces: false,
             internal_conflict: false,
             invalid_spdx: false,
-            known_conflict: false,
+            review_blocked: false,
         }
     }
 
@@ -186,7 +187,9 @@ impl EmbeddedLicense {
             internal_conflict,
             invalid_spdx,
         } = assess_detail(&info);
-        let known_conflict = matches!(unique_kind(&declared_kinds(&info)), UniqueKind::Conflict);
+        let kinds = declared_kinds(&info);
+        let review_blocked = matches!(unique_kind(&kinds), UniqueKind::Conflict)
+            || kinds.contains(&LicenseKind::Other);
         let fs_type = match info.fs_type {
             FsType::Missing => EmbeddingFlags::Missing,
             FsType::Unreadable => EmbeddingFlags::Unreadable,
@@ -210,7 +213,7 @@ impl EmbeddedLicense {
             multiple_faces,
             internal_conflict,
             invalid_spdx,
-            known_conflict,
+            review_blocked,
         }
     }
 }
