@@ -1,0 +1,110 @@
+-- The skeletons: only the kind, the points and the direction of each stroke.
+import golem::layout::*
+import golem::types::*
+import "./pen.emet"
+
+-- Parts, defined once ----------------------------------------------------
+
+roof :: List Limb
+roof = [Stem Open 500 40 190, Drop (N 190 120 92 Thin) (N 132 340 114 Thick), Flat 175 850 190, Fall Shoulder [N 852 190 120 Mid, N 762 318 138 Tip]]
+
+legs :: List Limb
+legs = [Fall Joined [N 410 545 95 Thick, N 318 805 123 Thick, N 50 955 158 Tip], Bend Joined 585 545 910 902 912 728]
+
+-- Glyphs -------------------------------------------------------------------
+
+@block
+pub u306e :: Drawing
+u306e = glyph "の" ([Kana [N 532 158 94 Mid, N 437 512 120 Mid, N 278 690 180 Thick, N 165 470 (-88) Mid, N 480 168 0 Thin, N 815 450 92 Thick, N 480 795 165 Tip]])
+
+@block
+pub u306f :: Drawing
+u306f = glyph "は" ([Kana [N 235 180 60 Entry, N 262 270 95 Thick, N 178 600 91 Mid, N 255 835 62 Stop], Kana [N 206 716 (-48) Thin, N 322 520 (-72) Tip], Kana [N 452 372 35 Entry, N 560 388 0 Mid, N 800 328 (-12) Stop], Kana [N 585 150 25 Entry, N 655 260 92 Thick, N 655 480 87 Mid, N 678 700 90 Mid, N 555 835 180 Thick, N 432 755 (-90) Thin, N 560 678 5 Thin, N 700 718 28 Mid, N 840 815 42 Stop]])
+
+@block
+pub u3057 :: Drawing
+u3057 = glyph "し" ([Kana [N 375 112 30 Entry, N 440 235 92 Thick, N 352 630 91 Mid, N 575 872 0 Thick, N 858 680 (-58) Tip]])
+
+@block
+pub u305f :: Drawing
+u305f = glyph "た" ([Kana [N 325 108 25 Entry, N 372 200 98 Mid, N 208 875 104 Stop], Kana [N 130 350 40 Entry, N 215 390 0 Mid, N 470 285 (-25) Stop], Kana [N 590 325 (-20) Entry, N 700 315 12 Mid, N 802 382 48 Stop], Kana [N 505 720 62 Tip, N 585 798 28 Thin, N 690 822 2 Mid, N 825 812 (-4) Stop]])
+
+@block
+pub u308b :: Drawing
+u308b = glyph "る" ([Kana [N 372 262 15 Entry, N 455 252 (-16) Mid, N 565 190 0 Thin, N 620 245 98 Mid, N 500 420 128 Mid, N 318 660 122 Stop], Kana [N 415 528 (-42) Thin, N 600 460 0 Thin, N 748 620 92 Thick, N 560 808 180 Mid, N 440 758 (-90) Thin, N 515 706 0 Thin, N 630 780 55 Thin]])
+
+@block
+pub u3068 :: Drawing
+u3068 = glyph "と" ([Kana [N 408 122 25 Entry, N 500 205 95 Thick, N 464 400 90 Mid, N 535 528 52 Thin], Kana [N 676 468 160 Entry, N 520 540 152 Mid, N 374 705 92 Mid, N 555 850 0 Thick, N 718 832 (-4) Stop]])
+
+@block
+pub u3042 :: Drawing
+u3042 = glyph "あ" ([Kana [N 295 222 40 Entry, N 385 258 0 Mid, N 655 182 (-20) Stop], Kana [N 430 75 20 Entry, N 505 165 95 Thick, N 462 420 92 Mid, N 525 765 68 Stop], Kana [N 562 340 50 Entry, N 606 420 98 Mid, N 490 650 127 Mid, N 285 788 182 Thick, N 205 690 (-90) Mid, N 580 388 (-2) Thin, N 822 600 92 Thick, N 440 935 160 Tip]])
+
+@block
+pub u308c :: Drawing
+u308c = glyph "れ" ([Kana [N 240 112 40 Entry, N 285 200 92 Thick, N 262 500 92 Mid, N 265 850 88 Stop], Kana [N 118 348 30 Entry, N 185 362 (-5) Mid, N 292 314 (-28) Thin], Kana [N 292 314 116 Thin, N 145 725 112 Stop], Kana [N 232 575 (-55) Thin, N 545 222 0 Thin, N 655 360 92 Thick, N 592 630 92 Mid, N 715 745 0 Thick, N 888 625 (-58) Tip]])
+
+@block
+pub u3092 :: Drawing
+u3092 = glyph "を" ([Kana [N 232 192 35 Entry, N 340 232 0 Mid, N 600 160 (-20) Stop], Kana [N 395 80 30 Entry, N 462 150 100 Mid, N 215 610 124 Stop], Kana [N 345 440 (-45) Thin, N 440 378 0 Thin, N 540 500 92 Thick, N 515 755 92 Stop], Kana [N 852 418 150 Entry, N 620 535 158 Mid, N 348 745 92 Mid, N 500 876 0 Thick, N 718 830 (-8) Stop]])
+
+@block
+pub u306a :: Drawing
+u306a = glyph "な" ([Kana [N 360 135 20 Entry, N 408 200 98 Mid, N 240 695 112 Stop], Kana [N 178 265 38 Entry, N 260 290 0 Mid, N 505 230 (-20) Stop], Kana [N 640 268 5 Entry, N 735 288 28 Mid, N 818 368 52 Stop], Kana [N 592 445 70 Entry, N 605 560 85 Mid, N 632 735 92 Mid, N 505 868 180 Thick, N 385 790 (-90) Thin, N 515 712 4 Thin, N 650 748 28 Mid, N 785 840 42 Stop]])
+
+@block
+pub u304b :: Drawing
+u304b = glyph "か" ([Kana [N 205 345 42 Entry, N 285 380 0 Mid, N 490 318 (-8) Thin, N 585 440 92 Thick, N 465 738 180 Mid, N 358 610 (-115) Tip], Kana [N 435 145 30 Entry, N 492 215 98 Mid, N 215 770 124 Stop], Kana [N 735 315 30 Entry, N 840 395 50 Mid, N 902 545 78 Stop]])
+
+@block
+pub u3059 :: Drawing
+u3059 = glyph "す" ([Kana [N 125 310 42 Entry, N 215 345 0 Mid, N 640 268 0 Mid, N 862 284 6 Stop], Kana [N 480 88 20 Entry, N 555 190 92 Thick, N 552 420 88 Mid, N 572 590 95 Mid, N 488 700 180 Thick, N 418 600 (-90) Thin, N 500 508 0 Thin, N 628 625 95 Mid, N 385 908 148 Tip]])
+
+@block
+pub u4eba :: Drawing
+u4eba = glyph "人" ([Fall Open [N 445 60 90 Thick, N 372 560 107 Thick, N 72 941 153 Tip], Sweep [N 470 250 78 Thin, N 800 832 42 Thick, N 958 890 10 Tip]])
+
+@block
+pub u5fd8 :: Drawing
+u5fd8 = glyph "忘" ([Stem Open 500 40 195, Bar 212 920 195, Stem Lap 212 195 452, Bar 175 870 437, Drop (N 192 600 88 Thin) (N 135 835 115 Thick), Bend Open 340 560 735 868 722 660, Drop (N 470 545 40 Thin) (N 545 705 100 Thick), Drop (N 735 565 35 Thin) (N 925 795 72 Thick)])
+
+@block
+pub u7d42 :: Drawing
+u7d42 = glyph "終" ([Fall Open [N 262 65 112 Thick, N 130 345 138 Tip], Drop (N 60 262 30 Thin) (N 178 385 62 Thick), Fall Open [N 380 245 120 Thick, N 190 500 128 Tip], Flat 45 385 520, Drop (N 345 432 45 Thin) (N 412 560 75 Thick), Stem Joined 270 515 970, Fall Open [N 165 640 112 Thick, N 48 880 124 Tip], Drop (N 330 660 50 Thin) (N 418 805 78 Thick), Fall Open [N 600 50 106 Thick, N 410 385 134 Tip], Flat 575 800 205, Fall Shoulder [N 802 205 108 Thick, N 650 480 126 Thick, N 402 685 145 Tip], Sweep [N 595 275 72 Thin, N 862 565 38 Thick, N 990 605 10 Tip], Drop (N 610 585 45 Thin) (N 710 735 75 Thick), Drop (N 540 775 22 Thin) (N 775 925 48 Thick)])
+
+@block
+pub u671d :: Drawing
+u671d = glyph "朝" ([Bar 28 560 190, Stem Open 318 45 350, Stem Lap 165 340 660, Flat 165 470 340, Stem Shoulder 470 340 640, Flat 165 470 455, Flat 165 470 575, Bar 15 575 725, Stem Joined 318 575 980, Fall Lap [N 622 165 90 Thick, N 624 500 92 Thick, N 400 975 128 Tip], Flat 622 880 165, Hook Shoulder 885 165 925 700 865, Flat 625 885 360, Flat 625 885 545])
+
+@block
+pub u5b57 :: Drawing
+u5b57 = glyph "字" (roof ++ [Flat 240 670 345, Fall Shoulder [N 672 345 125 Mid, N 510 478 150 Tip], Hook Joined 505 455 925 360 865, Bar 45 940 610])
+
+@block
+pub u5bb6 :: Drawing
+u5bb6 = glyph "家" (part 0.98 8 1 (0 - 8) roof ++ [Bar 235 750 335, Fall Joined [N 495 345 138 Mid, N 60 590 158 Tip], Wind Joined [N 405 455 42 Thin, N 552 740 90 Thick, N 488 908 165 Mid, N 400 870 (-150) Tip], Fall Joined [N 465 505 140 Mid, N 70 730 160 Tip], Fall Joined [N 545 610 135 Mid, N 65 875 165 Tip], Fall Open [N 775 415 122 Thick, N 600 600 142 Tip], Sweep [N 515 380 65 Thin, N 845 780 42 Thick, N 985 812 10 Tip]])
+
+@block
+pub u9053 :: Drawing
+u9053 = glyph "道" ([Drop (N 430 60 45 Thin) (N 545 185 75 Thick), Fall Open [N 712 45 112 Mid, N 540 355 130 Tip], Bar 300 945 245, Stem Lap 430 375 840, Flat 430 785 375, Stem Shoulder 785 375 815, Flat 430 785 510, Flat 430 785 640, Flat 430 785 775, Drop (N 95 105 40 Thin) (N 222 260 65 Thick), Flat 45 205 450, Stem Shoulder 208 450 812, Fall Open [N 45 905 (-28) Thick, N 222 806 (-26) Tip], Sweep [N 204 798 48 Thin, N 780 905 (-3) Thick, N 978 872 (-10) Tip]])
+
+@block
+pub u898b :: Drawing
+u898b = glyph "見" ([Stem Lap 265 125 660, Flat 265 745 125, Stem Shoulder 745 125 630, Flat 265 745 270, Flat 265 745 412, Flat 265 745 555] ++ legs)
+
+@block
+pub u624b :: Drawing
+u624b = glyph "手" ([Fall Open [N 800 95 165 Thick, N 500 155 172 Mid, N 55 175 178 Tip], Bar 180 850 375, Bar 65 955 575, Hook Joined 535 140 945 355 850])
+
+@block
+pub u5149 :: Drawing
+u5149 = glyph "光" ([Stem Open 485 50 435, Drop (N 245 150 55 Thin) (N 368 350 68 Thick), Fall Open [N 755 125 116 Thick, N 565 420 132 Tip], Bar 30 965 435] ++ part 1.06 (0 - 34.6) 1.2126 (0 - 221) legs)
+
+@block
+pub u884c :: Drawing
+u884c = glyph "行" ([Fall Open [N 335 60 118 Thick, N 45 360 140 Tip], Fall Open [N 335 260 115 Thick, N 25 710 134 Tip], Stem Joined 278 455 975, Bar 460 890 135, Bar 395 960 390, Hook Joined 745 390 930 530 850])
+
+@block
+pub u98a8 :: Drawing
+u98a8 = glyph "風" ([Fall Lap [N 202 110 90 Thick, N 205 450 92 Thick, N 52 955 124 Tip], Flat 202 735 110, Wind Shoulder [N 735 110 90 Thick, N 742 440 84 Thick, N 898 850 8 Thick, N 985 690 (-78) Tip], Fall Open [N 610 215 165 Mid, N 262 278 174 Tip], Stem Joined 445 240 790, Stem Lap 315 405 660, Flat 315 610 405, Stem Shoulder 610 405 625, Flat 315 610 590, Fall Open [N 250 815 (-6) Mid, N 650 765 (-8) Tip], Drop (N 575 690 40 Thin) (N 700 835 65 Thick)])

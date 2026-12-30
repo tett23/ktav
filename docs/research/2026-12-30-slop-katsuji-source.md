@@ -107,3 +107,15 @@ CC0 は、宣言する者が持つ権利だけを手放す。活字の形に残�
 - [S8] Directive (EU) 2019/790, Article 14。CELEX 32019L0790
 - [S9] 秀英体・活版印刷デジタルライブラリーの利用条件。<https://archives.ichigaya-letterpress.jp/library/terms/>
 - [S10] 国立国会図書館 NDL ラボ「次世代デジタルライブラリー」。テキストデータと画像データを PDM (パブリック・ドメイン・マーク) とし、API は、営利目的で継続的に使う場合を除き申請なしで使える。<https://lab.ndl.go.jp/service/tsugidigi/>
+
+## Emet で描き直した 24 字と凍結
+
+2026-12-30 に、24 字だけを Emet で描き直した。
+この版は、上の表と `glyphs/` の 116 字とは別のもので、[`emet/`](../../fonts/slop-katsuji-mincho-trial/emet/) に置く。
+`slop.emet` は字ごとの骨格と、使い回す部品を持つ。
+`pen.emet` は、太さの表、左右の辺、端、つなぎ目、縦の軸の規則を持つ。
+`emet/glyphs/` の SVG は、golem の `dcadec2a4` で `golem svg slop.emet --entry u4eba --style style.toml -o u4eba.svg` のように一字ずつ書き出した。
+
+同じ日に、メンテナーが Slop の作業を凍結した。
+字形はメンテナーの求める水準に達していないので、フォントには使わない。
+この枝は main に入れない。

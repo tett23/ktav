@@ -1,0 +1,552 @@
+-- The outlines of the whole face. A glyph gives only its skeleton: the kind
+-- of each stroke, the points it runs through and the direction there. Every
+-- width, end, corner and position is decided here, by one table.
+import golem::layout::*
+import golem::types::*
+
+-- Units are 1/1000 of the body, y downwards.
+
+-- The table -------------------------------------------------------------
+
+pub data Widths = Widths { pub stem :: Rat, pub bar :: Rat, pub tip :: Rat, pub thick :: Rat, pub mid :: Rat, pub thin :: Rat, pub entry :: Rat, pub stop :: Rat, pub uroW :: Rat, pub uroH :: Rat, pub central :: Rat, pub boxShare :: Rat }
+
+pub t :: Widths
+t = Widths { stem = 75, bar = 30, tip = 8, thick = 75, mid = 54, thin = 36, entry = 54, stop = 63, uroW = 104, uroH = 60, central = 45, boxShare = 0.5 }
+
+-- Numbers and vectors --------------------------------------------------
+
+pub data V = V Rat Rat
+
+rnd :: Rat -> Rat
+rnd x = Ratio.fromInt (Ratio.round (x * 65536)) / 65536
+
+tenth :: Rat -> Rat
+tenth x = Ratio.fromInt (Ratio.round (x * 10)) / 10
+
+root :: Rat -> Rat
+root x = case x <= 0 of {
+  True -> 0
+  False -> newton 24 x (x / 2 + 0.5)
+}
+
+newton :: Int -> Rat -> Rat -> Rat
+newton n x y = case n < 1 of {
+  True -> y
+  False -> newton (n - 1) x (rnd ((y + x / y) / 2) + 1 / 65536)
+}
+
+mag :: Rat -> Rat
+mag x = case x < 0 of {
+  True -> 0 - x
+  False -> x
+}
+
+least :: Rat -> Rat -> Rat
+least a b = case a < b of {
+  True -> a
+  False -> b
+}
+
+most :: Rat -> Rat -> Rat
+most a b = case a < b of {
+  True -> b
+  False -> a
+}
+
+add :: V -> V -> V
+add (V a b) (V c d) = V (a + c) (b + d)
+
+sub :: V -> V -> V
+sub (V a b) (V c d) = V (a - c) (b - d)
+
+mul :: Rat -> V -> V
+mul k (V a b) = V (rnd (k * a)) (rnd (k * b))
+
+dot :: V -> V -> Rat
+dot (V a b) (V c d) = rnd (a * c + b * d)
+
+cross :: V -> V -> Rat
+cross (V a b) (V c d) = rnd (a * d - b * c)
+
+size :: V -> Rat
+size v = root (dot v v)
+
+unit :: V -> V
+unit v = scaled v (size v)
+
+scaled :: V -> Rat -> V
+scaled v s = case s <= 0 of {
+  True -> V 1 0
+  False -> mul (1 / s) v
+}
+
+-- The side to the right of a stroke that runs down, above one that runs right.
+side :: V -> V
+side (V a b) = V b (0 - a)
+
+back :: V -> V
+back (V a b) = V (0 - a) (0 - b)
+
+-- The unit vector of an angle in degrees: 0 runs right, 90 runs down.
+towards :: Rat -> V
+towards a = case a > 180 of {
+  True -> towards (a - 360)
+  False -> case a < (0 - 180) of {
+    True -> towards (a + 360)
+    False -> turned (rnd (a * 0.01745329252))
+  }
+}
+
+turned :: Rat -> V
+turned r = unit (V (series 1 1 (rnd (r * r)) 1) (series r r (rnd (r * r)) 2))
+
+-- The Taylor series of cosine (from 1) and sine (from 2).
+series :: Rat -> Rat -> Rat -> Rat -> Rat
+series total term sq n = case n > 17 of {
+  True -> total
+  False -> grown total (rnd (0 - term * sq / (n * (n + 1)))) sq n
+}
+
+grown :: Rat -> Rat -> Rat -> Rat -> Rat
+grown total term sq n = series (total + term) term sq (n + 2)
+
+-- Curves ----------------------------------------------------------------
+
+pub data Seg = L V V | C V V V V
+
+-- The cubic that leaves a in the direction u and reaches b in the direction
+-- w, by Hobby's rule for the length of the handles.
+curve :: V -> V -> V -> V -> Seg
+curve a u b w = bent a u b w (size (sub b a)) (unit (sub b a))
+
+bent :: V -> V -> V -> V -> Rat -> V -> Seg
+bent a u b w s c = case s < 1 of {
+  True -> L a b
+  False -> C a (add a (mul (s * hobby (cross u c) (dot u c) (cross c w) (dot c w)) u)) (sub b (mul (s * hobby (cross c w) (dot c w) (cross u c) (dot u c)) w)) b
+}
+
+hobby :: Rat -> Rat -> Rat -> Rat -> Rat
+hobby st ct sf cf = least 0.9 (most 0.12 (rnd ((2 + 1.41421356 * (st - sf / 16) * (sf - st / 16) * (ct - cf)) / (3 * (1 + 0.61803399 * ct + 0.38196601 * cf)))))
+
+turnBack :: List Seg -> List Seg
+turnBack xs = List.map flipped (List.reverse xs)
+
+flipped :: Seg -> Seg
+flipped (L a b) = L b a
+flipped (C a b c d) = C d c b a
+
+begin :: List Seg -> V
+begin [] = V 0 0
+begin (L a _ : _) = a
+begin (C a _ _ _ : _) = a
+
+finish :: List Seg -> V
+finish xs = begin (turnBack xs)
+
+-- Strokes of changing width ----------------------------------------------
+
+-- A point of a stroke: place, direction, half width, and how fast the half
+-- width grows there.
+pub data K = K V V Rat Rat
+
+pub data W = W V V Rat
+
+-- The growth at each point: nothing at a widest or thinnest point, and the
+-- gentler of the two neighbours elsewhere, so that no edge swells between points.
+grow :: List W -> List K
+grow [] = []
+grow (W p d h : []) = [K p d h 0]
+grow (W p d h : W q e j : rest) = K p d h (pace p h q j) : growing (pace p h q j) (W q e j : rest)
+
+growing :: Rat -> List W -> List K
+growing _ [] = []
+growing g (W p d h : []) = [K p d h g]
+growing g (W p d h : W q e j : rest) = K p d h (gentle g (pace p h q j)) : growing (pace p h q j) (W q e j : rest)
+
+pace :: V -> Rat -> V -> Rat -> Rat
+pace p h q j = rnd ((j - h) / most 1 (size (sub q p)))
+
+gentle :: Rat -> Rat -> Rat
+gentle a b = case a * b <= 0 of {
+  True -> 0
+  False -> case mag a < mag b of {
+    True -> a
+    False -> b
+  }
+}
+
+-- One edge of the stroke as a curve of its own: s is 1 for the side of
+-- `side`, -1 for the other.
+edge :: Rat -> List K -> List Seg
+edge s (a : b : rest) = curve (edgeAt s a) (edgeDir s a) (edgeAt s b) (edgeDir s b) : edge s (b : rest)
+edge _ _ = []
+
+edgeAt :: Rat -> K -> V
+edgeAt s (K p d h _) = add p (mul (s * h) (side d))
+
+edgeDir :: Rat -> K -> V
+edgeDir s (K _ d _ g) = unit (add d (mul (s * g) (side d)))
+
+-- Ends --------------------------------------------------------------------
+
+pub data End = Cut | Corner | Rest
+
+-- The start of a brush stroke: one corner on the side that faces the upper
+-- left, and a curve from it into the other edge.
+startEnd :: End -> K -> List Seg
+startEnd Corner (K p d h g) = case dot (side d) (V (0 - 1) (0 - 1)) > 0 of {
+  True -> cornerAt 1 (K p d h g)
+  False -> turnBack (cornerAt (0 - 1) (K p d h g))
+}
+startEnd _ k = [L (edgeAt (0 - 1) k) (edgeAt 1 k)]
+
+-- From the plain edge to the edge with the corner.
+cornerAt :: Rat -> K -> List Seg
+cornerAt s (K p d h g) = turnBack [L (edgeAt s (K p d h g)) (tipAt s (K p d h g)), curve (tipAt s (K p d h g)) (unit (add (mul (0 - s) (side d)) (mul 0.3 d))) (edgeAt (0 - s) (K p d h g)) (edgeDir (0 - s) (K p d h g))]
+
+tipAt :: Rat -> K -> V
+tipAt s (K p d h g) = add (edgeAt s (K p d h g)) (mul (0 - 1.1 * h) d)
+
+-- From the side of `side` round to the other.
+lastEnd :: End -> K -> List Seg
+lastEnd Rest (K p d h g) = [curve (edgeAt 1 (K p d h g)) (edgeDir 1 (K p d h g)) (restAt p d h) (back (side d)), curve (restAt p d h) (back (side d)) (edgeAt (0 - 1) (K p d h g)) (back (edgeDir (0 - 1) (K p d h g)))]
+lastEnd _ k = [L (edgeAt 1 k) (edgeAt (0 - 1) k)]
+
+restAt :: V -> V -> Rat -> V
+restAt p d h = add p (mul (0.8 * h) d)
+
+ribbon :: End -> End -> List W -> List Seg
+ribbon a b ws = ribboned a b (grow ws)
+
+ribboned :: End -> End -> List K -> List Seg
+ribboned a b ks = startEnd a (firstOf ks) ++ edge 1 ks ++ lastEnd b (firstOf (List.reverse ks)) ++ turnBack (edge (0 - 1) ks)
+
+firstOf :: List K -> K
+firstOf (k : _) = k
+firstOf [] = K (V 0 0) (V 1 0) 0 0
+
+-- The skeleton --------------------------------------------------------------
+
+-- What the brush does at a point of a kana stroke.
+pub data Role = Entry | Thick | Mid | Thin | Tip | Stop
+
+pub data N = N Rat Rat Rat Role
+
+pub data Head = Open | Joined | Lap | Shoulder
+
+pub data Limb = Bar Rat Rat Rat | Flat Rat Rat Rat | Stem Head Rat Rat Rat | Hook Head Rat Rat Rat Rat Rat | Bend Head Rat Rat Rat Rat Rat Rat | Fall Head (List N) | Sweep (List N) | Drop N N | Wind Head (List N) | Kana (List N)
+
+-- Contours of a stroke -------------------------------------------------------
+
+-- v is the width of a stem of this glyph.
+contours :: Rat -> Limb -> List (List Seg)
+contours _ (Bar x0 x1 y) = [barWith x0 x1 y (t.bar / 2)]
+contours _ (Flat x0 x1 y) = [poly [V x0 (y - t.bar / 2), V x1 (y - t.bar / 2), V x1 (y + t.bar / 2), V x0 (y + t.bar / 2)]]
+contours v (Stem Open x y0 y1) = [headed x y0 v ++ poly3 (V (x + v / 2) (y0 + 1.4 * v)) (V (x + v / 2) y1) (V (x - v / 2) y1) (V (x - v / 2) y0)]
+contours v (Stem Joined x y0 y1) = [poly [V (x - v / 2) y0, V (x + v / 2) y0, V (x + v / 2) y1, V (x - v / 2) y1]]
+contours v (Stem Lap x y0 y1) = [lapped x y0 y1 v]
+contours v (Stem Shoulder x y0 y1) = [ear x y0 v, poly [V (x - v / 2) y0, V (x + v / 2) y0, V (x + v / 2) y1, V (x - v / 2) y1]]
+contours v (Hook Open x y0 y1 tx ty) = [headed x y0 v ++ hooked x (y0 + 1.4 * v) y1 tx ty v ++ [L (V (x - v / 2) (y1 - 1.35 * v)) (V (x - v / 2) y0)]]
+contours v (Hook Shoulder x y0 y1 tx ty) = ear x y0 v : contours v (Hook Joined x y0 y1 tx ty)
+contours v (Hook _ x y0 y1 tx ty) = [L (V (x - v / 2) y0) (V (x + v / 2) y0) : hooked x y0 y1 tx ty v ++ [L (V (x - v / 2) (y1 - 1.35 * v)) (V (x - v / 2) y0)]]
+contours v (Bend Open x y0 xr yb tx ty) = contours v (Stem Open x y0 (yb - v)) ++ contours v (Bend Joined x (yb - 1.5 * v) xr yb tx ty)
+contours v (Bend _ x y0 xr yb tx ty) = [bend x y0 xr (yb + 0.48 * v) (yb - 0.44 * v) tx ty v]
+contours v (Fall h (N x y a r : ns)) = [fallen h (v * fallShare r) (grow (fallWidths (v * fallShare r) (List.length ns + 1) 0 (N x y a r : ns)))]
+contours _ (Fall _ []) = []
+contours v (Sweep (N ax ay aa _ : N bx by ba _ : N cx cy _ _ : _)) = [sweep (W (V ax ay) (towards aa) (0.2 * v)) (V bx by) (towards ba) (V cx cy) v]
+contours _ (Sweep _) = []
+contours v (Drop (N ax ay aa _) (N bx by ba _)) = [drop (V ax ay) (towards aa) (V bx by) (towards ba) (1.04 * v)]
+contours v (Wind Shoulder (N ax ay aa r : ns)) = [ear ax ay (0.86 * v), ribbon Cut Cut (windWidths v (N ax ay aa r : ns))]
+contours v (Wind _ ns) = [ribbon Cut Cut (windWidths v ns)]
+contours _ (Kana ns) = [ribbon (kanaStart ns) (kanaLast (List.reverse ns)) (List.map kanaPoint ns)]
+
+poly :: List V -> List Seg
+poly [] = []
+poly (a : rest) = lines a (a : rest)
+
+lines :: V -> List V -> List Seg
+lines a (b : c : rest) = L b c : lines a (c : rest)
+lines a (b : []) = [L b a]
+lines _ [] = []
+
+poly3 :: V -> V -> V -> V -> List Seg
+poly3 a b c d = [L a b, L b c, L c d]
+
+barWith :: Rat -> Rat -> Rat -> Rat -> List Seg
+barWith x0 x1 y h = [L (V x0 (y + h)) (V x0 (y - h)), L (V x0 (y - h)) (V (x1 - t.uroW) (y - h)), curve (V (x1 - t.uroW) (y - h)) (V 1 0) (V (x1 - 0.5 * t.uroW) (y - h - t.uroH)) (unit (V 0.62 (0 - 0.78))), L (V (x1 - 0.5 * t.uroW) (y - h - t.uroH)) (V x1 (y + h)), L (V x1 (y + h)) (V x0 (y + h))]
+
+-- The flared head of a stem: the corner is on the left, the right side runs
+-- out below it and curves back into the edge.
+headed :: Rat -> Rat -> Rat -> List Seg
+headed x y v = [L (V (x - v / 2) y) (V (x + 0.8 * v) (y + 0.34 * v)), curve (V (x + 0.8 * v) (y + 0.34 * v)) (unit (V (0 - 0.6) 0.8)) (V (x + v / 2) (y + 1.4 * v)) (V 0 1)]
+
+ear :: Rat -> Rat -> Rat -> List Seg
+ear x y v = [L (V (x - v / 2) (y + 0.7 * v)) (V (x - 1.0 * v) (y - t.bar / 2)), curve (V (x - 1.0 * v) (y - t.bar / 2)) (V 1 0) (V (x + 0.1 * v) (y - t.bar / 2 - 0.5 * v)) (unit (V 0.75 (0 - 0.66))), curve (V (x + 0.1 * v) (y - t.bar / 2 - 0.5 * v)) (unit (V 0.85 0.5)) (V (x + 0.78 * v) (y + 0.12 * v)) (unit (V 0.5 0.86)), curve (V (x + 0.78 * v) (y + 0.12 * v)) (unit (V (0 - 0.6) 0.8)) (V (x + v / 2) (y + 1.15 * v)) (V 0 1), L (V (x + v / 2) (y + 1.15 * v)) (V (x - v / 2) (y + 1.15 * v)), L (V (x - v / 2) (y + 1.15 * v)) (V (x - v / 2) (y + 0.7 * v))]
+
+hooked :: Rat -> Rat -> Rat -> Rat -> Rat -> Rat -> List Seg
+hooked x y0 y1 tx ty v = [L (V (x + v / 2) y0) (V (x + v / 2) (y1 - 0.9 * v)), curve (V (x + v / 2) (y1 - 0.9 * v)) (V 0 1) (V (x - 0.3 * v) y1) (unit (V (0 - 0.8) 0.6)), curve (V (x - 0.3 * v) y1) (unit (V (0 - 0.8) (0 - 0.6))) (V tx ty) (unit (V (0 - 0.96) (0 - 0.28))), curve (V tx ty) (unit (V 0.99 0.1)) (V (x - v / 2) (y1 - 1.35 * v)) (V 0 (0 - 1))]
+
+-- outer and inner are the lower and upper edges of the foot.
+bend :: Rat -> Rat -> Rat -> Rat -> Rat -> Rat -> Rat -> Rat -> List Seg
+bend x y0 xr outer inner tx ty v = [L (V (x + v / 2) y0) (V (x - v / 2) y0), L (V (x - v / 2) y0) (V (x - v / 2) (outer - 1.15 * v)), curve (V (x - v / 2) (outer - 1.15 * v)) (V 0 1) (V (x + 0.65 * v) outer) (V 1 0), L (V (x + 0.65 * v) outer) (V (xr - 0.4 * v) outer), curve (V (xr - 0.4 * v) outer) (V 1 0) (V (tx + 0.22 * v) (inner - 0.05 * v)) (V 0 (0 - 1)), curve (V (tx + 0.22 * v) (inner - 0.05 * v)) (unit (V (0 - 0.1) (0 - 1))) (V (tx + t.tip / 2) ty) (unit (V (0 - 0.02) (0 - 1))), L (V (tx + t.tip / 2) ty) (V (tx - t.tip / 2) ty), curve (V (tx - t.tip / 2) ty) (unit (V (0 - 0.08) 1)) (V (xr - 1.1 * v) inner) (V (0 - 1) 0), L (V (xr - 1.1 * v) inner) (V (x + 0.95 * v) inner), curve (V (x + 0.95 * v) inner) (V (0 - 1) 0) (V (x + v / 2) (inner - 0.45 * v)) (V 0 (0 - 1)), L (V (x + v / 2) (inner - 0.45 * v)) (V (x + v / 2) y0)]
+
+-- The upper left corner of a box: the stem rises a little over the bar.
+lapped :: Rat -> Rat -> Rat -> Rat -> List Seg
+lapped x y0 y1 v = poly [V (x - v / 2) (y0 - t.bar / 2 - 0.26 * v), V (x + v / 2) (y0 - t.bar / 2), V (x + v / 2) y1, V (x - v / 2) y1]
+
+-- The part of the width of a stem with which a sweep starts.
+fallShare :: Role -> Rat
+fallShare Thick = 1
+fallShare Mid = 0.8
+fallShare _ = 0.5
+
+-- The edge of a stroke that faces the upper left: 1 for `side`, -1 for the other.
+upper :: V -> Rat
+upper d = case dot (side d) (V (0 - 1) (0 - 1)) > 0 of {
+  True -> 1
+  False -> 0 - 1
+}
+
+-- A left sweep in one contour: its head runs into the edge below it.
+fallen :: Head -> Rat -> List K -> List Seg
+fallen _ _ [] = []
+fallen Open v (K p d h g : ks) = headedFall (upper d) p d v (edge (upper d) (K p d h g : ks)) (edge (0 - upper d) (K p d h g : ks))
+fallen Shoulder v (K p d h g : ks) = shoulderFall p v (edge (0 - 1) (K p d h g : ks)) (edge 1 (K p d h g : ks))
+fallen Lap v (K p d h g : ks) = lapFall p v (edge (0 - 1) (K p d h g : ks)) (edge 1 (K p d h g : ks))
+fallen Joined _ (K p d h g : ks) = closed (edge (0 - 1) (K p d h g : ks)) (edge 1 (K p d h g : ks)) []
+
+-- far is the edge with the corner, near the one with the flare or shoulder;
+-- top is what joins them.
+closed :: List Seg -> List Seg -> List Seg -> List Seg
+closed far near [] = L (begin far) (begin near) : near ++ [L (finish near) (finish far)] ++ turnBack far
+closed far near top = L (begin far) (begin top) : top ++ near ++ [L (finish near) (finish far)] ++ turnBack far
+
+-- As the head of a stem: the corner on the upper left, and the other side
+-- running out below it.
+headedFall :: Rat -> V -> V -> Rat -> List Seg -> List Seg -> List Seg
+headedFall s p d v far near = closed far (enter (flareAt s p d v) (unit (add (mul (0.6 * s) (side d)) (mul 0.8 d))) (1.3 * v) near) [L (add (begin far) (mul (0 - 0.3 * v) d)) (flareAt s p d v)]
+
+flareAt :: Rat -> V -> V -> Rat -> V
+flareAt s p d v = add p (add (mul (0 - 0.78 * s * v) (side d)) (mul (0.1 * v) d))
+
+shoulderFall :: V -> Rat -> List Seg -> List Seg -> List Seg
+shoulderFall (V x y) v far near = closed far (enter (V (x + 0.78 * v) (y + 0.12 * v)) (unit (V (0 - 0.6) 0.8)) (1.1 * v) near) [L (V (x - 0.9 * v) (y + t.bar / 2)) (V (x - 0.9 * v) (y - t.bar / 2)), curve (V (x - 0.9 * v) (y - t.bar / 2)) (V 1 0) (V (x + 0.1 * v) (y - t.bar / 2 - 0.5 * v)) (unit (V 0.75 (0 - 0.66))), curve (V (x + 0.1 * v) (y - t.bar / 2 - 0.5 * v)) (unit (V 0.85 0.5)) (V (x + 0.78 * v) (y + 0.12 * v)) (unit (V 0.5 0.86))]
+
+lapFall :: V -> Rat -> List Seg -> List Seg -> List Seg
+lapFall (V x y) v far near = closed far near [L (V (x - v / 2) (y - t.bar / 2 - 0.26 * v)) (V (x + v / 2) (y - t.bar / 2)), L (V (x + v / 2) (y - t.bar / 2)) (begin near)]
+
+-- Replace the first stretch of an edge, r long, by a curve that comes from
+-- a in the direction u and runs into what is left.
+enter :: V -> V -> Rat -> List Seg -> List Seg
+enter _ _ _ [] = []
+enter a u r (L p q : rest) = curve a u (cutLine r p q) (unit (sub q p)) : L (cutLine r p q) q : rest
+enter a u r (C p b c q : rest) = entered a u (least 0.6 (r / most 1 (size (sub q p)))) p b c q ++ rest
+
+cutLine :: Rat -> V -> V -> V
+cutLine r p q = between (least 0.6 (r / most 1 (size (sub q p)))) p q
+
+between :: Rat -> V -> V -> V
+between s a b = add (mul (1 - s) a) (mul s b)
+
+-- The second part of a cubic cut at s, with the new curve before it.
+entered :: V -> V -> Rat -> V -> V -> V -> V -> List Seg
+entered a u s p b c q = enteredAt a u (at s p b c q) (between s (between s b c) (between s c q)) (between s c q) q
+
+enteredAt :: V -> V -> V -> V -> V -> V -> List Seg
+enteredAt a u m n o q = [curve a u m (unit (sub n m)), C m n o q]
+
+-- A left sweep keeps the width of a stem and gives it up towards the tip.
+fallWidths :: Rat -> Int -> Int -> List N -> List W
+fallWidths _ _ _ [] = []
+fallWidths _ _ _ (N x y a _ : []) = [W (V x y) (towards a) (t.tip / 2)]
+fallWidths v n i (N x y a _ : rest) = W (V x y) (towards a) (v / 2 * (1 - 0.32 * share i n)) : fallWidths v n (i + 1) rest
+
+share :: Int -> Int -> Rat
+share i n = Ratio.fromInt (i * i) / Ratio.fromInt ((n - 1) * (n - 1)) * 1
+
+windWidths :: Rat -> List N -> List W
+windWidths _ [] = []
+windWidths _ (N x y a _ : []) = [W (V x y) (towards a) (t.tip / 2)]
+windWidths v (N x y a r : rest) = W (V x y) (towards a) (v / 2 * windShare r) : windWidths v rest
+
+windShare :: Role -> Rat
+windShare Mid = 0.86
+windShare Thin = 0.62
+windShare _ = 1
+
+-- The right sweep: it swells to the foot, whose lower side has a corner,
+-- and leaves to the right.
+sweep :: W -> V -> V -> V -> Rat -> List Seg
+sweep (W a u h) b d c v = [L (add a (mul (0 - h) (side u))) (add a (mul h (side u))), curve (add a (mul h (side u))) (unit (add u (mul 0.08 (side u)))) (add b (mul (0.5 * v) (side d))) (unit (add d (mul 0.02 (side d)))), curve (add b (mul (0.5 * v) (side d))) (unit (add d (mul 0.02 (side d)))) c (unit (V 1 0.2)), curve c (unit (V (0 - 1) 0.02)) (footAt b d v) (unit (V (0 - 1) 0.16)), curve (footAt b d v) (back (unit (add d (mul (0 - 0.05) (side d))))) (add a (mul (0 - h) (side u))) (back (unit (add u (mul (0 - 0.08) (side u)))))]
+
+footAt :: V -> V -> Rat -> V
+footAt b d v = add (add b (mul (0 - 0.52 * v) (side d))) (mul (0.42 * v) d)
+
+-- A dot: a thin start, a full round end, and the swelling on the outer side.
+drop :: V -> V -> V -> V -> Rat -> List Seg
+drop a u b w v = dropped a u b w v (add b (mul (0 - 0.62 * v) w)) (outer w)
+
+outer :: V -> Rat
+outer (V x _) = case x < 0 of {
+  True -> 0 - 1
+  False -> 1
+}
+
+dropped :: V -> V -> V -> V -> Rat -> V -> Rat -> List Seg
+dropped a u b w v m s = [curve a (unit (add u (mul (0.45 * s) (side u)))) (add m (mul (0.5 * s * v) (side w))) w, curve (add m (mul (0.5 * s * v) (side w))) w b (mul (0 - s) (side w)), curve b (mul (0 - s) (side w)) (add m (mul (0 - 0.5 * s * v) (side w))) (back w), curve (add m (mul (0 - 0.5 * s * v) (side w))) (back w) a (back (unit (add u (mul (0 - 0.1 * s) (side u)))))]
+
+kanaPoint :: N -> W
+kanaPoint (N x y a r) = W (V x y) (towards a) (roleWidth r / 2)
+
+roleWidth :: Role -> Rat
+roleWidth Entry = t.entry
+roleWidth Thick = t.thick
+roleWidth Mid = t.mid
+roleWidth Thin = t.thin
+roleWidth Tip = t.tip
+roleWidth Stop = t.stop
+
+kanaStart :: List N -> End
+kanaStart (N _ _ _ Entry : _) = Corner
+kanaStart _ = Cut
+
+kanaLast :: List N -> End
+kanaLast (N _ _ _ Stop : _) = Rest
+kanaLast _ = Cut
+
+-- Measures -----------------------------------------------------------------
+
+-- Points along a contour, for the measures only.
+pointsOf :: List Seg -> List V
+pointsOf xs = List.concat (List.map along xs)
+
+along :: Seg -> List V
+along (L a _) = [a]
+along (C a b c d) = [a, at 0.17 a b c d, at 0.33 a b c d, at 0.5 a b c d, at 0.67 a b c d, at 0.83 a b c d]
+
+at :: Rat -> V -> V -> V -> V -> V
+at s a b c d = add (add (mul ((1 - s) * (1 - s) * (1 - s)) a) (mul (3 * s * (1 - s) * (1 - s)) b)) (add (mul (3 * s * s * (1 - s)) c) (mul (s * s * s) d))
+
+-- Twice the area, and the area times the centroid.
+pub data Mass = Mass Rat Rat
+
+mass :: List V -> Mass
+mass [] = Mass 0 0
+mass (a : rest) = massed a (a : rest) (Mass 0 0)
+
+massed :: V -> List V -> Mass -> Mass
+massed a (p : q : rest) m = massed a (q : rest) (weigh p q m)
+massed a (p : []) m = weigh p a m
+massed _ [] m = m
+
+weigh :: V -> V -> Mass -> Mass
+weigh (V a b) (V c d) (Mass s x) = Mass (s + rnd (a * d - c * b)) (x + rnd (rnd (a * d - c * b) * (a + c) / 3))
+
+-- Every contour turns the same way, so that overlaps stay filled.
+orient :: List Seg -> List Seg
+orient xs = case turnOf (mass (pointsOf xs)) < 0 of {
+  True -> turnBack xs
+  False -> xs
+}
+
+turnOf :: Mass -> Rat
+turnOf (Mass s _) = s
+
+xOf :: V -> Rat
+xOf (V x _) = x
+
+-- The centre of the box and the centre of the ink.
+boxCentre :: List (List Seg) -> Rat
+boxCentre cs = middle (List.map xOf (List.concat (List.map pointsOf cs)))
+
+middle :: List Rat -> Rat
+middle [] = 500
+middle (x : xs) = (List.foldl least x xs + List.foldl most x xs) / 2
+
+inkCentre :: List (List Seg) -> Rat
+inkCentre cs = centroid (List.foldl joinMass (Mass 0 0) (List.map (massOf) cs))
+
+massOf :: List Seg -> Mass
+massOf c = mass (pointsOf c)
+
+joinMass :: Mass -> Mass -> Mass
+joinMass (Mass a b) (Mass c d) = Mass (a + c) (b + d)
+
+centroid :: Mass -> Rat
+centroid (Mass s x) = case s == 0 of {
+  True -> 500
+  False -> rnd (x / s)
+}
+
+-- The one rule for the axis: the point between the centre of the box and the
+-- centre of the ink. It is put on the middle of the body.
+axisOf :: List (List Seg) -> Rat
+axisOf cs = t.boxShare * boxCentre cs + (1 - t.boxShare) * inkCentre cs
+
+-- A stem that stands beside the axis is put on it.
+centred :: Rat -> Limb -> Limb
+centred a (Stem h x y0 y1) = Stem h (snapped a x) y0 y1
+centred a (Hook h x y0 y1 tx ty) = Hook h (snapped a x) y0 y1 (tx + snapped a x - x) ty
+centred _ s = s
+
+snapped :: Rat -> Rat -> Rat
+snapped a x = case mag (x - a) <= t.central of {
+  True -> a
+  False -> x
+}
+
+-- Glyphs -------------------------------------------------------------------
+
+-- The stems of a crowded glyph are a little thinner.
+weightOf :: List Limb -> Rat
+weightOf ss = t.stem * most 0.93 (least 1 (1 - 0.012 * (Ratio.fromInt (List.length ss) - 7)))
+
+inkOf :: Rat -> List Limb -> List (List Seg)
+inkOf v ss = List.map orient (List.concat (List.map (contours v) ss))
+
+pub outlines :: List Limb -> List (List Seg)
+outlines ss = placedOn (weightOf ss) ss (axisOf (inkOf (weightOf ss) ss))
+
+placedOn :: Rat -> List Limb -> Rat -> List (List Seg)
+placedOn v ss a = List.map (List.map (shifted (500 - a))) (inkOf v (List.map (centred a) ss))
+
+shifted :: Rat -> Seg -> Seg
+shifted k (L a b) = L (add a (V k 0)) (add b (V k 0))
+shifted k (C a b c d) = C (add a (V k 0)) (add b (V k 0)) (add c (V k 0)) (add d (V k 0))
+
+segments :: List Seg -> List Segment
+segments xs = start (begin xs) : List.map drawn xs ++ [closePath]
+
+start :: V -> Segment
+start (V x y) = moveTo (tenth x) (tenth y)
+
+drawn :: Seg -> Segment
+drawn (L _ (V x y)) = lineTo (tenth x) (tenth y)
+drawn (C _ (V a b) (V c d) (V x y)) = curveTo (tenth a) (tenth b) (tenth c) (tenth d) (tenth x) (tenth y)
+
+pub glyph :: String -> List Limb -> Drawing
+glyph name ss = drawing 1000 1000 name [path (Just (solidFill (:black))) Nothing (List.concat (List.map segments (outlines ss)))]
+
+-- Parts ---------------------------------------------------------------------
+
+-- A part put into a frame: x is stretched by kx from ox, y by ky from oy.
+-- Only the skeleton is stretched; widths are not.
+pub part :: Rat -> Rat -> Rat -> Rat -> List Limb -> List Limb
+part kx ox ky oy ss = List.map (moved kx ox ky oy) ss
+
+moved :: Rat -> Rat -> Rat -> Rat -> Limb -> Limb
+moved kx ox ky oy s = case s of {
+  Bar a b y -> Bar (kx * a + ox) (kx * b + ox) (ky * y + oy)
+  Flat a b y -> Flat (kx * a + ox) (kx * b + ox) (ky * y + oy)
+  Stem h x a b -> Stem h (kx * x + ox) (ky * a + oy) (ky * b + oy)
+  Hook h x a b p q -> Hook h (kx * x + ox) (ky * a + oy) (ky * b + oy) (kx * p + ox) (ky * q + oy)
+  Bend h x a r b p q -> Bend h (kx * x + ox) (ky * a + oy) (kx * r + ox) (ky * b + oy) (kx * p + ox) (ky * q + oy)
+  Fall h ns -> Fall h (List.map (movedN kx ox ky oy) ns)
+  Sweep ns -> Sweep (List.map (movedN kx ox ky oy) ns)
+  Drop a b -> Drop (movedN kx ox ky oy a) (movedN kx ox ky oy b)
+  Wind h ns -> Wind h (List.map (movedN kx ox ky oy) ns)
+  Kana ns -> Kana (List.map (movedN kx ox ky oy) ns)
+}
+
+movedN :: Rat -> Rat -> Rat -> Rat -> N -> N
+movedN kx ox ky oy (N x y a r) = N (kx * x + ox) (ky * y + oy) a r
