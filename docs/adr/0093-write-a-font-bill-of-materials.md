@@ -1,6 +1,6 @@
 # ADR 0093: 出力に使ったフォントの一覧を CycloneDX で書く
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
