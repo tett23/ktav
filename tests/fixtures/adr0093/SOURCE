@@ -1,0 +1,4 @@
+repository	https://github.com/CycloneDX/specification
+commit	349314a9d7671d7d2ca5b711a725f49a73979da6
+license	Apache-2.0
+note	The tag 1.7.2. Unmodified copies of schema/bom-1.6.schema.json and of the schemas that it refers to, schema/spdx.schema.json and schema/jsf-0.82.schema.json, for the ADR 0093 tests. No release binary has them. JSF was developed by Anders Rundgren as a part of the OpenKeyStore project.

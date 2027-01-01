@@ -1,6 +1,7 @@
 //! Shared font catalog and project font management operations.
 
 pub mod base64;
+pub mod bom;
 pub mod cache;
 pub mod catalog;
 pub mod compose;

@@ -939,13 +939,7 @@ impl Library {
             if edition.sha256 != expected.sha256 || edition.face != expected.face {
                 return Ok(deny(font, "font_changed"));
             }
-            // A reviewed license or agreement can impose terms even when the
-            // copied file has no name-table license record.
-            if edition.license_kind.is_some()
-                || !edition.licenses.is_empty()
-                || (edition.origin == Origin::System
-                    && crate::system::is_macos_bundled(&edition.path))
-            {
+            if sets_terms(&edition) {
                 let mut report = self.check_licenses_for(
                     format,
                     usage,
@@ -1074,6 +1068,16 @@ impl Library {
             permit_after_review(row, &embedded, candidates);
         }
         Ok(report)
+    }
+
+    /// The edition in ktav whose terms `check_project_license` used for the project font
+    /// instead of the font's own records and the documents next to it.
+    pub(crate) fn licensed_edition(
+        &self,
+        expected: &ProjectFont,
+        id: Option<&str>,
+    ) -> Result<Option<FontInfo>> {
+        Ok(self.find_project_edition(expected, id)?.filter(sets_terms))
     }
 
     fn find_project_edition(
@@ -1254,6 +1258,15 @@ fn project_font(font: &ProjectFont, id: Option<&str>) -> FontInfo {
         license_unconfirmed: true,
         available: true,
     }
+}
+
+/// Whether an edition in ktav decides the terms of its copy in a project. A reviewed
+/// license or agreement can impose terms even when the copied file has no name-table
+/// license record.
+fn sets_terms(edition: &FontInfo) -> bool {
+    edition.license_kind.is_some()
+        || !edition.licenses.is_empty()
+        || (edition.origin == Origin::System && crate::system::is_macos_bundled(&edition.path))
 }
 
 /// Whether the font has a license that ADR 0010 leaves to the user for PDF embedding.
