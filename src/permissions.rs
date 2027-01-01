@@ -394,7 +394,7 @@ fn validate_relative(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_digest(value: &str) -> Result<()> {
+pub(crate) fn validate_digest(value: &str) -> Result<()> {
     if value.len() != 64
         || !value
             .bytes()

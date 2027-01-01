@@ -1,4 +1,5 @@
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
+use ktav_fonts::bom;
 use ktav_fonts::catalog;
 use ktav_fonts::compose::{ComposeMode, CompositeKind, Recipe};
 use ktav_fonts::glyphs::batch::parse_glyphs;
@@ -499,6 +500,16 @@ enum CacheCommand {
     Clear,
 }
 
+/// Describes the input below the summary, in the short and the long help alike.
+const BOM_HELP: &str = "\
+{about}
+
+Reads the output's fonts as JSON from standard input and writes CycloneDX 1.6 JSON to standard output.
+
+{usage-heading} {usage}
+
+{all-args}";
+
 #[derive(Subcommand)]
 enum LicenseCommand {
     /// Report required documents and review items.
@@ -521,6 +532,16 @@ enum LicenseCommand {
         face: Option<u32>,
         #[arg(long, requires = "project")]
         sha256: Option<String>,
+    },
+    /// Write a bill of materials for the fonts in one output
+    #[command(help_template = BOM_HELP)]
+    Bom {
+        /// Folder of the Golem workspace, the one that contains manifest.toml
+        #[arg(long)]
+        project: PathBuf,
+        /// Write nothing and fail if any font is not approved for its use
+        #[arg(long, display_order = 0)]
+        require_approved: bool,
     },
     /// Add, list, or revoke a permission in a Golem workspace.
     #[command(subcommand)]
@@ -953,6 +974,16 @@ fn execute(
             let report =
                 library.check_licenses_for(format.into(), font_use.into(), &fonts, whole_font)?;
             emit(json, &report, display_license_report)
+        }
+        Command::License(LicenseCommand::Bom {
+            project,
+            require_approved,
+        }) => {
+            let mut input = Vec::new();
+            io::stdin().lock().read_to_end(&mut input)?;
+            let list = bom::write(&library, &project, &input, require_approved)?;
+            writeln!(io::stdout().lock(), "{list}")?;
+            Ok(())
         }
         Command::License(LicenseCommand::Permission(command)) => {
             execute_permission(&library, command, json)
@@ -2126,6 +2157,9 @@ mod help_cmd {
             "ktav license check" => {
                 vec!["ktav license check --format pdf --font-use embedded <FONT_ID>"]
             }
+            "ktav license bom" => vec![
+                "ktav license bom --project . --require-approved < input.json > fonts.cdx.json",
+            ],
             "ktav license permission" => vec!["ktav license permission list --project ."],
             "ktav license permission add" => vec![
                 "ktav license permission add --project . --font-path fonts/font.ttf --face 0 --sha256 <SHA256> --purpose pdf-subset --basis \"confirmed\"",

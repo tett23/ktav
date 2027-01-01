@@ -171,6 +171,17 @@ jobs:
         run: |
           set -o pipefail
           cargo +stable test --workspace --locked --all-targets | tee "$RUNNER_TEMP/ktav-test-output.log"
+      - name: Validate a font bill of materials with cyclonedx-cli
+        # ADR 0093 A1: the tests write a list that has all four results.
+        run: |
+          cli="$RUNNER_TEMP/cyclonedx"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$cli" \
+            https://github.com/CycloneDX/cyclonedx-cli/releases/download/v0.33.1/cyclonedx-linux-x64
+          printf '%s  %s\n' bfc8b2538da86fe239bc53658bbb63c1c8c510a293c1e6891aa5bea5d3c58746 "$cli" | sha256sum -c -
+          chmod +x "$cli"
+          "$cli" validate --input-file target/tmp/adr0093-four-values.cdx.json \
+            --input-format json --input-version v1_6 --fail-on-errors
       - name: Prepare Rust dependency cache
         id: prepare_rust_cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'

@@ -127,6 +127,16 @@ A permission applies only to the selected bytes, face, and use. ktav still check
 
 In project mode, ktav also verifies standard OFL 1.1 short embedded notices (when paired with a known OFL 1.1 URL and non-empty copyright notice) and matching license documents in the same directory as the font file. A document named only `LICENSE`, `OFL`, or `COPYING` applies when the font itself identifies its license, or when the font has no license information and every font in the folder belongs to one family. Otherwise, name the document after the font, such as `LICENSE-Example.txt`. When a project license document establishes the license terms, JSON reports `selection_basis: "project_document"` with `evidence_documents` (relative path and SHA-256), and `html` / `epub` bundle checks attach that real file in `documents` with `required: true` and its UTF-8 `text`. Symlinks, parent directories, subdirectories, files larger than 1 MiB, non-UTF-8 files, and conflicting notices are rejected.
 
+## List the fonts in an output
+
+`ktav license bom` writes a CycloneDX 1.6 JSON list of the fonts in one output. It reads the fonts from standard input, in the form that the [specification](docs/specifications.md#出力のフォントの一覧) describes.
+
+```sh
+ktav license bom --project . --require-approved < input.json > fonts.cdx.json
+```
+
+For each font, `ktav:check` tells whether ktav read the license (`checked`), you recorded a permission (`user-declared`), ktav did not approve the use (`refused`), or ktav did not see the font file (`not-examined`, for fonts inside placed PDF figures). With `--require-approved`, the command fails and writes nothing if any font is refused. The list leaves out the details of your permissions and the folders on your machine, so you can pass it on with the output. It is not legal advice.
+
 ## Compose fonts
 
 On macOS and Linux, `ktav compose recipe.toml --to ./composite` combines static TrueType and CFF fonts from verified editions and saves the required license documents alongside the result.

@@ -452,6 +452,107 @@ FAQ の URL で終わる形の URL は `http://scripts.sil.org/OFL`、`https://s
 同梱文書で判定が確定したときは、すべての出力形式で `selection_basis` に `project_document`、`evidence_documents` にプロジェクト相対パスと SHA-256 を返し、本文や帰属表示の同梱が必要な `html` と `epub` では同じ実ファイルを `documents` に `required: true` および UTF-8 本文付きで含める。
 [ADR 0084](adr/0084-embedded-ofl-short-notice-and-project-license-documents.md)、[ADR 0090](adr/0090-require-specific-license-documents-and-permit-reviewed-terms.md)
 
+## 出力のフォントの一覧
+
+`ktav license bom --project DIR` は、一つの成果物に入るフォントと、それぞれについて ktav が確かめた結果を並べた一覧を書く。
+標準入力から成果物のフォントを JSON で読み、CycloneDX 1.6 の JSON を標準出力に書く。
+各フォントの判定は、`ktav license check --project` に同じフォント、用途、ID を渡したときと同じである。
+一覧は、使用が適法であることを示さない。
+[ADR 0093](adr/0093-write-a-font-bill-of-materials.md)
+
+`--require-approved` を付けると、許可されないフォントが一つでもあれば、コード `font_not_approved` の誤りで終了状態 1 になる。
+付けなければ、許可されないフォントも一覧に載せて終了状態 0 になる。
+誤りのときは、どの場合も標準出力に何も書かない。
+
+### 一覧の入力
+
+入力は次の形の JSON である。
+
+```json
+{
+  "version": 1,
+  "target": "pdf",
+  "generator": { "name": "golem", "version": "1.0.0" },
+  "artifact": { "name": "book.pdf", "sha256": "…" },
+  "fonts": [
+    {
+      "target": "pdf", "role": "body", "path": "fonts/NotoSerifJP-Regular.otf",
+      "face": 0, "sha256": "…", "use": "pdf-subset", "documents": []
+    }
+  ],
+  "figureFonts": [
+    { "figure": "figures/chart.pdf", "sha256": "…", "names": ["ABCDEF+Helvetica"] }
+  ]
+}
+```
+
+- `target` は `pdf`、`pdf:<名前>`、`pdf-screen`、`html`、`epub` のどれかである。
+- `artifact` は、成果物のファイルが一つに決まらなければ `null` にする。
+- `fonts` の要素の `target` は、先頭の `target` と同じ値にする。
+- `use` は、PDF では `pdf-subset` か `pdf-whole`、HTML では `html-bundle`、EPUB では `epub-bundle` である。
+- `fonts` の要素は、ktav のフォントの ID を `id` に持てる。
+- `role` と `documents` は、Golem の計画をそのまま渡せるように受け取るだけで、使わない。
+- `figureFonts` は、置いた PDF の図版と、その中のフォントの名前を並べる。
+
+入力がこの形に合わないときは、フォントを判定する前に、コード `invalid_bom_input` の誤りで終了状態 1 になる。
+成果物と図版の `sha256` が小文字の 16 進 64 桁でないときと、名前やパスがファイル名で終わらないときも同じである。
+判定が誤りになったときは、その誤りを返す。
+
+### 確かめた結果
+
+各フォントは、次の四つの値の一つを `ktav:check` に持つ。
+
+| `ktav:check` | 意味 | 根拠か理由 |
+| --- | --- | --- |
+| `checked` | ktav がライセンスか規約を読み、この用途に選べると判定した | `ktav:basis` に `catalog`、`embedded-license`、`project-document`、`macos-license` |
+| `user-declared` | 利用者が個別許可を登録した。ktav は許可の中身を確かめていない | `ktav:basis` に `user-permission` |
+| `refused` | ktav がこの用途に選べないと判定した | `ktav:reason` に `license check` と同じ理由のコード |
+| `not-examined` | ktav が見ていない。図版の PDF の中のフォントがこれに当たる | なし |
+
+個別許可で使うフォントは、ライセンスの種類が分かるときも `user-declared` になる。
+`macos-license` は、macOS に付属するフォントを `id` で指したときだけ出る。
+
+### 一覧の出力
+
+`components` は、SHA-256、フェイス、用途がすべて同じフォントを一件にまとめ、`bom-ref` の順に並べる。
+図版のフォントは、図版の SHA-256 とフォント名が同じものを一件にまとめる。
+まとめたパスの結果が分かれたときは、`refused`、`user-declared`、`checked` の順で先にあるものを採る。
+採った結果の根拠、理由、ライセンス、出典が分かれるときは、すべて並べる。
+
+`properties` の名前と順は次のとおりである。
+
+| 名前 | 値 | 書く部品 |
+| --- | --- | --- |
+| `ktav:check` | 確かめた結果 | すべて |
+| `ktav:basis` | 根拠 | `checked`、`user-declared` |
+| `ktav:reason` | 理由のコード | `refused` |
+| `ktav:use` | 用途 | 図版のほか |
+| `ktav:file` | フォントのファイル名 | 図版のほか |
+| `ktav:face` | フェイスの番号 | 図版のほか |
+| `ktav:postscript-name` | PostScript 名 | 図版のほか |
+| `ktav:fs-type` | fsType の数値 | 図版のほか |
+| `ktav:rule` | 判定の規則の URL | `checked` |
+| `ktav:figure` | 図版のファイル名 | 図版 |
+| `ktav:figure-sha256` | 図版の SHA-256 | 図版 |
+
+CycloneDX の欄には次の値を書く。
+
+- `name`、`version`：フォントの `name` テーブルのファミリー名とスタイル、版。カタログの有無で変わらない。読めないフォントの `name` はファイル名になり、`version`、PostScript 名、fsType を省く。
+- `hashes`：元のフォントファイルの SHA-256。PDF に埋め込んだサブセットの値ではない。
+- `licenses`：`checked` と `user-declared` のフォントで、種類を特定できたライセンスの SPDX の識別子。`UFL-1.0` は `Ubuntu-font-1.0` と書く。識別子の無い macOS の規約は `name` で書く。`acknowledgement` はいつも `declared` である。
+- `copyright`：`checked` のフォントの著作権表示。
+- `externalReferences`：`checked` のフォントについて ktav が読んだプロジェクトの文書（`license`）と、カタログが持つ入手元の URL（`distribution`）。文書のファイル名はパーセント符号化する。
+- `supplier`：`checked` のフォントに一致したカタログの版に URL が無いときの配布元の名前。配布元が二つ以上に分かれるときは省く。
+
+`metadata` には、入力の `generator` と ktav の版、成果物の名前と SHA-256、ターゲット、カタログの版と、固定の文 `ktav:notice`、`ktav:scope` を書く。
+`ktav:scope` は、輪郭だけで描いた字のフォントと、SVG の図版の中のフォントが一覧に無いことを示す。
+
+同じ入力、フォント、許可、カタログ、ktav の版からは、同じバイト列を書く。
+`fonts` と `figureFonts` の並びの順は出力に影響せず、日時と乱数の識別子は書かない。
+
+成果物と一緒に渡せるように、利用者の契約と手元の環境を示す情報は書かない。
+個別許可の `basis`、ID、文書の名前、フォルダーの名前、入力の `id`、取り込み元のパスと URL、`name` テーブルの規約の文（`nameID` 3、13、14）がこれに当たる。
+
 ## Rust ライブラリと Aleph
 
 `Library` は、CLI と同じ管理データから検索、コピー、フォントと文書の照合、配布条件の判定を行う。
@@ -461,6 +562,7 @@ CLI は `--state-dir` で同じ管理データの場所を指定できる。
 `--state-dir` を省いたときの管理データは、macOS では `$HOME/Library/Application Support/ktav`、Linux では絶対パスの `$XDG_DATA_HOME` の下か `$HOME/.local/share` の下の `ktav` である。
 `HOME` が無いか空のとき、ほかの OS のときは、`state_dir_unavailable` の誤りになる。
 `Library::check_project_license`、`Library::add_project_permission` と `permissions` モジュールは、CLI と同じプロジェクトの個別許可を扱う。
+`bom::write` は、`ktav license bom` と同じ入力のバイト列から、同じ一覧を文字列で返す。
 [ADR 0003](adr/0003-cli-commands.md)、[ADR 0008](adr/0008-aleph-font-integration.md)
 
 CLI のグローバルオプション `--catalog-dir DIR` は、使用中のカタログとその索引を置くディレクトリを直接指定する。
@@ -1647,9 +1749,9 @@ Release ワークフローは、版の確認、各ターゲットのパッケー
 ## CI
 
 `adr` ジョブは `main` への push と pull request で、adr-guard v0.14.0 を使って ADR と変更不可の記録、文書のリンクを検査する（[ADR 0053](adr/0053-update-adr-guard-to-v0.14.0.md)）。文書だけの差分では `rust` をスキップする。ルートの `LICENSE` はテストの入力として扱う。
-Rust の検査が必要な場合は、`adr` が成功した後に `rust` で `clang` と `mold` リンカおよび `sccache` を有効にして、整形、依存の確かめ、clippy、ビルド、統合した結合テスト群を含む全テストを実行する。依存の確かめでは、`cargo tree -i` で `read-fonts` と `skrifa` が依存に無いことを確かめる。clippy は既定の lint で動き、警告が一つでもあればジョブが失敗する。Cargo の依存取得物、ビルド出力、`sccache` のキャッシュはキャッシュから復元できる。
+Rust の検査が必要な場合は、`adr` が成功した後に `rust` で `clang` と `mold` リンカおよび `sccache` を有効にして、整形、依存の確かめ、clippy、ビルド、統合した結合テスト群を含む全テストを実行する。依存の確かめでは、`cargo tree -i` で `read-fonts` と `skrifa` が依存に無いことを確かめる。テストの後に、四つの結果をすべて含む[フォントの一覧](#出力のフォントの一覧)を、版と SHA-256 を固定した cyclonedx-cli で CycloneDX 1.6 として検査する。clippy は既定の lint で動き、警告が一つでもあればジョブが失敗する。Cargo の依存取得物、ビルド出力、`sccache` のキャッシュはキャッシュから復元できる。
 実行したジョブの計測時間の合計を 300 秒以内とし、各ジョブのランナー割り当て前の待ち時間を除く。
-[ADR 0013](adr/0013-separate-adr-and-rust-ci.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)、[ADR 0038](adr/0038-run-clippy-in-ci.md)、[ADR 0040](adr/0040-read-fonts-with-sofel.md)、[ADR 0069](adr/0069-split-release-ci-and-speed-up-builds.md)
+[ADR 0013](adr/0013-separate-adr-and-rust-ci.md)、[ADR 0029](adr/0029-limit-release-ci-and-cache-rust-builds.md)、[ADR 0038](adr/0038-run-clippy-in-ci.md)、[ADR 0040](adr/0040-read-fonts-with-sofel.md)、[ADR 0069](adr/0069-split-release-ci-and-speed-up-builds.md)、[ADR 0093](adr/0093-write-a-font-bill-of-materials.md)
 
 通常 CI の `main` への push と、配布 CI の配布条件を満たすタグの push または `main` での手動実行で、合計が予算を超えたら GitHub Issue に記録する。通常 CI と配布 CI は別の Issue で追跡する。超過の悪化、回復、回復後の再超過は、開いている Issue にコメントする。
 [ADR 0030](adr/0030-report-ci-budget-violations-in-github-issues.md)
